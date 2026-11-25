@@ -236,7 +236,12 @@ class Disassembler:
                     # sweep walked as code; rejecting its observed seed left
                     # the USB driver's indirect call to it unresolved.
                     if self._trust_mid_instruction_seed(addr):
-                        if self.engine.decode_at(addr):
+                        # decode_at answers 0 when an earlier pass (the call
+                        # target realign) already decoded this exact address:
+                        # still a good seed (GoF 0x1B2F0, a function right
+                        # after its neighbour's switch byte table).
+                        if (self.engine.decode_at(addr)
+                                or addr in self.engine.instructions):
                             realigned += 1
                             self.func_detector._add_candidate(
                                 addr, 0.95, "seed_vtable_thunk")
