@@ -4522,8 +4522,24 @@ static void present(MtSurf *s)
     if (ds.width < 1 || ds.height < 1)
         return;
     drawable = [s_layer nextDrawable];
-    if (!drawable)
-        return;
+    id<MTLTexture> target = drawable.texture;
+    if (!drawable) {
+        /* No drawable: the display is asleep or the lid is shut, and the window is not drawn at all. Scripted runs
+         * (NFSU2_OVERLAY_SHOT) still need their screenshots, so the frame is composed into an offscreen texture of
+         * the window's size and handed to the overlay as usual; nothing is presented. */
+        static id<MTLTexture> off;
+        if (!getenv("NFSU2_OVERLAY_SHOT"))
+            return;
+        if (!off || off.width != (NSUInteger)ds.width || off.height != (NSUInteger)ds.height) {
+            MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                width:(NSUInteger)ds.width height:(NSUInteger)ds.height mipmapped:NO];
+            td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            td.storageMode = MTLStorageModePrivate;
+            off = [s_layer.device newTextureWithDescriptor:td];
+            fprintf(stderr, "[metal] no drawable (display asleep?): offscreen frames for screenshots\n");
+        }
+        target = off;
+    }
     s_copy_gamma = s_gamma_on;
     s_copy_fxaa = fxaa_on();
     if (s && s_drew_any) {
@@ -4552,26 +4568,28 @@ static void present(MtSurf *s)
              * aa 2x1) too since v1.0.1, its side elements moved in. */
             double vis = (ww / wh) / (lw / lh);
             nfsu2_hud_visible = (float)vis;
-            draw_copy_uv(s->tex, s->pw, s->ph, drawable.texture, 0.5 - 0.5 * vis, 0.5 + 0.5 * vis,
+            draw_copy_uv(s->tex, s->pw, s->ph, target, 0.5 - 0.5 * vis, 0.5 + 0.5 * vis,
                          0, 0, ww, wh);
         } else {
             nfsu2_hud_visible = 1.0f;
             scale = ww / lw < wh / lh ? ww / lw : wh / lh;
             dw = (double)(int)(lw * scale); dh = (double)(int)(lh * scale);
             if (xbox_apple_screen_fill()) { dw = ww; dh = wh; }
-            draw_copy(s->tex, s->pw, s->ph, drawable.texture, 0, 1,
+            draw_copy(s->tex, s->pw, s->ph, target, 0, 1,
                       (double)(((int)ww - (int)dw) / 2), (double)(((int)wh - (int)dh) / 2), dw, dh);
         }
     } else {
-        draw_copy(nil, 0, 0, drawable.texture, 0, 1, 0, 0, ds.width, ds.height);
+        draw_copy(nil, 0, 0, target, 0, 1, 0, 0, ds.width, ds.height);
     }
     s_copy_gamma = 0;
     s_copy_fxaa = 0;
-    movie_layer(drawable.texture);
-    skip_indicator(drawable.texture);
-    fps_overlay(drawable.texture);
+    movie_layer(target);
+    skip_indicator(target);
+    fps_overlay(target);
     if (nv2a_mtl_overlay_hook)
-        nv2a_mtl_overlay_hook((__bridge void *)s_cb, (__bridge void *)drawable.texture);
+        nv2a_mtl_overlay_hook((__bridge void *)s_cb, (__bridge void *)target);
+    if (!drawable)
+        return;     /* offscreen: composed for the overlay's screenshot, never presented */
     {
         static int timing = -1;
         if (timing < 0) {

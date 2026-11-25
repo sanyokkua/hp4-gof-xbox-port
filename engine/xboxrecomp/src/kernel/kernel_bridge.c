@@ -8529,9 +8529,10 @@ static void bridge_NtCreateTimer(void)
     HANDLE h;
 
     (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
 
-    h = CreateWaitableTimerW(NULL, TRUE, NULL);
+    /* TimerType: NotificationTimer (0) stays signalled (manual reset), SynchronizationTimer (1) releases one
+     * waiter and resets. */
+    h = CreateWaitableTimerW(NULL, STACK_ARG(2) == 0, NULL);
     if (!h) {
         fprintf(stderr, "  [KERNEL] NtCreateTimer: CreateWaitableTimerW failed (error %u)\n",
                 GetLastError());
@@ -8691,17 +8692,37 @@ static void bridge_NtSetIoCompletion(void)
 }
 
 /* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes) --- */
+/* NTSTATUS NtSetTimerEx(HANDLE TimerHandle, PLARGE_INTEGER DueTime, PTIMER_APC_ROUTINE TimerApcRoutine,
+ *                       KPROCESSOR_MODE ApcMode, PVOID TimerContext, BOOLEAN WakeTimer, LONG Period,
+ *                       PBOOLEAN PreviousState)
+ * Was an empty stub: Goblet of Fire's 100 Hz tick thread (0x1D4B8B) waits on a periodic timer
+ * (SetWaitableTimer: due -10^7/freq, period 1000/freq ms), and with the timer never signalled its clock
+ * stood still and every movie waited forever. Arms the host waitable timer with the due time and the
+ * period. A completion APC is not delivered (none seen; logged once). */
 static void bridge_NtSetTimerEx(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
+    HANDLE h = bridge_resolve_handle(STACK_ARG(0));
+    uint32_t due_va = STACK_ARG(1), apc = STACK_ARG(2), prev = STACK_ARG(7);
+    LONG period = (LONG)STACK_ARG(6);
+    LARGE_INTEGER due;
     (void)STACK_ARG(3);
     (void)STACK_ARG(4);
     (void)STACK_ARG(5);
-    (void)STACK_ARG(6);
-    (void)STACK_ARG(7);
-    g_eax = 0;
+
+    if (!h || !due_va) {
+        g_eax = 0xC0000008u;  /* STATUS_INVALID_HANDLE */
+        return;
+    }
+    due.QuadPart = (LONGLONG)((uint64_t)BRIDGE_MEM32(due_va) | ((uint64_t)BRIDGE_MEM32(due_va + 4) << 32));
+    if (apc) {
+        static int told;
+        if (!told++)
+            fprintf(stderr, "  [KERNEL] NtSetTimerEx: completion APC %08X not delivered\n", apc);
+    }
+    if (prev)
+        *(volatile uint8_t *)((uintptr_t)prev + g_xbox_mem_offset) = 0;
+    SetWaitableTimer(h, &due, period, NULL, NULL, FALSE);
+    g_eax = 0;  /* STATUS_SUCCESS */
 }
 
 /* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) --- */

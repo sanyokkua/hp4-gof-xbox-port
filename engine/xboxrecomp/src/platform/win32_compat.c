@@ -335,6 +335,7 @@ typedef struct w32_object {
     /* waitable timer */
     int             waitable_manual_reset;
     struct timespec waitable_due_time;
+    long            waitable_period_ms;   /* > 0: a periodic timer (SetWaitableTimer's lPeriod) */
     int             waitable_triggered;
     int             waitable_armed;
 
@@ -646,6 +647,16 @@ static int waitable_due(w32_object *o)
     clock_gettime(CLOCK_REALTIME, &now);
     if (timespec_before(&now, &o->waitable_due_time)) return 0;
     o->waitable_triggered = 1;
+    if (o->waitable_period_ms > 0) {
+        /* Periodic: the next due time, one period on; periods already missed are dropped, as NT signals a late
+         * periodic timer once rather than once per missed period (GoF's 100 Hz tick thread). */
+        long long step = (long long)o->waitable_period_ms * 1000000LL;
+        do {
+            long long ns = o->waitable_due_time.tv_nsec + step;
+            o->waitable_due_time.tv_sec += (time_t)(ns / 1000000000LL);
+            o->waitable_due_time.tv_nsec = (long)(ns % 1000000000LL);
+        } while (!timespec_before(&now, &o->waitable_due_time));
+    }
     return 1;
 }
 
@@ -699,7 +710,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         switch (o->kind) {
         case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
         case K_WAITABLE_TIMER:
-            if (!o->waitable_manual_reset) { o->waitable_triggered = 0; o->waitable_armed = 0; }
+            if (!o->waitable_manual_reset) {
+                o->waitable_triggered = 0;
+                if (o->waitable_period_ms <= 0) o->waitable_armed = 0;   /* a periodic timer stays armed */
+            }
             break;
         case K_SEM:   o->sem_count--; break;
         case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
@@ -1508,8 +1522,8 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
     if (!o || o->kind != K_WAITABLE_TIMER || !dueTime) return FALSE;
     pthread_mutex_lock(&o->lock);
     /* Win32 100ns units: negative is relative to now, positive is an absolute
-     * FILETIME. ponytail: period is ignored -- one-shot only, revisit if a
-     * title actually arms a repeating timer. */
+     * FILETIME. A positive period (ms) re-arms the timer after each due
+     * time (waitable_due). */
     if (dueTime->QuadPart <= 0) {
         clock_gettime(CLOCK_REALTIME, &o->waitable_due_time);
         LONGLONG ns = -dueTime->QuadPart * 100LL;
@@ -1525,7 +1539,7 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
         o->waitable_due_time.tv_sec  = (time_t)(unix100ns / 10000000LL);
         o->waitable_due_time.tv_nsec = (long)((unix100ns % 10000000LL) * 100LL);
     }
-    (void)period;
+    o->waitable_period_ms = period > 0 ? period : 0;
     o->waitable_armed = 1;
     o->waitable_triggered = 0;
     pthread_mutex_unlock(&o->lock);
