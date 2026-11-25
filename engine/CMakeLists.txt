@@ -1,14 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
 
 # ============================================================================
-# Harry Potter and the Prisoner of Azkaban (Xbox, NTSC-US) - Static Recompilation
+# Harry Potter and the Goblet of Fire (Xbox, NTSC-US) - Static Recompilation
 #
 # Host: macOS on Apple silicon (Metal NV2A renderer, SDL3 through sdl2-compat).
 # Built on the NFSU2 Xbox port's engine (nfsu2-xbox-port); CMake option and
 # runtime switch names keep its NFSU2_ prefix (they are the runtime's names).
 # ============================================================================
 
-project(hppoa_recomp C)
+project(hpgof_recomp C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -101,10 +101,10 @@ if(APPLE)
     if(NOT PORT_COMMIT)
         set(PORT_COMMIT "local")
     endif()
-    target_sources(${PROJECT_NAME} PRIVATE src/overlay/overlay.mm src/overlay/hppoa_options.c)
+    target_sources(${PROJECT_NAME} PRIVATE src/overlay/overlay.mm src/overlay/hpgof_options.c)
     set_source_files_properties(src/overlay/overlay.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
                                 INCLUDE_DIRECTORIES ${CMAKE_CURRENT_BINARY_DIR}/generated)
-    set_source_files_properties(src/overlay/hppoa_options.c PROPERTIES COMPILE_DEFINITIONS
+    set_source_files_properties(src/overlay/hpgof_options.c PROPERTIES COMPILE_DEFINITIONS
                                 "NFSU2_PORT_VERSION=\"${PORT_VERSION}\";NFSU2_PORT_COMMIT=\"${PORT_COMMIT}\"")
     target_link_libraries(${PROJECT_NAME} PRIVATE imgui "-framework Metal" "-framework QuartzCore")
     target_link_libraries(imgui PUBLIC "-framework Metal" "-framework QuartzCore" "-framework Foundation")

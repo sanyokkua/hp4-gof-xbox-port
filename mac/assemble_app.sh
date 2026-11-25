@@ -6,19 +6,19 @@ set -euo pipefail
 BIN="$1" LIBS="$2" ICON="$3" APP="$4" VERSION="$5"
 rm -rf "$APP.part"
 mkdir -p "$APP.part/Contents/MacOS" "$APP.part/Contents/Frameworks" "$APP.part/Contents/Resources"
-cp "$BIN" "$APP.part/Contents/MacOS/hppoa"
+cp "$BIN" "$APP.part/Contents/MacOS/hpgof"
 cp "$LIBS/libSDL2-2.0.0.dylib" "$APP.part/Contents/Frameworks/"
 cp "$LIBS/libSDL3.0.dylib" "$APP.part/Contents/Frameworks/libSDL3.dylib"   # sdl2-compat loads @loader_path/libSDL3.dylib
-[[ "$ICON" == - ]] || cp "$ICON" "$APP.part/Contents/Resources/hppoa.icns"
+[[ "$ICON" == - ]] || cp "$ICON" "$APP.part/Contents/Resources/hpgof.icns"
 cat > "$APP.part/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleName</key><string>Harry Potter Prisoner of Azkaban</string>
-  <key>CFBundleDisplayName</key><string>Harry Potter Prisoner of Azkaban</string>
-  <key>CFBundleIdentifier</key><string>io.github.sanyokkua.hppoa</string>
-  <key>CFBundleExecutable</key><string>hppoa</string>
-  <key>CFBundleIconFile</key><string>hppoa</string>
+  <key>CFBundleName</key><string>Harry Potter Goblet of Fire</string>
+  <key>CFBundleDisplayName</key><string>Harry Potter Goblet of Fire</string>
+  <key>CFBundleIdentifier</key><string>io.github.sanyokkua.hpgof</string>
+  <key>CFBundleExecutable</key><string>hpgof</string>
+  <key>CFBundleIconFile</key><string>hpgof</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>

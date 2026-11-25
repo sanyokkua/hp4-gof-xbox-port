@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a default.xbe is the Harry Potter and the Prisoner of Azkaban USA build this port is made for.
+"""Check that a default.xbe is the Harry Potter and the Goblet of Fire USA build this port is made for.
 
 Every section's raw size and the SHA-1 digest stored in its header must match the reference. Region and
 media patches (extract-xiso applies one by default) change the certificate and a few .text bytes but leave the stored digests alone, so they still pass; the
@@ -9,21 +9,21 @@ Exit 0 = supported, 5 = Harry Potter, another build or region, 4 = another game,
     python3 -I mac/xbe_check.py <default.xbe>     (also imported by mac/import_disc.py: check(data))"""
 import hashlib, struct, sys
 
-TITLE_ID = 0x4541004C
-REF = [  # (name, raw size, stored digest), from the USA default.xbe (SHA-1 51b09e01..., title 0x4541004C, XDK 5849)
-    (".text", 2440292, "f76df48bd188016af7b680c4670fb57bb7a91025"),
-    ("D3D", 66216, "395bdf9d4ab0f257a2412ab9590700883d53254a"),
-    ("D3DX", 117312, "606f7bfe268dbe763eae38a0a232bbf82426f9fd"),
-    ("XGRPH", 132564, "29117ca106948b305fbda79c34432d108bb80c1b"),
-    ("DSOUND", 36812, "e721f55dc3f5bec7c9a024b9d6c9e919c3288f61"),
-    ("XPP", 32392, "538c3a92f9fec05201780601ab01d968f7bbd560"),
-    (".rdata", 202516, "8559ae1bb0dcfe2d9f9acbf20d17b37ea8b848cd"),
-    (".data", 86364, "a20e617cb50dc01d89439f203f8e750eeb42f019"),
+TITLE_ID = 0x45410077
+REF = [  # (name, raw size, stored digest), from the USA default.xbe (SHA-1 494e91e2..., title 0x45410077, XDK 5849)
+    (".text", 2632484, "12800aef5f1b2e0774d37da53882a90ab790da0d"),
+    ("XGRPH", 8340, "34f1b516ccf3d0d49d8ec61decd11f8d56729aa3"),
+    ("D3D", 65584, "d07bd5d6ecfbbe31ee4bae131dc81e67b556a4fa"),
+    ("D3DX", 1512, "950158fc2e74f51c10036cf1ca654f2cd0f1ca7b"),
+    ("DSOUND", 37220, "04d63f4d9742c1428c444339039bba209d8b9666"),
+    ("XPP", 31920, "06e59ac20ebd3e87349d60200d1b43b17a104d46"),
+    (".rdata", 307096, "51b6fab56a7ba4d989dc269cdb71edb723e6afac"),
+    (".data", 208000, "00fafca23ea9ea93a538d1182c270cabb93191f9"),
     ("DOLBY", 29036, "c8c9142dccbd31bdca9a2d94e0acc47c2048d615"),
-    ("$$XTINFO", 598, "0e87602c0cb073f348728addcd4254615379213c"),
-    ("$$XTIMAGE", 10240, "685fb8f95e63c8cb8ee7462d89fb4e2a815bcd50"),
-    ("$$XSIMAGE", 4096, "40b0b8b3f4a3716f67b88668de860a8f5c05b466"),
-    (".XTLID", 1304, "046db41cee1ae83be488fc4323b60eb17adce3ae"),
+    ("$$XTINFO", 772, "ae3480e865504c26c15542b14ec30161a3fb52e2"),
+    ("$$XTIMAGE", 10240, "6cf5f87ca6e288587bdd34e0103b55c191403c71"),
+    ("$$XSIMAGE", 4096, "fffc316616ffab8f51ca64e5040260545cde296e"),
+    (".XTLID", 1304, "b97566756ba60889771a30bd4562295414b243a9"),
 ]
 
 def check(b):
@@ -38,9 +38,9 @@ def check(b):
     except struct.error:
         return 2, "not an XBE"
     if tid != TITLE_ID:
-        return 4, f"title {tid:#x}: not Harry Potter Prisoner of Azkaban"
+        return 4, f"title {tid:#x}: not Harry Potter Goblet of Fire"
     if count != len(REF):
-        return 5, f"Harry Potter Prisoner of Azkaban with {count} sections: another build or region (only the USA disc is supported; PAL is not yet)"
+        return 5, f"Harry Potter Goblet of Fire with {count} sections: another build or region (only the USA disc is supported; PAL is not yet)"
     text_pristine = True
     for i, (name, size, digest) in enumerate(REF):
         o = at - base + i * 56
@@ -53,7 +53,7 @@ def check(b):
             text_pristine = same
         elif not same:
             return 5, f"section {name}'s data does not match its digest: a modified executable"
-    return 0, f"Harry Potter Prisoner of Azkaban USA ({'pristine' if text_pristine else 'media/region-patched'} .text)"
+    return 0, f"Harry Potter Goblet of Fire USA ({'pristine' if text_pristine else 'media/region-patched'} .text)"
 
 
 def main(path):

@@ -1,10 +1,11 @@
-Harry Potter Prisoner of Azkaban for Mac
+Harry Potter Goblet of Fire for Mac
 Copyright (C) 2026 Oleksandr Kostenko (sanyokkua) and contributors
 
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
 published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See LICENSE.
 
-This project is built on the tree of the Harry Potter and the Chamber of Secrets port (https://github.com/sanyokkua/hpcos-xbox-port),
+This project is built on the tree of the Harry Potter and the Prisoner of Azkaban port (https://github.com/sanyokkua/hp3-poa-xbox-port),
+which is built on the tree of the Harry Potter and the Chamber of Secrets port (https://github.com/sanyokkua/hpcos-xbox-port),
 which is built on the tree of the Harry Potter and the Sorcerer's Stone port (https://github.com/sanyokkua/hp1-xbox-port),
 which is built on the engine of the NFS Underground 2 port (https://github.com/sanyokkua/nfsu2-xbox-port), which is
 nfsu2-sw by antoxa2584x (Anton Artemov, https://github.com/antoxa2584x/nfsu2-sw) with the Apple host and Metal renderer of
@@ -12,7 +13,7 @@ nfsu2-ios by myUdav4iik (https://github.com/myUdav4iik/nfsu2-ios). Their files k
 in docs/upstream-patches/, and this project's later changes are in its git history. Anyone reusing this project's code: keep
 this credit, and the links to their projects, with it.
 
-The facts about this game (where its functions hide, its XDK addresses and quirks) are taken from HP-POA-Xbox-Recomp by MiddleDucky
+The engine fixes inherited from the Azkaban port take their facts about that game (where its functions hide, its XDK addresses and quirks) from HP-POA-Xbox-Recomp by MiddleDucky
 (https://github.com/MiddleDucky/HP-POA-Xbox-Recomp, MIT, LICENSES/MIT-HP-POA-Xbox-Recomp.txt) and HP3-Recompiled by
 Barthes-Recompiled (https://github.com/Barthes-Recompiled/HP3-Recompiled, MIT, LICENSES/MIT-HP3-Recompiled.txt), the two Windows
 recompiles of this very disc; they are read as references, and code that follows them says so where it does. Runtime fixes

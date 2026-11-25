@@ -1,6 +1,6 @@
 /**
  * Manual function overrides and ICALL diagnostics -- Harry Potter and the
- * Prisoner of Azkaban (Xbox, NTSC-US).
+ * Goblet of Fire (Xbox, NTSC-US).
  *
  * Started from the Chamber of Secrets port's file with every hook that belongs to
  * that executable removed (their addresses mean nothing in this one). The list of
@@ -99,14 +99,14 @@ void sub_0013FF20(void) { crt_memmove(); }
  *   +0x2C  write sequence, +0x30  pointer to the GPU's semaphore.
  * With the pushbuffer executor (RECOMP_PB_EXEC) the real semaphore is handed to
  * it once and the original wait runs; without it the GPU is reported caught up. */
-#define HPPOA_D3D_DEVICE_PTR 0x00275FE8u
+#define HPGOF_D3D_DEVICE_PTR 0x00275FE8u
 extern void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 extern void sub_0026C540_gen(void);
 
 void sub_0026C540(void)
 {
     static int exec = -1;
-    uint32_t dev = MEM32(HPPOA_D3D_DEVICE_PTR);
+    uint32_t dev = MEM32(HPGOF_D3D_DEVICE_PTR);
     uint32_t sem = dev ? MEM32(dev + 0x30) : 0;
 
     if (exec < 0)
@@ -202,7 +202,7 @@ void sub_0026E470(void)
     nsource = nv[0x400108 / 4];
     /* 60 fps: Present's NOP trap word is (interval bits << 5) | 1, bits 0..2 = 1/2/3 for 1/2/4 vblanks,
      * bit 3 = flip at once when late (same D3D code and format as CoS, NFSU1, NFSU2). The title asks for 2
-     * vblanks (D3DPRESENT_INTERVAL_TWO | IMMEDIATE, 0x80000002); HPPOA_FPS=60 rewrites it to 1 as the trap
+     * vblanks (D3DPRESENT_INTERVAL_TWO | IMMEDIATE, 0x80000002); HPGOF_FPS=60 rewrites it to 1 as the trap
      * is taken. */
     if (nsource && (nv[0x400704 / 4] & 0xFFFFu) == 0x0100u && (fps60() || s_ff_cs)) {
         uint32_t data = nv[0x400708 / 4];
@@ -213,9 +213,9 @@ void sub_0026E470(void)
                 fprintf(stderr, "[fps] flip interval %u -> 1 vblank (trap word %08X)\n", (data >> 5) & 7u, data);
         }
     }
-    {   /* HPPOA_TRAP_LOG=1: each PGRAPH handler call */
+    {   /* HPGOF_TRAP_LOG=1: each PGRAPH handler call */
         static int lg = -1;
-        if (lg < 0) { const char *e = getenv("HPPOA_TRAP_LOG"); lg = e && *e == '1'; }
+        if (lg < 0) { const char *e = getenv("HPGOF_TRAP_LOG"); lg = e && *e == '1'; }
         if (lg) fprintf(stderr, "[trap] PGRAPH handler: NSOURCE %08X INTR %08X ADDR %08X DATA %08X\n",
                         nsource, nv[0x400100 / 4], nv[0x400704 / 4], nv[0x400708 / 4]);
     }
@@ -311,7 +311,7 @@ void sub_002BE412(void)
  * = paused), +0x18 minimum step. Real time since the last tick is added, at least +0x18 (renderer init at
  * 0x34A26 sets it through sub_00096520 to 1000/30 on NTSC) and at most 100 ms. Cutscene scripts set the fixed
  * step through sub_00213E40 (via sub_000676A0) and read it back with sub_001E7640.
- * HPPOA_CLOCK_LOG=1: [CLOCK] every 5 s (2: every second), game ms against real ms. */
+ * HPGOF_CLOCK_LOG=1: [CLOCK] every 5 s (2: every second), game ms against real ms. */
 #define GAME_CLOCK 0x0038BA6Cu
 
 static uint64_t mono_ms(void)
@@ -321,14 +321,14 @@ static uint64_t mono_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-/* HPPOA_FPS=60 (overlay: Display > Frame Rate, from the next start): every frame on the next vblank. */
+/* HPGOF_FPS=60 (overlay: Display > Frame Rate, from the next start): every frame on the next vblank. */
 static int fps60(void)
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("HPPOA_FPS");
+        const char *e = getenv("HPGOF_FPS");
         v = e && atoi(e) == 60;
-        fprintf(stderr, "[fps] frame rate: %s\n", v ? "60 (HPPOA_FPS=60)" : "the title's 30");
+        fprintf(stderr, "[fps] frame rate: %s\n", v ? "60 (HPGOF_FPS=60)" : "the title's 30");
     }
     return v;
 }
@@ -350,7 +350,7 @@ void sub_00213E40(void)     /* a class's +0x14 setter, thiscall ([esp+4] = value
     if (ecx == GAME_CLOCK) {
         uint32_t v = MEM32(esp + 4);
         static int log = -1;
-        if (log < 0) { const char *e = getenv("HPPOA_CLOCK_LOG"); log = e && *e == '1'; }
+        if (log < 0) { const char *e = getenv("HPGOF_CLOCK_LOG"); log = e && *e == '1'; }
         if (log && v != s_fixed) fprintf(stderr, "[CLOCK] fixed step %u ms (from %08X)\n", v, MEM32(esp));
         s_fixed = v, s_carry = 0;
     }
@@ -382,12 +382,12 @@ static void clock_before_tick(uint32_t clk)
  * The cutscene manager (singleton 0x365EA8, made by sub_000616A0): +0x8C the cutscene playing (0 none),
  * +0x99 it may be skipped. The Apt (Flash) native SkipCutscene (sub_0001FB90) runs sub_00061520(this,
  * force): with a cutscene playing that is skippable (or forced) it ends it (sub_00062170) and answers
- * CutsceneSkipped true to the menu. HPPOA_CUTSCENE_LOG=1 logs both. */
+ * CutsceneSkipped true to the menu. HPGOF_CUTSCENE_LOG=1 logs both. */
 #define CUTSCENES 0x00365EA8u
 static int cutscene_log(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("HPPOA_CUTSCENE_LOG"); v = e && *e == '1'; }
+    if (v < 0) { const char *e = getenv("HPGOF_CUTSCENE_LOG"); v = e && *e == '1'; }
     return v;
 }
 /* The menus' screen (SetTraceControlMode, sub_00020220, cdecl: a name): "ig" in play, "widescreen" while a scripted
@@ -407,11 +407,11 @@ void sub_00020220(void)
 }
 static int letterbox_scene(void) { return !strcmp(s_screen, "widescreen"); }
 
-/* Skip Cutscenes (overlay: Tweaks, HPPOA_SKIP_CUTSCENES, on unless 0): Start or Back in any cutscene.
+/* Skip Cutscenes (overlay: Tweaks, HPGOF_SKIP_CUTSCENES, on unless 0): Start or Back in any cutscene.
  * - Skippable ones (+0x99 != 0) end the game's own way, sub_00061520(this, force = 1) -> sub_00062170, the path
  *   the menu's SkipCutscene takes.
- * - Unskippable ones are fast-forwarded (HPPOA_CUTSCENE_FF, on unless 0): the game clock's fixed step (+0x14) is
- *   HPPOA_FF_STEP ms a tick (100, the step the timer allows itself after a hitch) and every frame flips on the
+ * - Unskippable ones are fast-forwarded (HPGOF_CUTSCENE_FF, on unless 0): the game clock's fixed step (+0x14) is
+ *   HPGOF_FF_STEP ms a tick (100, the step the timer allows itself after a hitch) and every frame flips on the
  *   next vblank, until the manager's cutscene changes, with the sound muted: about 6x (a 15 s scene in 2.5 s).
  *   The level script's scripted scenes with the black bars (screen "widescreen", no orchestrator cutscene) are
  *   fast-forwarded the same way until the screen changes.
@@ -424,7 +424,7 @@ static int letterbox_scene(void) { return !strcmp(s_screen, "widescreen"); }
  *   music), and play test 3 stuck in a looping inhogexcam_01 after a forced end of inhogex_07 (a staged run with
  *   the forced end, build/t/forceA, went on instead: the loop's exact trigger is not reproduced).
  *   Fast-forwarded, the scene plays out: every timeline event fires and `done` runs as on the console.
- *   HPPOA_CUTSCENE_FF=force keeps the forced end (for A/B tests only).
+ *   HPGOF_CUTSCENE_FF=force keeps the forced end (for A/B tests only).
  * The press is asked for in XInputGetState and kept from the game while a cutscene plays (Start would pause
  * it); the skip runs on the game's thread at the next clock tick, before the frame's tasks. */
 #define FF_LETTERBOX 1u     /* s_ff_cs while a scripted "widescreen" scene is fast-forwarded */
@@ -432,15 +432,15 @@ static volatile int s_skip_req;
 extern void xa2_set_mute(int on);
 static int skip_cutscenes_on(void)
 {
-    const char *e = getenv("HPPOA_SKIP_CUTSCENES");
+    const char *e = getenv("HPGOF_SKIP_CUTSCENES");
     return !(e && *e == '0');
 }
 enum { FF_OFF, FF_ON, FF_FORCE };
-static int cutscene_ff_mode(void)   /* HPPOA_CUTSCENE_FF: unset/1 fast-forward, 0 off, force: the old forced end */
+static int cutscene_ff_mode(void)   /* HPGOF_CUTSCENE_FF: unset/1 fast-forward, 0 off, force: the old forced end */
 {
     static int v = -1;
     if (v < 0) {
-        const char *e = getenv("HPPOA_CUTSCENE_FF");
+        const char *e = getenv("HPGOF_CUTSCENE_FF");
         v = !e || !*e || *e == '1' ? FF_ON : !strcmp(e, "force") ? FF_FORCE : FF_OFF;
     }
     return v;
@@ -448,7 +448,7 @@ static int cutscene_ff_mode(void)   /* HPPOA_CUTSCENE_FF: unset/1 fast-forward, 
 static uint32_t ff_step(void)
 {
     static uint32_t v;
-    if (!v) { const char *e = getenv("HPPOA_FF_STEP"); v = e && atoi(e) > 0 ? (uint32_t)atoi(e) : 100u; }
+    if (!v) { const char *e = getenv("HPGOF_FF_STEP"); v = e && atoi(e) > 0 ? (uint32_t)atoi(e) : 100u; }
     return v;
 }
 static int cutscene_skip_press_taken(void)   /* the game is not to see Start/Back now */
@@ -468,9 +468,9 @@ static void cutscene_watch(void)
         fprintf(stderr, "[cutscene] %08X skippable %u (game ms %u, wall %llu ms)\n", cs, sk, MEM32(GAME_CLOCK + 4),
                 (unsigned long long)mono_ms());
     last_cs = cs, last_sk = sk;
-    {   /* dev: HPPOA_FF_AUTO=<n>: the next n unskippable cutscenes are fast-forwarded without a press */
+    {   /* dev: HPGOF_FF_AUTO=<n>: the next n unskippable cutscenes are fast-forwarded without a press */
         static int left = -1; static uint32_t done;
-        if (left < 0) { const char *e = getenv("HPPOA_FF_AUTO"); left = e ? atoi(e) : 0; }
+        if (left < 0) { const char *e = getenv("HPGOF_FF_AUTO"); left = e ? atoi(e) : 0; }
         if (cs && cs != done && cs != s_ff_cs && !sk && left > 0) { left--; done = cs; s_skip_req = 2; }
         if (!cs) done = 0;
     }
@@ -516,14 +516,14 @@ void sub_0001FB90(void)
 }
 
 /* The chapter start sub_00115390 (cdecl: chapter, room or -1 for the chapter's own, start point name, flag),
- * logged with HPPOA_CUTSCENE_LOG=1. New Game (StartGame, 0x21A60, return 0x21C6B) passes chapter 0, room 42 (the
- * train). Dev: HPPOA_START_CHAPTER=<chapter>[:<room>] makes the first New Game start there instead (room -1 when
+ * logged with HPGOF_CUTSCENE_LOG=1. New Game (StartGame, 0x21A60, return 0x21C6B) passes chapter 0, room 42 (the
+ * train). Dev: HPGOF_START_CHAPTER=<chapter>[:<room>] makes the first New Game start there instead (room -1 when
  * not given). For tests only: no menu row. */
 extern void sub_00115390_gen(void);
 void sub_00115390(void)
 {
     static int done;
-    const char *e = getenv("HPPOA_START_CHAPTER");
+    const char *e = getenv("HPGOF_START_CHAPTER");
     if (!done && e && *e && MEM32(esp) == 0x00021C6Bu) {
         done = 1;
         MEM32(esp + 4) = (uint32_t)atoi(e);
@@ -536,9 +536,9 @@ void sub_00115390(void)
     sub_00115390_gen();
 }
 
-/* Dev: HPPOA_MOVE_LOG=scan lists the player object's floats (+0..+0x800) that changed in the last second;
- * HPPOA_MOVE_LOG=1 logs a [move] line a tick: game ms, step, the left stick as the game sees it (pad 0's
- * floats at 0x3C5BC0/4) and the player's position (+0x4EC x, +0x4F0 y, +0x4F4 z; HPPOA_MOVE_POS=<hex> another). The player: the character table [0x3660C8], player 0's
+/* Dev: HPGOF_MOVE_LOG=scan lists the player object's floats (+0..+0x800) that changed in the last second;
+ * HPGOF_MOVE_LOG=1 logs a [move] line a tick: game ms, step, the left stick as the game sees it (pad 0's
+ * floats at 0x3C5BC0/4) and the player's position (+0x4EC x, +0x4F0 y, +0x4F4 z; HPGOF_MOVE_POS=<hex> another). The player: the character table [0x3660C8], player 0's
  * handle at +0xE6, the object at [0x3BDCF0 + handle*4] (HP-POA's hle_trainer.c, MIT; facts only). */
 #define CHAR_TABLE  0x003660C8u
 #define OBJ_HANDLES 0x003BDCF0u
@@ -555,7 +555,7 @@ static void move_log(uint32_t clk, uint32_t before)
 {
     static int mode = -1;
     if (mode < 0) {
-        const char *e = getenv("HPPOA_MOVE_LOG");
+        const char *e = getenv("HPGOF_MOVE_LOG");
         mode = !e || !*e ? 0 : strcmp(e, "scan") == 0 ? 2 : 1;
     }
     if (!mode) return;
@@ -580,7 +580,7 @@ static void move_log(uint32_t clk, uint32_t before)
     {
         static int off = -1;
         float v[6]; uint32_t u;
-        if (off < 0) { const char *e = getenv("HPPOA_MOVE_POS"); off = e ? (int)strtol(e, NULL, 16) : 0x4EC; }
+        if (off < 0) { const char *e = getenv("HPGOF_MOVE_POS"); off = e ? (int)strtol(e, NULL, 16) : 0x4EC; }
         for (int k = 0; k < 2; k++) { u = MEM32(0x3C5BC0u + 4u * k); memcpy(&v[k], &u, 4); }
         for (int k = 0; k < 3; k++) { u = MEM32(o + (uint32_t)off + 4u * k); memcpy(&v[2 + k], &u, 4); }
         fprintf(stderr, "[move] game %u step %u wall %llu stick %.3f %.3f pos %.3f %.3f %.3f\n", MEM32(clk + 4),
@@ -588,16 +588,16 @@ static void move_log(uint32_t clk, uint32_t before)
     }
 }
 
-/* Dev: HPPOA_POKE8="<hex va>=<value>,...": bytes written every game tick (the title's tuning switches, e.g. NoClip
+/* Dev: HPGOF_POKE8="<hex va>=<value>,...": bytes written every game tick (the title's tuning switches, e.g. NoClip
  * 0x36A93C, DebugMove 0x36AC30; HP-POA-Xbox-Recomp's trainer_vars.h, MIT, facts only). For scripted routes.
- * HPPOA_POKE8_AT=<ms>: only from that many ms of wall time after the first game tick (e.g. TimeFactor 0x3676D8 =
+ * HPGOF_POKE8_AT=<ms>: only from that many ms of wall time after the first game tick (e.g. TimeFactor 0x3676D8 =
  * 0.0 freezes a scene for A/B shots of one frame). */
 static void dev_poke(void)
 {
     static int n = -1; static uint32_t va[16]; static uint8_t val[16]; static uint64_t at;
     if (n < 0) {
-        const char *e = getenv("HPPOA_POKE8");
-        if (getenv("HPPOA_POKE8_AT")) at = mono_ms() + strtoull(getenv("HPPOA_POKE8_AT"), NULL, 10);
+        const char *e = getenv("HPGOF_POKE8");
+        if (getenv("HPGOF_POKE8_AT")) at = mono_ms() + strtoull(getenv("HPGOF_POKE8_AT"), NULL, 10);
         n = 0;
         while (e && *e && n < 16) {
             char *q;
@@ -611,12 +611,12 @@ static void dev_poke(void)
         if (at && n) { fprintf(stderr, "[dev] pokes on\n"); at = 0; }
         for (int i = 0; i < n; i++) MEM8(va[i]) = val[i];
     }
-    /* HPPOA_SETPOS="<game ms>,x,y,z": once the game clock passes that time, the player is put at x y z (player
-     * +0x4EC, as HPPOA_MOVE_LOG prints it): a scripted route's start that does not depend on the camera */
+    /* HPGOF_SETPOS="<game ms>,x,y,z": once the game clock passes that time, the player is put at x y z (player
+     * +0x4EC, as HPGOF_MOVE_LOG prints it): a scripted route's start that does not depend on the camera */
     {
         static int st = -1; static uint32_t at; static float p[3];
         if (st < 0) {
-            const char *e = getenv("HPPOA_SETPOS");
+            const char *e = getenv("HPGOF_SETPOS");
             st = e && sscanf(e, "%u,%f,%f,%f", &at, &p[0], &p[1], &p[2]) == 4 ? 1 : 0;
         }
         if (st == 1 && MEM32(GAME_CLOCK + 4) >= at) {
@@ -637,7 +637,7 @@ static void dev_poke(void)
     }
 }
 
-/* Dev: HPPOA_CALL_SCRIPT="<s>:<function>,...": <s> seconds after the first clock tick, run that function of the
+/* Dev: HPGOF_CALL_SCRIPT="<s>:<function>,...": <s> seconds after the first clock tick, run that function of the
  * level script by name, as PlayScene does for its callbacks: the level's script module (current level [0x30E2B4]
  * +0xC4, the module at [+0xA8] + index * 0x50 + 0x1C), its lookup (vtable +8 through sub_0006A300) and the script
  * VM's call (sub_001B8C70, sub_001B88D0). For tests only (the train's dementor scene without its fights:
@@ -650,7 +650,7 @@ static void dev_call_script(void)
 {
     static int n = -1, i; static double at[8]; static char fn[8][64]; static uint64_t t0;
     if (n < 0) {
-        const char *e = getenv("HPPOA_CALL_SCRIPT");
+        const char *e = getenv("HPGOF_CALL_SCRIPT");
         n = 0; t0 = mono_ms();
         while (e && *e && n < 8) {
             at[n] = atof(e); const char *c = strchr(e, ':'); if (!c) break;
@@ -706,7 +706,7 @@ void sub_001A7450(void)
     before = MEM32(clk + 4);
     sub_001A7450_gen();
     move_log(clk, before);
-    if (log < 0) { const char *e = getenv("HPPOA_CLOCK_LOG"); log = e ? atoi(e) : 0; }
+    if (log < 0) { const char *e = getenv("HPGOF_CLOCK_LOG"); log = e ? atoi(e) : 0; }
     if (!log) return;
     for (k = 0; k < 4 && callers[k] && callers[k] != caller; k++) {}
     if (k < 4) callers[k] = caller, ticks[k]++;
@@ -741,7 +741,7 @@ void sub_001A7450(void)
     }
 }
 
-/* ── Skip Logo Movies (overlay: Tweaks, HPPOA_SKIP_LOGOS=1) ───────────────
+/* ── Skip Logo Movies (overlay: Tweaks, HPGOF_SKIP_LOGOS=1) ───────────────
  *
  * The boot script plays its movies through PlayMovie (sub_001AC0A0, thiscall, ret 8: the name as
  * "<Movie>%s.mad" spells it, and a flag): eac_usa (EA), wb, then intro. PlayMovie marks the movie object
@@ -757,7 +757,7 @@ extern void sub_0005DC90(void);
 void sub_001AC0A0(void)
 {
     uint32_t name = MEM32(esp + 4);
-    const char *e = getenv("HPPOA_SKIP_LOGOS");
+    const char *e = getenv("HPGOF_SKIP_LOGOS");
     int skip = 0;
     if (name && e && *e == '1') {
         const char *n = (const char *)XBOX_PTR(name);
@@ -769,7 +769,7 @@ void sub_001AC0A0(void)
         esp -= 4; MEM32(esp) = 0;       /* return address, unused */
         sub_0005DC90();
         esp = s_esp; eax = s_eax; ebx = s_ebx; ecx = s_ecx; edx = s_edx; esi = s_esi; edi = s_edi;
-        fprintf(stderr, "[movie] logo %s skipped (HPPOA_SKIP_LOGOS=1)\n", (const char *)XBOX_PTR(name));
+        fprintf(stderr, "[movie] logo %s skipped (HPGOF_SKIP_LOGOS=1)\n", (const char *)XBOX_PTR(name));
     }
 }
 
@@ -779,12 +779,12 @@ void sub_001AC0A0(void)
  * from HP-POA's hle_input.c and checked here: XInputOpen/Close/GetCapabilities/
  * GetState match CoS's bodies by signature, SetState is the same code, and
  * XInitDevices walks the driver table 0x2BF934..0x2BF944 as CoS's walks its own.
- * The emulated OHCI pad does work for PoA's menus (HPPOA_XINPUT_USB=1 reaches the
+ * The emulated OHCI pad does work for PoA's menus (HPGOF_XINPUT_USB=1 reaches the
  * main menu as well); the direct path is kept as in CoS because XInputSetState
  * there waits on the pad's interrupt OUT pipe, which never answers (CoS hung the
  * first time Harry was hit), and HP-PS saw sticks arrive late. XGetDevices and
  * XGetDeviceChanges stay XAPI's and read the device-type record kept below.
- * HPPOA_XINPUT_USB=1 keeps XAPI's own bodies on the emulated USB. */
+ * HPGOF_XINPUT_USB=1 keeps XAPI's own bodies on the emulated USB. */
 #include <pthread.h>
 #define XPP_GAMEPAD_TYPE 0x002BF9F4u  /* g_DeviceType_Gamepad (class 0x401 record 0x2BFA2C): Current, Change, Previous */
 #define XPP_TYPES_BEGIN  0x002BF924u  /* the linked device type records, begin .. end */
@@ -806,7 +806,7 @@ static int xi_hle(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("HPPOA_XINPUT_USB");
+        const char *e = getenv("HPGOF_XINPUT_USB");
         on = !(e && *e == '1');
         fprintf(stderr, "[input] XInput %s\n", on ? "from the host pad (direct)" : "through the emulated USB");
     }
@@ -930,7 +930,7 @@ void sub_002C09CE(void)
 }
 
 /* XInputGetState(hDevice, pState): packet number bumped when the report changes.
- * HPPOA_PAD_LOG=1 logs every change. */
+ * HPGOF_PAD_LOG=1 logs every change. */
 extern void sub_002C0BA6_gen(void);
 void sub_002C0BA6(void)
 {
@@ -948,7 +948,7 @@ void sub_002C0BA6(void)
         if (memcmp(rep + 2, s_xi[i].last, 16)) {
             static int log = -1;
             s_xi[i].packet++;
-            if (log < 0) { const char *e = getenv("HPPOA_PAD_LOG"); log = e && *e == '1'; }
+            if (log < 0) { const char *e = getenv("HPGOF_PAD_LOG"); log = e && *e == '1'; }
             if (log)
                 fprintf(stderr, "[pad] port %u buttons %02X analog %02X %02X %02X %02X %02X %02X %02X %02X"
                         " LX %d LY %d RX %d RY %d\n", s_xi[i].port, rep[2], rep[4], rep[5], rep[6], rep[7],
@@ -1183,13 +1183,13 @@ void recomp_unimpl(const char *text, uint32_t va)
     if (stop) abort();
 }
 
-/* Dev: HPPOA_TM_LOG=1 logs D3DDevice_SetTransform (0x2672C0, stdcall type, matrix; XDK types: view 0,
+/* Dev: HPGOF_TM_LOG=1 logs D3DDevice_SetTransform (0x2672C0, stdcall type, matrix; XDK types: view 0,
  * projection 1, texture 2-5, world 6-9) for the texture matrices, with the caller (shadow fade mask, PORTING 1d). */
 extern void sub_002672C0_gen(void);
 void sub_002672C0(void)
 {
     static int lg = -1;
-    if (lg < 0) { const char *e = getenv("HPPOA_TM_LOG"); lg = e && *e == '1'; }
+    if (lg < 0) { const char *e = getenv("HPGOF_TM_LOG"); lg = e && *e == '1'; }
     if (lg) {
         uint32_t t = MEM32(esp + 4), m = MEM32(esp + 8);
         static int n;
@@ -1214,8 +1214,8 @@ void sub_002672C0(void)
     sub_002672C0_gen();
 }
 
-/* Dev: differential test of the lifted code (tools/difftest.py), as hpcos-xbox-port's. HPPOA_DIFF_DIR=<dir> and
- * HPPOA_DIFF_AT="n1,n2,..." (calls of the shadow matrix builder sub_00048DC0, counted from the first) write
+/* Dev: differential test of the lifted code (tools/difftest.py), as hpcos-xbox-port's. HPGOF_DIFF_DIR=<dir> and
+ * HPGOF_DIFF_AT="n1,n2,..." (calls of the shadow matrix builder sub_00048DC0, counted from the first) write
  * <dir>/<n>_pre.bin and <n>_post.bin around those calls: registers, x87 state, guest memory (main RAM from
  * 0x10000, then the 64 MB contiguous window). */
 extern size_t xbox_GetMappedSize(void);
@@ -1224,8 +1224,8 @@ static int diff_due(void)
 {
     static int on = -1, nat; static unsigned at[64];
     if (on < 0) {
-        const char *e = getenv("HPPOA_DIFF_AT");
-        on = getenv("HPPOA_DIFF_DIR") && e;
+        const char *e = getenv("HPGOF_DIFF_AT");
+        on = getenv("HPGOF_DIFF_DIR") && e;
         while (on && e && *e && nat < 64) { at[nat++] = (unsigned)strtoul(e, NULL, 10); e = strchr(e, ','); if (e) e++; }
     }
     if (!on) return 0;
@@ -1246,7 +1246,7 @@ static void diff_capture(const char *tag)
     memcpy(h.fp, g_fp_stack, sizeof h.fp);
     h.main_lo = 0x10000u; h.main_size = (uint32_t)xbox_GetMappedSize() - 0x10000u;
     h.contig_base = 0x80000000u; h.contig_size = 64u << 20;
-    snprintf(fn, sizeof fn, "%s/%u_%s.bin", getenv("HPPOA_DIFF_DIR"), s_diff_n, tag);
+    snprintf(fn, sizeof fn, "%s/%u_%s.bin", getenv("HPGOF_DIFF_DIR"), s_diff_n, tag);
     if (!(f = fopen(fn, "wb"))) return;
     fwrite(&h, sizeof h, 1, f);
     fwrite((const void *)XBOX_PTR(h.main_lo), 1, h.main_size, f);
@@ -1258,14 +1258,14 @@ extern void sub_00048DC0_gen(void);
 void sub_00048DC0(void)
 {
     static int fn = -1;
-    if (fn < 0) { const char *e = getenv("HPPOA_DIFF_FN"); fn = !e || strtoul(e, NULL, 16) == 0x48DC0u; }
+    if (fn < 0) { const char *e = getenv("HPGOF_DIFF_FN"); fn = !e || strtoul(e, NULL, 16) == 0x48DC0u; }
     int now = fn && diff_due();
     if (now) diff_capture("pre");
     sub_00048DC0_gen();
     if (now) diff_capture("post");
 }
 
-/* Dev: HPPOA_WATCH_FMT=<hex dword>,<seconds>: at that time, find every dword of that value in main RAM (a texture
+/* Dev: HPGOF_WATCH_FMT=<hex dword>,<seconds>: at that time, find every dword of that value in main RAM (a texture
  * header's Format, e.g. 06710B29 for a 128x64 P8 text texture), write-protect their pages and log the lifted
  * function (dladdr of the host pc) that writes within 16 bytes of one (Options "(" glyph, PORTING 1d). Pages are
  * protected again at each vblank. */
@@ -1318,7 +1318,7 @@ void xbox_after_vblank_dpc(void)
     static int on = -1; static uint32_t fmt; static double at; static struct timespec t0;
     struct timespec now;
     if (on < 0) {
-        const char *e = getenv("HPPOA_WATCH_FMT");
+        const char *e = getenv("HPGOF_WATCH_FMT");
         on = e && strchr(e, ',');
         if (on) { fmt = (uint32_t)strtoul(e, NULL, 16); at = atof(strchr(e, ',') + 1); clock_gettime(CLOCK_MONOTONIC, &t0); }
     }
@@ -1327,7 +1327,7 @@ void xbox_after_vblank_dpc(void)
     if (on == 1 && (now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 >= at) {
         uint32_t lim = (uint32_t)xbox_GetMappedSize(), a;
         struct sigaction sa;
-        if (getenv("HPPOA_WATCH_ADDR")) { s_wva[s_nw++] = (uint32_t)strtoul(getenv("HPPOA_WATCH_ADDR"), NULL, 16); lim = 0; }
+        if (getenv("HPGOF_WATCH_ADDR")) { s_wva[s_nw++] = (uint32_t)strtoul(getenv("HPGOF_WATCH_ADDR"), NULL, 16); lim = 0; }
         for (a = 0x10000; a + 4 <= lim && s_nw < WATCH_MAX; a += 4)
             if (MEM32(a) == fmt) {
                 s_wva[s_nw++] = a;
@@ -1343,13 +1343,13 @@ void xbox_after_vblank_dpc(void)
     if (on == 2 && !s_w_armed && s_nw) { s_w_armed = 1; w_protect(PROT_READ); }
 }
 
-/* Dev: HPPOA_TEX_LOG=1 logs D3DXCreateTexture (0x279064, stdcall device, width, height, levels, usage, format,
+/* Dev: HPGOF_TEX_LOG=1 logs D3DXCreateTexture (0x279064, stdcall device, width, height, levels, usage, format,
  * pool, out) with its caller (Apt text textures: Options "(" glyph, PORTING 1d). */
 extern void sub_00279064_gen(void);
 void sub_00279064(void)
 {
     static int lg = -1;
-    if (lg < 0) { const char *e = getenv("HPPOA_TEX_LOG"); lg = e && *e == '1'; }
+    if (lg < 0) { const char *e = getenv("HPGOF_TEX_LOG"); lg = e && *e == '1'; }
     if (lg)
         fprintf(stderr, "[d3dx] CreateTexture %u x %u levels %u usage %X format %X from %08X (caller %08X asked %u x %u)\n",
                 MEM32(esp + 8), MEM32(esp + 12), MEM32(esp + 16), MEM32(esp + 20), MEM32(esp + 24), MEM32(esp),
@@ -1371,7 +1371,7 @@ void sub_00279064(void)
  * u 1.086) shows the left of its "O" as a "(" at its right end. The original x86 makes the same choice (difftest of
  * the call: same +0x1C), so this is the game's own arithmetic, not a lifting difference. Here the exponent from that
  * one _ftol call (return 0x1AE31C) is raised until the texture is at least the quad's width (at most 512, the
- * width the builder already caps fields at). HPPOA_APT_TEXT_FIT=0 keeps the game's size. */
+ * width the builder already caps fields at). HPGOF_APT_TEXT_FIT=0 keeps the game's size. */
 extern void sub_0013E9F8_gen(void);
 void sub_0013E9F8(void)
 {
@@ -1379,27 +1379,27 @@ void sub_0013E9F8(void)
     uint32_t ra = MEM32(esp), sp = esp;
     sub_0013E9F8_gen();
     if (ra != 0x001AE31Cu) return;
-    if (on < 0) { const char *e = getenv("HPPOA_APT_TEXT_FIT"); on = !e || *e != '0'; }
+    if (on < 0) { const char *e = getenv("HPGOF_APT_TEXT_FIT"); on = !e || *e != '0'; }
     {
         /* at the call, esp = ebp - 0x2084 (frame) - 12 (edi, ebx, esi) - 4 (return address) */
         int32_t w = (int32_t)MEM32(sp + 0x2084u + 16u - 0x18u);
         uint32_t mode = MEM32(MEM32(sp + 0x2084u + 16u + 8u) + 0x18u), n = eax;   /* field +0x18 */
         int32_t quad = w + (mode == 2 ? 14 : 24);
         while (on && eax < 8u && (int32_t)(2u << eax) < quad) eax++;
-        if (getenv("HPPOA_TEX_LOG"))
+        if (getenv("HPGOF_TEX_LOG"))
             fprintf(stderr, "[d3dx] text field W %d mode %u: texture %u -> %u\n", w, mode, 2u << n, 2u << eax);
     }
 }
 
 /* The Apt text field builder (sub_001ADFC0: sizes a field's text texture, calls D3DXCreateTexture through
- * sub_0004F280); HPPOA_DIFF_FN=1ADFC0 with HPPOA_DIFF_DIR/HPPOA_DIFF_AT captures its calls for tools/difftest.py. */
+ * sub_0004F280); HPGOF_DIFF_FN=1ADFC0 with HPGOF_DIFF_DIR/HPGOF_DIFF_AT captures its calls for tools/difftest.py. */
 extern void sub_001ADFC0_gen(void);
 void sub_001ADFC0(void)
 {
     static int fn = -1;
-    if (fn < 0) { const char *e = getenv("HPPOA_DIFF_FN"); fn = e && strtoul(e, NULL, 16) == 0x1ADFC0u; }
+    if (fn < 0) { const char *e = getenv("HPGOF_DIFF_FN"); fn = e && strtoul(e, NULL, 16) == 0x1ADFC0u; }
     int now = fn && diff_due();
-    if (fn && getenv("HPPOA_TEX_LOG")) fprintf(stderr, "[d3dx] field builder call %u\n", s_diff_n);
+    if (fn && getenv("HPGOF_TEX_LOG")) fprintf(stderr, "[d3dx] field builder call %u\n", s_diff_n);
     if (now) diff_capture("pre");
     sub_001ADFC0_gen();
     if (now) diff_capture("post");

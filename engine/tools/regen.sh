@@ -5,8 +5,8 @@
 #
 # Environment:
 #   XBOXRECOMP_DIR  toolkit            (default: the vendored xboxrecomp/)
-#   HPPOA_XBE         default.xbe        (default: <repo>/game/xbe/default.xbe)
-#   HPPOA_GEN_DIR     output directory   (default: <repo>/engine/gen)
+#   HPGOF_XBE         default.xbe        (default: <repo>/game/xbe/default.xbe)
+#   HPGOF_GEN_DIR     output directory   (default: <repo>/engine/gen)
 #   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing
 #                   recomp_manual.c; seeds need the full run)
 #
@@ -20,8 +20,8 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TK="${XBOXRECOMP_DIR:-$HERE/xboxrecomp}"
-XBE="${HPPOA_XBE:-$HERE/../game/extracted/default.xbe}"
-GEN="${HPPOA_GEN_DIR:-$HERE/gen}"
+XBE="${HPGOF_XBE:-$HERE/../game/extracted/default.xbe}"
+GEN="${HPGOF_GEN_DIR:-$HERE/gen}"
 
 cd "$TK"
 if [ "${LIFT_ONLY:-0}" != "1" ]; then
@@ -39,7 +39,7 @@ mkdir -p "$GEN"
 # recomp_types.h is written only when absent, so a stale copy would hide
 # register-model changes in the toolkit. Nothing here edits it by hand.
 rm -f "$GEN/recomp_types.h"
-python3 -m tools.recomp "$XBE" --game-name "Harry Potter Prisoner of Azkaban" --all --split 250 \
+python3 -m tools.recomp "$XBE" --game-name "Harry Potter Goblet of Fire" --all --split 250 \
     --gen-dir "$GEN" --exclude-manual "$HERE/src/recomp_manual.c" \
     --mmio-sections DSOUND,XPP
 # fixes inside generated functions the lifter gets wrong (fails if one no longer applies)

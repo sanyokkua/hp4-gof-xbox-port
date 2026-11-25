@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Differential test of the lifted code (dev tool; .venv: unicorn).
 
-tools/difftest.py <dir>/<n>_pre.bin [<entry va, default 0x53710>]
+tools/difftest.py <dir>/<n>_pre.bin [<entry va, default 0xF3863>]
 
-The game wrote <n>_pre.bin / <n>_post.bin around one call of a lifted function (HPPOA_DIFF_DIR,
-HPPOA_DIFF_AT; see recomp_manual.c). This runs the ORIGINAL x86 bytes from the "pre" state in
+The game wrote <n>_pre.bin / <n>_post.bin around one call of a lifted function (HPGOF_DIFF_DIR,
+HPGOF_DIFF_AT; see recomp_manual.c). This runs the ORIGINAL x86 bytes from the "pre" state in
 Unicorn until the function returns, then compares registers and guest memory with "post" (what
 the lifted C produced). A difference that is not float rounding is a lifting bug candidate.
 Kernel calls and MMIO accesses are reported; the run stops at the first kernel call."""
@@ -27,7 +27,7 @@ def load(path):
 
 def main():
     pre_path = sys.argv[1]
-    entry = int(sys.argv[2], 16) if len(sys.argv) > 2 else 0x53710
+    entry = int(sys.argv[2], 16) if len(sys.argv) > 2 else 0xF3863
     post_path = pre_path.replace('_pre.bin', '_post.bin')
     pre, post = load(pre_path), load(post_path)
     uc = Uc(UC_ARCH_X86, UC_MODE_32)

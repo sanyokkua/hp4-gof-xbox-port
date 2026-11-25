@@ -1,14 +1,21 @@
-# Harry Potter Prisoner of Azkaban for Mac
+# Harry Potter Goblet of Fire for Mac
 
-*Harry Potter and the Prisoner of Azkaban* (EA UK / Electronic Arts, 2004), the original Xbox version, running natively on Apple
-Silicon Macs.
+*Harry Potter and the Goblet of Fire* (EA UK / Electronic Arts, 2005), the original Xbox version, being ported to run natively on
+Apple Silicon Macs.
+
+**Status: work in progress, version 0.0.1. Nothing is released and the game does not run yet.** This tree is the
+[Prisoner of Azkaban port](https://github.com/sanyokkua/hp3-poa-xbox-port) (v0.1.0, commit `8da71b2`) renamed for this game: the names,
+the disc check (title `0x45410077`, `default.xbe` SHA-1 `494e91e2...`, 13 sections) and the executable's addresses are the Goblet of Fire's. The
+game's own hooks in `engine/src/recomp_manual.c` are still the Azkaban ones and are being rewritten; the translated code, the
+seeds and the fixes have not been made for this executable yet. The texts below describe what the port is built to do; they are
+inherited from the Azkaban port and are not yet true for this game.
 
 ## What it is
 
 The game's own program, translated from the Xbox's x86 code into C and compiled for your Mac. It is not an emulator: there is no
 virtual Xbox, the game runs as a normal Mac app, with the disc's own levels, voices, music, cutscenes and movies. On top of that it
-has the things that make it play well on a Mac: up to 4x the Xbox's resolution, anti-aliasing, sharper textures at an angle,
-bloom, a settings menu over the game, 60 fps, and a few tweaks: skip the logo movies, and skip cutscenes.
+is meant to have what makes the other ports play well on a Mac: up to 4x the Xbox's resolution, anti-aliasing, sharper textures at an
+angle, bloom, a settings menu over the game, 60 fps, and a few tweaks.
 
 Almost everything here is other people's work, and this is their port as much as ours:
 
@@ -18,51 +25,35 @@ Almost everything here is other people's work, and this is their port as much as
   by **myUdav4iik** built the engine around it, with an Apple host and a Metal renderer, for *NFS Underground 2*;
   [NFSU2Deadware](https://github.com/LeoDeadware/NFSU2Deadware) by **LeoDeadware** made that engine a Mac game. This port runs
   on the same engine, by way of the [NFS Underground 2 port](https://github.com/sanyokkua/nfsu2-xbox-port), the
-  [Sorcerer's Stone port](https://github.com/sanyokkua/hp1-xbox-port) and the
-  [Chamber of Secrets port](https://github.com/sanyokkua/hpcos-xbox-port). The three Harry Potter games are by different studios
-  (Warthog, Eurocom, EA UK) and have different engines; only the Xbox platform stack is shared. This one runs on EA UK's own
-  engine ("Tb", the same family as the PS2 Chamber of Secrets), not RenderWare.
+  [Sorcerer's Stone port](https://github.com/sanyokkua/hp1-xbox-port), the
+  [Chamber of Secrets port](https://github.com/sanyokkua/hpcos-xbox-port) and the
+  [Prisoner of Azkaban port](https://github.com/sanyokkua/hp3-poa-xbox-port), whose renderer and runtime fixes it inherits.
 - [HP-POA-Xbox-Recomp](https://github.com/MiddleDucky/HP-POA-Xbox-Recomp) by **MiddleDucky** and
-  [HP3-Recompiled](https://github.com/Barthes-Recompiled/HP3-Recompiled) by **Barthes-Recompiled** recompiled this very game for
-  Windows first and wrote down what it needs: where its functions hide, the XDK 5849 addresses, the game clock for 60 fps, the
-  cutscene manager and the movie player. This port takes their findings as facts, checks each on this disc, and writes its own
-  hooks from them. [HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp)
-  (the Chamber of Secrets recompile) and [HP-PS-Xbox-Recomp](https://github.com/MiddleDucky/HP-PS-Xbox-Recomp) are behind the
-  runtime fixes inherited from the sister ports.
-
-This project puts them together without changing the game's look (no HD texture packs), adds the settings menu, the tweaks and
-the installer, and keeps the same style as the other ports in this series ([Sorcerer's Stone](https://github.com/sanyokkua/hp1-xbox-port),
-[Chamber of Secrets](https://github.com/sanyokkua/hpcos-xbox-port), [NFS Underground 2](https://github.com/sanyokkua/nfsu2-xbox-port), [NFS Underground](https://github.com/sanyokkua/nfsu-xbox-port),
-[NFS Hot Pursuit 2](https://github.com/sanyokkua/nfs-hp2-ps2-port)).
-
-**Status:** version 0.1.0. Played from the logos and the intro movie through New Game, the Hogwarts Express (the corridor, the
-luggage car, the Flipendo tutorial, the dementor) and into Hogwarts (the Gryffindor dormitory and common room, the sixth floor,
-the library, the Defence Against the Dark Arts classroom, the Marauder's Map challenge), at 30 and 60 fps at 3x and 4x on an
-M1 Pro, with sound. Saving and loading work.
+  [HP3-Recompiled](https://github.com/Barthes-Recompiled/HP3-Recompiled) by **Barthes-Recompiled** recompiled the Azkaban game for
+  Windows; the Azkaban port took their findings as facts, and those engine fixes are inherited here.
+  [HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp) and
+  [HP-PS-Xbox-Recomp](https://github.com/MiddleDucky/HP-PS-Xbox-Recomp) are behind the runtime fixes inherited from the sister ports.
 
 - It is an experiment, worked on when time allows; it is **not actively supported**.
-- The rest of the school year has not been played on the Mac yet. If something breaks, the log (Settings > Advanced > Logs)
-  says where; please attach it to an issue.
-- **4:3 only** (no widescreen).
-- Apple Silicon and **macOS 15 or newer** only, and only the **Xbox USA disc** (the PAL edition is not supported).
+- Apple Silicon and **macOS 15 or newer** only, and (planned) only the **Xbox USA disc**.
 
-How it was made, step by step: [docs/PORTING.md](docs/PORTING.md). Changes per version: [CHANGELOG.md](CHANGELOG.md).
+How it is being made, step by step: [docs/PORTING.md](docs/PORTING.md) (the Azkaban log is in [docs/archive/PORTING-poa.md](docs/archive/PORTING-poa.md)). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
-## Install and play
+## Install and play (planned, same as the sister ports)
 
 You need an **Apple Silicon Mac with macOS 15 or newer** and your own disc image (ISO) of the **USA Xbox release** of
-*Harry Potter and the Prisoner of Azkaban*. Nothing of the game is included: the installer builds it on your Mac from your disc.
+*Harry Potter and the Goblet of Fire*. Nothing of the game is included: the installer builds it on your Mac from your disc.
 
-1. Download `Harry-Potter-Prisoner-of-Azkaban-<version>.dmg` from [Releases](https://github.com/sanyokkua/hp3-poa-xbox-port/releases) (or build it with `tools/make_dmg.sh`, see below), open it and drag
-   **Harry Potter Prisoner of Azkaban Installer** to Applications.
+1. Download `Harry-Potter-Goblet-of-Fire-<version>.dmg` from [Releases](https://github.com/sanyokkua/hp4-gof-xbox-port/releases) (or build it with `tools/make_dmg.sh`, see below), open it and drag
+   **Harry Potter Goblet of Fire Installer** to Applications.
 2. **Open it.** The installer isn't notarized by Apple, so the first time macOS refuses. Close that message (don't move it to the
    Trash), go to **System Settings > Privacy & Security**, scroll to the message about it, click **Open Anyway** and confirm.
 3. **Apple's Command Line Tools.** The game is compiled with them. If they aren't installed, macOS offers to install them: click
    Install, and the installer goes on by itself when they are there.
 4. **Choose your disc image.** The installer copies the game's files (about 1.9 GB) into
-   `~/Library/Application Support/Harry Potter Prisoner of Azkaban`, checks that it is the USA disc, translates the game's program
+   `~/Library/Application Support/Harry Potter Goblet of Fire`, checks that it is the USA disc, translates the game's program
    to C and compiles it. On an M1 Pro that took 3 min 13 s, once. A window shows how far it is.
-5. **Harry Potter Prisoner of Azkaban** is put in Applications (in `~/Applications` when Applications isn't writable) and opens.
+5. **Harry Potter Goblet of Fire** is put in Applications (in `~/Applications` when Applications isn't writable) and opens.
    Play it from there. You can delete the disc image and the installer afterwards; opening the installer again offers Play or
    Rebuild.
 
@@ -129,30 +120,17 @@ window. Progress since your last save in the game is lost, as when an Xbox is sw
 
 ### Your files
 
-Everything is in `~/Library/Application Support/Harry Potter Prisoner of Azkaban/`:
+Everything is in `~/Library/Application Support/Harry Potter Goblet of Fire/`:
 
 | Folder | What |
 |---|---|
 | `game/` | the disc's files, and the game's saves |
 | `player/` | `settings.ini` (the settings menu) |
 | `saves/`, `cache/` | the runtime's |
-| `logs/` | `hppoa.log` (the last five runs) and `install.log` |
+| `logs/` | `hpgof.log` (the last five runs) and `install.log` |
 | `build/` | the translated game and its compiled objects (made by the installer) |
 
-To remove the game, delete **Harry Potter Prisoner of Azkaban** from Applications and this folder.
-
-## Screenshots
-
-| | |
-|---|---|
-| ![The main menu](docs/screenshots/main-menu.webp) | ![A cutscene on the Hogwarts Express](docs/screenshots/train-cutscene.webp) |
-| The main menu | A cutscene on the Hogwarts Express, with subtitles |
-| ![The train corridor](docs/screenshots/train-corridor.webp) | ![The sixth floor](docs/screenshots/sixth-floor.webp) |
-| Free play in the train corridor | Hogwarts: the sixth floor, Ron and Harry |
-| ![The library](docs/screenshots/library.webp) | ![The settings menu, Tweaks page](docs/screenshots/settings-tweaks.webp) |
-| The library | The settings menu: Tweaks |
-
-Taken on an M1 Pro at 3x, from scripted runs; the game's 4:3 picture as Picture: Fit shows it.
+To remove the game, delete **Harry Potter Goblet of Fire** from Applications and this folder.
 
 ## How it works
 
@@ -173,8 +151,8 @@ graphics chip. A Mac has none of these, so:
   own `.mad` files, decoded by EA's own player in the game, on the CPU.
 - **Hand-written parts:** some functions are replaced by hand (`engine/src/recomp_manual.c`): the XDK's glue (found by byte
   signatures against NFS Underground 2, which has the same XDK 5849), the controller (after HP-PS-Xbox-Recomp, with HP-POA's
-  addresses), the game clock for 60 fps, the logo skip, the cutscene fast-forward and the text-field fix. The list with
-  addresses is in [docs/hp-poa-hooks.md](docs/hp-poa-hooks.md).
+  addresses), the game clock for 60 fps, the logo skip, the cutscene fast-forward and the text-field fix. The Azkaban list with
+  addresses (to be redone for this game) is in [docs/archive/hp-poa-hooks.md](docs/archive/hp-poa-hooks.md).
 
 ## Architecture
 
@@ -187,7 +165,7 @@ flowchart LR
     LIFT --> C["the game's code as C"]
     C --> CLANG["clang<br/>(Command Line Tools)"]
     KIT["installer kit: the runtime, the Mac host<br/>and the settings menu, compiled; SDL"] --> CLANG
-    CLANG --> APP["Harry Potter Prisoner of Azkaban.app<br/>(icon from the disc's title image)"]
+    CLANG --> APP["Harry Potter Goblet of Fire.app<br/>(icon from the disc's title image)"]
 ```
 
 ### While you play
@@ -225,7 +203,7 @@ flowchart TB
 | `installer/`, `mac/` | the installer app and the scripts it runs on the player's Mac (import and disc check, build, icon, app) |
 | `tools/` | for developers: dependencies, release build, boot check, play, the installer kit and DMG, publish check |
 | `tests/` | `dmg_no_game_code.sh`: the DMG holds no game code or data |
-| `docs/` | how the port was made, how `engine/` was put together (`upstream-patches/`), screenshots |
+| `docs/` | how the port is made, how `engine/` was put together (`upstream-patches/`), the Azkaban port's log (`archive/`) |
 
 Everything the port is built from is in this repository; nothing is downloaded at build time but SDL's pinned source and
 Capstone (pip). The repository and the DMG hold no game files and no translated code.
@@ -237,25 +215,25 @@ brew install cmake ninja
 python3 -m venv .venv && .venv/bin/pip install 'capstone<6'
 python3 mac/import_disc.py <your .iso> game/extracted   # your disc's files, checked
 tools/build_deps.sh                   # SDL3 + sdl2-compat for macOS 15+ -> build/deps
-tools/build_release.sh                # translate (engine/gen) + build -> build/release/hppoa (CMake target hppoa_recomp)
+tools/build_release.sh                # translate (engine/gen) + build -> build/release/hpgof (CMake target hpgof_recomp)
 tools/smoke.sh                        # boot check: 75 s, START presses, the settings menu, the last frame not black
 tools/play_dev.sh                     # play this build in a window, the log in the terminal (own HOME in build/play)
 tools/make_dmg.sh                     # the installer DMG, checked by tests/dmg_no_game_code.sh
 ```
 
 The runtime's environment variables keep their `NFSU2_` names (the engine is the NFS Underground 2 port's); the game's and the
-installer's are `HPPOA_`.
+installer's are `HPGOF_`.
 
 **Diagnostics.** Environment variables: `NFSU2_GAME_DIR=<folder>` (the game's files; no player folder then),
-`HPPOA_SKIP_LOGOS=1`, `HPPOA_SKIP_CUTSCENES=0`, `HPPOA_FPS=60`, `HPPOA_CUTSCENE_FF=0` (Skip Cutscenes ends only skippable
-ones), `HPPOA_APT_TEXT_FIT=0`, `HPPOA_PAD_LOG=1` (every controller change), `HPPOA_CLOCK_LOG=1`, `HPPOA_CUTSCENE_LOG=1`,
-`HPPOA_START_CHAPTER=<chapter>[:<room>]`, the renderer switches of each fix (`RECOMP_MTL_ZCLAMP_PIXEL=0`, `RECOMP_MTL_ZCULL=0`,
+`HPGOF_SKIP_LOGOS=1`, `HPGOF_SKIP_CUTSCENES=0`, `HPGOF_FPS=60`, `HPGOF_CUTSCENE_FF=0` (Skip Cutscenes ends only skippable
+ones), `HPGOF_APT_TEXT_FIT=0`, `HPGOF_PAD_LOG=1` (every controller change), `HPGOF_CLOCK_LOG=1`, `HPGOF_CUTSCENE_LOG=1`,
+`HPGOF_START_CHAPTER=<chapter>[:<room>]`, the renderer switches of each fix (`RECOMP_MTL_ZCLAMP_PIXEL=0`, `RECOMP_MTL_ZCULL=0`,
 `RECOMP_MTL_ZSLOPE=0`, `RECOMP_SKIN_LAYER=1`, ...: [CHANGELOG.md](CHANGELOG.md)), `RECOMP_IRQ_LOG`, `RECOMP_EVT_TRACE`,
 `RECOMP_VS_DUMP=<dir>` (vertex programs), `RECOMP_DL_CONST=1|2`, `RECOMP_MTL_NODEPTH`, `RECOMP_MTL_NOATEST`, `RECOMP_SPLIT_WHO`,
 `RECOMP_VPOFF_LOG`, `RECOMP_PAD_SCRIPT="<ms>:<buttons or stick>:<ms>,..."` (scripted input, sticks too: `lsu`, `rsr`, ...),
 `NFSU2_SMOKE_SECONDS=<n>`, `NFSU2_OVERLAY_SCRIPT="<s>:open,<s>:next,<s>:shot,..."` with `NFSU2_OVERLAY_SHOT=<prefix>` (scripted
-menu steps and screenshots). Dev scripts and the other switches: docs/PORTING.md. The installer: `HPPOA_IMPORT_ISO=<iso>`, `HPPOA_INSTALL_DIR=<folder>`, `HPPOA_NO_UI=1`,
-`HPPOA_BUILD_JOBS=<n>`. Disc check: `python3 mac/xbe_check.py <default.xbe>`.
+menu steps and screenshots). Dev scripts and the other switches: docs/PORTING.md. The installer: `HPGOF_IMPORT_ISO=<iso>`, `HPGOF_INSTALL_DIR=<folder>`, `HPGOF_NO_UI=1`,
+`HPGOF_BUILD_JOBS=<n>`. Disc check: `python3 mac/xbe_check.py <default.xbe>`.
 
 ## Thanks
 
@@ -264,8 +242,8 @@ To everyone whose work this is built on:
 | Project | Author | What it gives this port | License |
 |---|---|---|---|
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
-| [HP-POA-Xbox-Recomp](https://github.com/MiddleDucky/HP-POA-Xbox-Recomp) | MiddleDucky | this game's facts (seeds, the XInput functions, the clock and cutscene fixes for 60 fps, the movie player, the second skin pass); read as a reference | MIT |
-| [HP3-Recompiled](https://github.com/Barthes-Recompiled/HP3-Recompiled) | Barthes-Recompiled | the same game's bring-up notes, region data, seeds, the 60 fps clock floor and the NTSC region; read as a reference | MIT |
+| [HP-POA-Xbox-Recomp](https://github.com/MiddleDucky/HP-POA-Xbox-Recomp) | MiddleDucky | the Azkaban game's facts, inherited (seeds, the XInput functions, the clock and cutscene fixes for 60 fps, the movie player, the second skin pass); read as a reference | MIT |
+| [HP3-Recompiled](https://github.com/Barthes-Recompiled/HP3-Recompiled) | Barthes-Recompiled | the Azkaban game's bring-up notes, region data, seeds, the 60 fps clock floor and the NTSC region; read as a reference | MIT |
 | [HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp), [HP2-Recompiled](https://github.com/Barthes-Recompiled/HP2-Recompiled) | MiddleDucky, Barthes-Recompiled | runtime fixes inherited from the Chamber of Secrets port (controller range, movie layer, seam fix, fast-forward hooks) | MIT |
 | [HP-PS-Xbox-Recomp](https://github.com/MiddleDucky/HP-PS-Xbox-Recomp) | MiddleDucky | the direct design of the controller (inherited) | MIT |
 | [nfsu2-sw](https://github.com/antoxa2584x/nfsu2-sw) | antoxa2584x (Anton Artemov) | the engine around xboxrecomp: lifter fixes, kernel and D3D glue | no license file; used here with credit, under this project's GPL-3.0-or-later |

@@ -1,5 +1,5 @@
 /**
- * Harry Potter and the Prisoner of Azkaban (Xbox, NTSC-US) - recompiled game entry point
+ * Harry Potter and the Goblet of Fire (Xbox, NTSC-US) - recompiled game entry point
  * (from the NFSU2 Xbox port's main.c)
  *
  * Boot order (same on every host):
@@ -306,7 +306,7 @@ static int game_main(void)
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
-    printf("=== Harry Potter and the Prisoner of Azkaban (Xbox, " HPPOA_REGION_NAME ") - static recompilation ===\n");
+    printf("=== Harry Potter and the Goblet of Fire (Xbox, " HPGOF_REGION_NAME ") - static recompilation ===\n");
     install_crash_reporter();
     if (getenv("NFSU2_EXIT_TRACE"))
         atexit(print_guest_state);
@@ -424,11 +424,11 @@ static int game_main(void)
 
     {   /* DirectSound's code: its MmGetPhysicalAddress answers for heap buffers are tagged for the APU */
         extern void xbox_SetDsoundRange(uint32_t lo, uint32_t hi);
-        const char *e = getenv("HPPOA_DS_TAG");
+        const char *e = getenv("HPGOF_DS_TAG");
         if (!(e && *e == '0'))
-            xbox_SetDsoundRange(HPPOA_DSOUND_LO, HPPOA_DSOUND_LO + HPPOA_DSOUND_SIZE);
+            xbox_SetDsoundRange(HPGOF_DSOUND_LO, HPGOF_DSOUND_LO + HPGOF_DSOUND_SIZE);
     }
-    printf("Starting guest at 0x%08X (esp=0x%08X)\n", HPPOA_ENTRY_POINT, g_esp);
+    printf("Starting guest at 0x%08X (esp=0x%08X)\n", HPGOF_ENTRY_POINT, g_esp);
     xbox_gil_mark_main();      /* the frame-rate thread (RECOMP_GIL_EAGER) */
     xbox_gil_enter();          /* guest code from here on (kernel_bridge.c) */
     xbe_entry_point();

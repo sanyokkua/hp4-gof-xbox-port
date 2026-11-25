@@ -6,7 +6,7 @@
 Extracts the XDVDFS image (xiso.py) into <game dir>.part, checks default.xbe (xbe_check.py: the USA executable's section
 digests; disc images differ in a few media-patched bytes, so no whole-file hash), then renames it to <game dir>. The port is
 lifted from the USA executable; runtime overrides are at its addresses, so another one cannot run.
-Exit 0 = done; 3 = not an Xbox disc; 4 = an Xbox game, not Harry Potter Prisoner of Azkaban; 5 = Harry Potter Prisoner of Azkaban, another edition.
+Exit 0 = done; 3 = not an Xbox disc; 4 = an Xbox game, not Harry Potter Goblet of Fire; 5 = Harry Potter Goblet of Fire, another edition.
 Adapted from NFSU2Deadware's tools/dmg/import_disc.py (MIT, LeoDeadware).
 """
 import os

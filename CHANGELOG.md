@@ -1,6 +1,13 @@
 # Changelog
 
-## 0.1.0 (2026-11-25)
+## 0.0.1 (unreleased)
+
+The tree of the Harry Potter and the Prisoner of Azkaban port (v0.1.0, `8da71b2`) renamed for *Harry Potter and the Goblet of Fire*
+(Xbox, USA): names, the disc check (title `0x45410077`, SHA-1 `494e91e2...`), the executable's section addresses, the disc's file
+patterns in the DMG and publish checks. The game's hooks are still the Azkaban ones, the seed list is empty, and nothing has been lifted or run.
+Details: `docs/PORTING.md` section 0.
+
+## Azkaban port, 0.1.0 (2026-11-25), history inherited from the tree this one began as
 
 First release: the Xbox USA disc of *Harry Potter and the Prisoner of Azkaban*, built on the player's Mac. Played from the
 logos and the intro movie through New Game, the Hogwarts Express (the corridor, the luggage car, the Flipendo tutorial, the

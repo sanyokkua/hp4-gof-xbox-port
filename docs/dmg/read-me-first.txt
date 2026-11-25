@@ -1,17 +1,17 @@
-Harry Potter Prisoner of Azkaban for Mac
-=======================================
+Harry Potter Goblet of Fire for Mac (work in progress: not released yet)
+=====================================
 
 You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, and your own disc image (.iso) of
-Harry Potter and the Prisoner of Azkaban for the original Xbox, USA.
+Harry Potter and the Goblet of Fire for the original Xbox, USA.
 
-1. Drag "Harry Potter Prisoner of Azkaban Installer" to Applications and open it.
+1. Drag "Harry Potter Goblet of Fire Installer" to Applications and open it.
    The first time, macOS blocks it (it isn't signed by Apple): open System Settings > Privacy & Security,
    scroll down and click "Open Anyway" next to the installer, then confirm.
 2. If macOS asks for Apple's Command Line Tools, click Install. The installer waits and goes on by itself.
 3. Choose your disc image. The installer copies the game's files (about 1.9 GB) to
-   ~/Library/Application Support/Harry Potter Prisoner of Azkaban, translates the game's program to C and
+   ~/Library/Application Support/Harry Potter Goblet of Fire, translates the game's program to C and
    compiles it on your Mac (a few minutes, once).
-4. "Harry Potter Prisoner of Azkaban" is put in Applications and opens. Play it from there from now on.
+4. "Harry Potter Goblet of Fire" is put in Applications and opens. Play it from there from now on.
    Settings menu: Back + Start on a controller, F1 (fn+F1 on a MacBook) or Cmd+,. Full screen on/off: F11.
 
-This DMG holds no game code and no game data. Details, credits and the source: https://github.com/sanyokkua/hp3-poa-xbox-port
+This DMG holds no game code and no game data. Details, credits and the source: https://github.com/sanyokkua/hp4-gof-xbox-port

@@ -501,7 +501,7 @@ int main(int argc, char **argv)
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat && s_win)
             set_full(s_win, !s_full);
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12 && !e.key.repeat) {
-            /* hppoa-xbox-port: F12 debug capture -- the main guest thread's stack and the next
+            /* hpgof-xbox-port: F12 debug capture -- the main guest thread's stack and the next
              * frame's draws into the log (for "this screen is wrong" reports). */
             extern void xbox_WatchdogDump(const char *why);
             extern volatile int nv2a_mtl_capture, nv2a_mtl_capture_frames;

@@ -1,8 +1,8 @@
 #!/bin/bash
 # The players' DMG holds no game code and no game data. Fails on:
-#   - the disc's files by name (*.xbe, *.pkg, *.pkgA, *.sdt, *.mus, *.mpf, *.big, *.mad, *.hpb, *.loc, *.ids, *.pfr, *.xfn, *.btf, *.ttf) or *.iso
+#   - the disc's files by name (*.xbe, *.pkg, *.pkgA, *.sdt, *.mus, *.mpf, *.big, *.str, *.vp6, *.asf, *.stf, *.int, *.mad, *.hpb, *.loc, *.ids, *.pfr, *.xfn, *.btf, *.ttf) or *.iso
 #   - the lifted C or objects made from it (recomp_*.c but the engine's hand-written recomp_manual.c, recomp_*.o,
-#     recomp_dispatch*) or a game binary (hppoa)
+#     recomp_dispatch*) or a game binary (hpgof)
 #   - a file with more than 150 distinct lifted function names (sub_XXXXXXXX; a lifted chunk has ~250-400, recomp_manual.c 37): generated code under another name
 #   - any file with the SHA-1 of a file on the disc of 64 bytes or more (game/extracted, when it is there)
 #   - two or more of 64 64-byte windows of default.xbe's executable sections (no padding windows) in one file
@@ -10,16 +10,16 @@
 # Adapted from the HP2 port's test (itself from NFSU2Deadware's, MIT).   tests/dmg_no_game_code.sh <dmg>
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-DMG="$1"; MNT="$(mktemp -d "${TMPDIR:-/tmp}/hppoadmg.XXXXXX")"
+DMG="$1"; MNT="$(mktemp -d "${TMPDIR:-/tmp}/hpgofdmg.XXXXXX")"
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG"
 trap 'hdiutil detach -quiet "$MNT"; rmdir "$MNT"' EXIT
 fail=0
 bad() { echo "FAIL: $1"; fail=1; }
 while IFS= read -r f; do bad "a game file by name: ${f#$MNT/}"; done < <(find "$MNT" \( -iname '*.xbe' -o -iname '*.pkg' -o -iname '*.pkgA' -o -iname '*.sdt' \
-  -o -iname '*.mus' -o -iname '*.mpf' -o -iname '*.big' -o -iname '*.mad' -o -iname '*.hpb' \
+  -o -iname '*.mus' -o -iname '*.mpf' -o -iname '*.big' -o -iname '*.str' -o -iname '*.vp6' -o -iname '*.asf' -o -iname '*.stf' -o -iname '*.int' -o -iname '*.mad' -o -iname '*.hpb' \
   -o -iname '*.loc' -o -iname '*.ids' -o -iname '*.pfr' -o -iname '*.xfn' -o -iname '*.btf' -o -iname '*.ttf' \
   -o -iname '*.iso' -o \( -name 'recomp_*.c' -not -name recomp_manual.c \) -o -name 'recomp_*.o' \
-  -o -name 'recomp_dispatch*' -o -name hppoa \) -not -path '*/Applications/*')
+  -o -name 'recomp_dispatch*' -o -name hpgof \) -not -path '*/Applications/*')
 GAME="$ROOT/game/extracted"
 python3 -I - "$MNT" "$GAME" <<'PY' || fail=1
 import hashlib, os, re, struct, sys
@@ -49,7 +49,7 @@ if os.path.isdir(game):
         flags, _, _, raw, size = struct.unpack_from('<IIIII', xbe, addr - base + i * 56)
         if flags & 4:                              # executable section
             code += xbe[raw:raw + size]
-    # 64 windows spread over the code, each with real content: a window of padding (HPPOA's sections hold zero runs)
+    # 64 windows spread over the code, each with real content: a window of padding (HPGOF's sections hold zero runs)
     # matches any binary and says nothing.
     step = max(64, len(code) // 64)
     windows = []

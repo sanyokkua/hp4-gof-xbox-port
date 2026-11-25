@@ -270,7 +270,7 @@ static void kernel_data_init(void)
                  * certificate's address is at +0x118, its title id at +8) */
                 {
                     uint32_t cert = BRIDGE_MEM32(0x00010000u + 0x118);
-                    BRIDGE_MEM32(page + 4) = cert ? BRIDGE_MEM32(cert + 8) : 0x4541004C;
+                    BRIDGE_MEM32(page + 4) = cert ? BRIDGE_MEM32(cert + 8) : 0x45410077;
                 }
                 for (i = 0; i < n; i++)
                     BRIDGE_MEM8(page + 0x400 + (uint32_t)i) =

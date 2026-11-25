@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(R, "tools"))
 from sigmatch import load, read
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
 
-TEXT = (0x11000, 0x2C77C0)  # .text plus the XDK code sections (D3D, D3DX, XGRPH, DSOUND, XPP), up to .rdata
+TEXT = (0x11000, 0x2BAD90)  # .text 0x11000 (+0x282B24) through the XDK code sections XGRPH 0x293B40, D3D 0x295BE0 (+0x13B04), D3DX 0x2A9700, DSOUND 0x2A9D00 (+0x93D4), XPP 0x2B30E0 (+0x7CB0), up to .rdata (0x2BADA0); gaps between sections and bytes past a section's raw data are data (read() below finds no file bytes there)
 secs = load(os.path.join(R, "game/extracted/default.xbe"))
 fs = json.load(open(os.path.join(R, "engine/xboxrecomp/tools/disasm/output/functions.json")))
 rng = sorted((int(f["start"], 16), int(f["end"], 16)) for f in fs)

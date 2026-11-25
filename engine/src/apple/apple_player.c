@@ -2,7 +2,7 @@
  * apple_player.c -- the player folder of the Mac app.
  *
  * When NFSU2_GAME_DIR is not set (the app opened from Finder), everything the
- * game reads and writes lives in ~/Library/Application Support/Harry Potter Prisoner of Azkaban:
+ * game reads and writes lives in ~/Library/Application Support/Harry Potter Goblet of Fire:
  *
  *   game/      the player's disc, put there by the installer (the game's own
  *              saves, UDATA/, are written here too)
@@ -10,8 +10,8 @@
  *   cache/     shader cache (XDG_CACHE_HOME)
  *   player/    the working directory: settings.ini (Settings window) and
  *              nfsu2x_options.txt (the game's Options rows)
- *   logs/      hppoa.log (stdout and stderr when not on a terminal), the five
- *              before it as hppoa.log.1 .. .5
+ *   logs/      hpgof.log (stdout and stderr when not on a terminal), the five
+ *              before it as hpgof.log.1 .. .5
  *
  * Variables already set win (tests, tools/play.sh).
  */
@@ -28,7 +28,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define PLAYER_ROOT "/Library/Application Support/Harry Potter Prisoner of Azkaban"
+#define PLAYER_ROOT "/Library/Application Support/Harry Potter Goblet of Fire"
 
 static void mkdirs(const char *path)
 {
@@ -59,13 +59,13 @@ static void open_log(const char *logs)
 
     for (i = 4; i >= 0; i--) {
         if (i)
-            snprintf(a, sizeof a, "%s/hppoa.log.%d", logs, i);
+            snprintf(a, sizeof a, "%s/hpgof.log.%d", logs, i);
         else
-            snprintf(a, sizeof a, "%s/hppoa.log", logs);
-        snprintf(b, sizeof b, "%s/hppoa.log.%d", logs, i + 1);
+            snprintf(a, sizeof a, "%s/hpgof.log", logs);
+        snprintf(b, sizeof b, "%s/hpgof.log.%d", logs, i + 1);
         rename(a, b);
     }
-    snprintf(a, sizeof a, "%s/hppoa.log", logs);
+    snprintf(a, sizeof a, "%s/hpgof.log", logs);
     fd = open(a, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return;

@@ -1,5 +1,5 @@
 /*
- * hppoa_options.c -- Harry Potter and the Prisoner of Azkaban's rows in the overlay
+ * hpgof_options.c -- Harry Potter and the Goblet of Fire's rows in the overlay
  * menu (overlay_options.h). Built from the NFSU2 port's nfsu2_options.c. Only
  * the host's and the Metal renderer's settings: this game's own Options screen
  * is left as it is. Every row is kept in settings.ini.
@@ -64,7 +64,7 @@ static void apply_picture(int c, int at_start) { env("NFSU2_SCREEN", k_picture_v
 
 static const char *const k_fps[] = { "Original (30 fps)", "60 fps" };
 static const char *const k_fps_v[] = { "title", "60" };
-static void apply_fps(int c, int at_start) { env("HPPOA_FPS", k_fps_v[c], at_start); }
+static void apply_fps(int c, int at_start) { env("HPGOF_FPS", k_fps_v[c], at_start); }
 
 /* Graphics */
 static void apply_fxaa(int c, int at_start) { (void)at_start; nv2a_vk_fxaa = c; }
@@ -111,9 +111,9 @@ static void apply_fx(int c, int at_start)
 }
 
 /* Tweaks */
-static void apply_skip_logos(int c, int at_start) { env("HPPOA_SKIP_LOGOS", c ? "1" : "0", at_start); }
+static void apply_skip_logos(int c, int at_start) { env("HPGOF_SKIP_LOGOS", c ? "1" : "0", at_start); }
 /* read by recomp_manual.c at every pad read, so a change applies at once */
-static void apply_skip_cutscenes(int c, int at_start) { env("HPPOA_SKIP_CUTSCENES", c ? "1" : "0", at_start); }
+static void apply_skip_cutscenes(int c, int at_start) { env("HPGOF_SKIP_CUTSCENES", c ? "1" : "0", at_start); }
 
 /* Advanced */
 static void apply_fps_counter(int c, int at_start)
@@ -187,13 +187,13 @@ const OverlayOption *overlay_game_options(int *count)
 
 const char *overlay_game_title(void)
 {
-    return "Harry Potter and the Prisoner of Azkaban";
+    return "Harry Potter and the Goblet of Fire";
 }
 
 const char *const *overlay_game_about(void)
 {
     static const char *const lines[] = {
-        "Harry Potter and the Prisoner of Azkaban for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), built " __DATE__ ", macOS arm64, Metal",
+        "Harry Potter and the Goblet of Fire for Mac v" NFSU2_PORT_VERSION " (" NFSU2_PORT_COMMIT "), built " __DATE__ ", macOS arm64, Metal",
         "Free software under the GPL-3.0-or-later, with no warranty. Built on xboxrecomp (sp00nz), nfsu2-sw (antoxa2584x),",
         "nfsu2-ios (myUdav4iik), HP-POA-Xbox-Recomp (MiddleDucky), HP3-Recompiled: see NOTICE.",
         "Not affiliated with Warner Bros., Electronic Arts or Microsoft. Your own disc, built on your Mac.",
