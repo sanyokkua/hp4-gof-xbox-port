@@ -205,5 +205,52 @@ class CvtPi2PsTest(unittest.TestCase):
         self.assertFalse(statement.lstrip().startswith("/*"), statement)
 
 
+class GofSseGapsTest(unittest.TestCase):
+    """Instructions GoF (EA UK, Havok) reaches that lifted to RECOMP_UNIMPL:
+    scalar and NLE/NLT/ORD/UNORD compares, MXCSR, SSE2 word ops on xmm,
+    the 128-bit integer bitwise forms, and all four lanes of rsqrtps."""
+
+    def lift(self, m, ops):
+        return Lifter().lift_instruction(_insn(m, "", ops))
+
+    def test_scalar_compare_writes_lane_zero_only(self):
+        self.assertEqual(self.lift("cmpltss", [_xmm("xmm1"), _xmm("xmm0")]),
+                         ["xmm1 = XMM_CMPSS(xmm1, xmm0.f[0], 1u); /* cmpltss */"])
+        self.assertEqual(self.lift("cmpless", [_xmm("xmm2"), _mem("eax", 4, size=4)]),
+                         ["xmm2 = XMM_CMPSS(xmm2, MEMF(eax + 4), 2u); /* cmpless */"])
+
+    def test_negated_packed_compares(self):
+        self.assertEqual(self.lift("cmpnleps", [_xmm("xmm1"), _xmm("xmm2")]),
+                         ["xmm1 = XMM_CMP_NLE(xmm1, xmm2); /* cmpnleps */"])
+        self.assertEqual(self.lift("cmpps", [_xmm("xmm1"), _xmm("xmm2"), Operand(type="imm", imm=5)]),
+                         ["xmm1 = XMM_CMP_NLT(xmm1, xmm2); /* cmpps */"])
+
+    def test_mxcsr_round_trips(self):
+        self.assertEqual(self.lift("stmxcsr", [_mem("esp", 0xC, size=4)]),
+                         ["MEM32(esp + 0xC) = g_mxcsr; /* stmxcsr */"])
+        self.assertEqual(self.lift("ldmxcsr", [_mem("esp", 0xC, size=4)]),
+                         ["g_mxcsr = MEM32(esp + 0xC); /* ldmxcsr */"])
+
+    def test_sse2_word_ops_and_moves(self):
+        self.assertEqual(self.lift("movdqa", [_xmm("xmm1"), _xmm("xmm0")]),
+                         ["xmm1 = xmm0; /* movdqa */"])
+        self.assertEqual(self.lift("pmulhuw", [_xmm("xmm0"), _xmm("xmm3")]),
+                         ["xmm0 = XMM_PMULHUW(xmm0, xmm3); /* pmulhuw */"])
+        self.assertEqual(self.lift("psraw", [_xmm("xmm1"), Operand(type="imm", imm=15)]),
+                         ["xmm1 = XMM_PSRAW(xmm1, 15u); /* psraw */"])
+
+    def test_xmm_integer_xor_is_not_a_comment(self):
+        self.assertEqual(self.lift("pxor", [_xmm("xmm7"), _xmm("xmm7")]),
+                         ["xmm7 = XMM_XOR(xmm7, xmm7); /* pxor */"])
+
+    def test_rsqrtps_does_all_four_lanes(self):
+        self.assertEqual(self.lift("rsqrtps", [_xmm("xmm0"), _xmm("xmm1")]),
+                         ["xmm0 = XMM_RSQRT_PS(xmm1); /* rsqrtps */"])
+
+    def test_mmx_pmulhuw(self):
+        self.assertEqual(self.lift("pmulhuw", [_xmm("mm0"), _xmm("mm3")]),
+                         ["mm0 = MMX_PMULHUW(mm0, mm3); /* pmulhuw */"])
+
+
 if __name__ == "__main__":
     unittest.main()

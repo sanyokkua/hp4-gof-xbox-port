@@ -706,6 +706,7 @@ void recomp_unimpl(const char *text, uint32_t va)
 #include <signal.h>
 #include <dlfcn.h>
 #include <sys/mman.h>
+extern size_t xbox_GetMappedSize(void);
 #define WATCH_MAX 64
 static uint32_t s_wva[WATCH_MAX]; static int s_nw;
 static volatile int s_w_armed;
