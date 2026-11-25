@@ -127,7 +127,7 @@ static void attach(void)
         return;
     }
     update();
-    fprintf(stderr, "[keyboard] on: arrows/WASD drive (W gas, S brake), Enter = A + Start,"
+    fprintf(stderr, "[keyboard] on: arrows/WASD move, Enter = A + Start,"
                     " Esc = B, Space = X, Shift = Y, Q/E = White/Black, Tab = Back, P = Start\n");
 }
 
