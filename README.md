@@ -3,12 +3,12 @@
 *Harry Potter and the Goblet of Fire* (EA UK / Electronic Arts, 2005), the original Xbox version, being ported to run natively on
 Apple Silicon Macs.
 
-**Status: work in progress, version 0.0.1. Nothing is released and the game does not run yet.** This tree is the
-[Prisoner of Azkaban port](https://github.com/sanyokkua/hp3-poa-xbox-port) (v0.1.0, commit `8da71b2`) renamed for this game: the names,
-the disc check (title `0x45410077`, `default.xbe` SHA-1 `494e91e2...`, 13 sections) and the executable's addresses are the Goblet of Fire's. The
-game's own hooks in `engine/src/recomp_manual.c` are still the Azkaban ones and are being rewritten; the translated code, the
-seeds and the fixes have not been made for this executable yet. The texts below describe what the port is built to do; they are
-inherited from the Azkaban port and are not yet true for this game.
+**Status: work in progress, version 0.0.1, not released.** The game runs: logos and movies, the front end, character select and
+the first level (the campsite) with the HUD, the pause menu and the game's Options, at 60 fps in menus and gameplay on an
+Apple Silicon Mac, in 4:3. It has been checked with scripted runs; a full play test has not been done yet. Goblet of Fire runs on
+another engine than the Azkaban port it started from (RenderWare Studio with EA UK's libraries and Havok), so only the Xbox
+system glue and the renderer and runtime fixes carry over. Not done yet: the game-specific tweaks (skip logos and cutscenes,
+60 fps for physics, 16:9). Some texts below are inherited from the Azkaban port and describe what the port is built to do.
 
 ## What it is
 

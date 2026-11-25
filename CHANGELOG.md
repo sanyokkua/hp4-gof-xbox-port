@@ -2,10 +2,19 @@
 
 ## 0.0.1 (unreleased)
 
-The tree of the Harry Potter and the Prisoner of Azkaban port (v0.1.0, `8da71b2`) renamed for *Harry Potter and the Goblet of Fire*
-(Xbox, USA): names, the disc check (title `0x45410077`, SHA-1 `494e91e2...`), the executable's section addresses, the disc's file
-patterns in the DMG and publish checks. The game's hooks are still the Azkaban ones, the seed list is empty, and nothing has been lifted or run.
-Details: `docs/PORTING.md` section 0.
+First playable build of *Harry Potter and the Goblet of Fire* (Xbox, USA), from the Azkaban port's tree (`8da71b2`). GoF is
+another engine (RenderWare Studio framework + EA UK libraries + Havok), so only the XDK glue was kept. Scripted runs reach the
+title, the front end and the first level at 60 fps; the owner's play test is next. Details: `docs/PORTING.md`.
+
+- Lifter: every SSE compare predicate, `ldmxcsr`/`stmxcsr`, SSE2 word ops and `pxor`/`pand`/`por` on xmm, 4-lane
+  `sqrtps`/`rsqrtps`/`rcpps`, MMX `pmulhuw` (with tests).
+- Disassembler: a jcc into another function's body becomes an alias (it was a stub that left esp wrong); a trusted seed an
+  earlier pass decoded is kept. `tools/stubcheck.py` counts `ret N` stubs; 118 body-splitting audit seeds removed.
+- Kernel: `NtSetTimerEx` (was a stub), periodic waitable timers, the timer type of `NtCreateTimer`.
+- Metal: screenshots in scripted runs when the display is asleep. 4:3 by default (GoF ignores the widescreen flag).
+- Tools: `seed_icalls.sh`, `ptrscan.py`, `immscan.py` after `ret N`; the crash report names the faulting host pc;
+  `dmg_no_game_code.sh` samples 1024 code windows.
+- Overlay: the Azkaban-only Frame Rate, Skip Logo Movies and Skip Cutscenes rows are gone until GoF has hooks for them.
 
 ## Azkaban port, 0.1.0 (2026-11-25), history inherited from the tree this one began as
 

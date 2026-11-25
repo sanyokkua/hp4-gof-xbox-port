@@ -3,9 +3,10 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state:** 0.0.1. Lifted (17,880 functions, 0 failed, stub audit 0 real code), XDK glue hooked, boots through XAPI, D3D
-init and the RWS message system and opens all four `.big` archives; then crashes in the event dispatcher (section 3, under
-investigation). Nothing on screen yet.
+**Current state:** 0.0.1, local only (not pushed). Boots in ~20 s to the title; logos, attract movie, front end, character
+select, the campsite level with the HUD, pause menu, Options and Quit all work in scripted runs at 60 fps (menus and
+gameplay), 4:3. A DMG (5 MB) passes the no-game-code test, and a clean install from it builds and runs the game. Next: the
+owner's play test; game hooks (skip logos/cutscenes, 60 fps with Havok, 16:9); the stubcheck backlog.
 
 ## 0. The import (from hppoa-xbox-port 8da71b2)
 
@@ -111,3 +112,23 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
     every period. The clock is audio-synced (`obj+0x4C` offset absorbs it); revisit only if game speed looks off.
 - Dev aid: the crash report now prints the faulting host pc (`[CRASH] ... host pc = sub_X + off`); a leaf or tail-called lifted
   function has no frame in the backtrace, which otherwise names its caller.
+
+## 4. Verification and the first DMG (2026-11-25)
+
+- **Scripted play-through** (frozen binary, 9 runs, ~1 h 45 min, shots in `build/t/verify_shots/`): EA/WB/GoF logos and the
+  attract movie (VP6 512x512, 25 fps as authored), title, profile and character select (3D models), main menu, Load Game,
+  the campsite level for several minutes (fire, smoke, embers, the explosion, blob shadows, HUD, spell effects; no flicker,
+  z-fighting, stretched polygons or bad textures in consecutive shots), death and Retry, pause menu, the game's Options
+  (Vibration, Subtitles, Autosave), Quit to the Great Hall. Logs: 0 unresolved ICALLs, 0 crashes, 0 shader errors; only the
+  benign `[UNIMPL]` sites (`in al,dx` `0x2A220D`, `out dx,al` `0x29D904`, `wbinvd` `0xA799E`/`0x2A0F24`); 124/124 kernel
+  imports. Missing files are all expected (`DEBUG.ON`, `audio\patch\map.txt`, `contentmeta.xbx`, logo/attract `.stf`,
+  `SaveMeta.xbx` before a save). 58-60 fps in menus and gameplay at 3x scale; movies at their 25 fps.
+- **Aspect fixed:** the runtime answered a 16:9 TV by default; GoF ignores the flag and draws 4:3, so the presenter
+  stretched the picture a third wider (the A icon measured 1.32:1). `engine/src/main.c` now defaults `RECOMP_WIDESCREEN=0`.
+- **Overlay:** the Azkaban port's Frame Rate, Skip Logo Movies and Skip Cutscenes rows were dropped (their hooks were PoA's).
+- **DMG:** `tools/make_dmg.sh` -> `build/dmg/Harry-Potter-Goblet-of-Fire-0.0.1.dmg` (5.0 MB). `tests/dmg_no_game_code.sh`
+  passes; its code-window sample was raised from 64 to 1024 because a 16 KB `.text` slice slipped through (a 12 KB slice now
+  fails). Clean install from the DMG in a throwaway HOME (`HPGOF_NO_UI=1`, the USA ISO): 3 min 10 s, the app runs to the title.
+- **Not verified by script:** past the campsite fire (the AI walks into it), other levels, the Pensieve, saving after a level
+  and loading it, two-player Join, in-engine cutscenes, audio by ear (the title screen is silent in the logs: check), LB/RB
+  and the stick range with a real pad.

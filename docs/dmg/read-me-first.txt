@@ -1,4 +1,4 @@
-Harry Potter Goblet of Fire for Mac (work in progress: not released yet)
+Harry Potter Goblet of Fire for Mac (work in progress, 0.0.1: a test build, not a release)
 =====================================
 
 You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, and your own disc image (.iso) of
