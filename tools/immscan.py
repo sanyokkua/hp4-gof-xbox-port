@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tools/immscan.py: missed functions referenced only by an immediate (push imm32 / mov eax, imm32) in code: static initializers
 that fill state tables with member-function pointers, callbacks pushed as arguments. Lists targets after int3/ret padding
-that are no function start in functions.json ("free" = no lifted code at all, a sure [ICALL] miss). Check with seedcheck.py; .venv.
+(or `ret N`) that are no function start in functions.json ("free" = no lifted code at all, a sure [ICALL] miss). Check with seedcheck.py; .venv.
 Usage: tools/immscan.py [repo root, default this one]."""
 import sys, os, json, struct, re, bisect
 R = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), '..')   # another port's root: read only
@@ -20,8 +20,8 @@ for nm,v,vs,b in secs:
         if not incode(a): continue
         tot+=1
         if a in starts: continue
-        p=read(secs,a-1,1)
-        if p and p[0] in (0xcc,0xc3):
+        p=read(secs,a-3,3)   # after int3 padding, ret, or ret imm16 (c2 xx xx: a thiscall body's end)
+        if p and (p[2] in (0xcc,0xc3) or p[0]==0xc2):
             out.setdefault(a,[]).append(v+m.start())
 print('imm refs to code',tot)
 for a in sorted(out): 

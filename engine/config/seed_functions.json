@@ -93,5 +93,26 @@
   "start": "0x00273426",
   "observed": true,
   "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x001EE939",
+  "note": "100 ms timer callback (push imm after ret 4; jmp 0x1F0D60), immscan"
+ },
+ {
+  "start": "0x0023A4E0",
+  "note": "callback pushed at 0x23AAD8 (after ret 8), immscan"
+ },
+ {
+  "start": "0x00089960",
+  "note": "callback pushed at 0x8B0DC; after int3 pad, swallowed by bogus start 0x89802 (switch table data)"
+ },
+ {
+  "start": "0x00115580",
+  "note": "callback pushed at 0x116F65; after int3 pad, swallowed by bogus start 0x115532 (table data)"
+ },
+ {
+  "start": "0x000ECE51",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
  }
 ]

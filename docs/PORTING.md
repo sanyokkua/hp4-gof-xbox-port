@@ -93,5 +93,21 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
   - Now: 240 s boots, no crash, no unresolved ICALL; the title screen ("Press START") from ~60 s on. The test script cannot
     press pad buttons yet, so the run stops there (next: a scripted Start press, or a play-test).
   - Seeded from runs: `0xDA900` (after int3 padding, inside `sub_000DA7E0`'s measured end), `0x272D35`, `0x273426` (after a ret).
+- **Fixed: crash in the movie player ~15-25 s in** (`sub_000DAF60` + 148, guest VA `0xE8560974`), once `NtSetTimerEx` worked
+  (b2493a3) and the 100 Hz tick thread ran its timer callbacks. Cause: a missed seed. The callback `0x1EE939` (`jmp 0x1F0D60`,
+  registered at 100 ms by `push 0x1EE939` at `0x1EEA7A`) sits right after a `ret 4`, so the static pass folded it into
+  `sub_001EE92F` and `immscan` (which only looked after `cc`/`c3`) missed it. The unresolved ICALL at `0x1D4DDB` (in
+  `sub_001D4D95`, run on the main thread too) was skipped with esp put back before the two pushed args, but the caller cleans up
+  with `pop ecx; pop ecx` two instructions later (not `add esp` at the return address, which is all `recomp_icall_skip_esp`
+  recognises): esp ended 8 bytes high, `pop esi` took a stack word, and `sub_0006BEF0` used `0x2C1880` (a vtable) as the clock
+  object -> clock -420,000 ms -> wild stream pointer. Not the timer code: it was right; it only made the callback run.
+  - `tools/immscan.py` now also takes targets after `ret N`. New seeds: `0x1EE939`, `0x23A4E0` (after `ret 8`), `0x89960`,
+    `0x115580` (after int3 padding, swallowed by bogus starts `0x89802`/`0x115532`: `mov edi, edi` + switch-table data), and
+    `0xECE51` (observed: the save-scan thread routine after Start; without it the menu frame stayed empty).
+  - Now: EA, WB logos, GoF logo, "Press START" at ~20 s (was ~60 s), attract movie; `RECOMP_PAD_SCRIPT` Start + A + A reaches
+    the campsite level (in game, HUD, a creature fight) with no crash and no unresolved ICALL.
+  - The `AVea.stf` open failure (0xC0000034) is normal: movies.big has no subtitle file for the logo movies.
+  - The tick runs at ~88 Hz, not 100: the thread re-arms a one-shot -10 ms timer after each wake, so host wake latency adds to
+    every period. The clock is audio-synced (`obj+0x4C` offset absorbs it); revisit only if game speed looks off.
 - Dev aid: the crash report now prints the faulting host pc (`[CRASH] ... host pc = sub_X + off`); a leaf or tail-called lifted
   function has no frame in the backtrace, which otherwise names its caller.
