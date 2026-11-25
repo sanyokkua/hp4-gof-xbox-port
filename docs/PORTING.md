@@ -3,8 +3,9 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state:** 0.0.1, the tree is renamed and the disc facts are in; the game has not been lifted or run. Next: the hooks in
-`engine/src/recomp_manual.c` (still the Azkaban addresses), the seeds, the first lift and boot.
+**Current state:** 0.0.1. Lifted (17,880 functions, 0 failed, stub audit 0 real code), XDK glue hooked, boots through XAPI, D3D
+init and the RWS message system and opens all four `.big` archives; then crashes in the event dispatcher (section 3, under
+investigation). Nothing on screen yet.
 
 ## 0. The import (from hppoa-xbox-port 8da71b2)
 
@@ -28,3 +29,56 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
 - **Not done on purpose:** `engine/src/recomp_manual.c` and `engine/src/overlay/hpgof_options.c` only had names changed (the hooks are
   Azkaban's addresses and are to be rewritten); `engine/config/seed_functions.json` is empty; `engine/tools/patch_gen.py` has no fixes;
   the Azkaban screenshots were deleted.
+
+## 1. What GoF is (research, 2026-11-25)
+
+- **Not PoA's engine.** The owner's table said RenderWare for PoA and GoF; PoA turned out to be EA UK's own engine. GoF *is*
+  RenderWare-based, but as the **RenderWare Studio game framework** (`RWS::`, `RenderWare::ClassFactory`, `RWS_DESIGN_LEVEL`, stream
+  `.str` files, "Core built at Aug 12 2004") on top of EA UK's own packages, not the classic RW Graphics scene graph (no `RpWorld`,
+  `RpClump`, `Rt*`): `eauk_shadercore` / `eauk_renderframework` (rendering, `.xsh`/`.xpm`), `eauk_lion` (effects, particles,
+  post), `eauk_rcmp` (VP6 video), `eauk_gameframework`, Havok ("Havok Prime", `hkWorld`), Apt 0.19.03 (PoA: 0.14), RealCore 6.27
+  `big_vfs`. Debug path `D:\Dev\GOF\goblet_of_fire\executables\gof_runtime\...\gof_runtime_f.exe`.
+- PoA's "Tb" is EA UK's **audio library** (`TbFile`, `TbSoundManager`, `MapStreamer`, `CBank`); GoF has a newer copy. That and Apt
+  are the only shared non-SDK code: about 2-4% of `.text` matches PoA, all SDK/CRT/audio. **No PoA game hook carries over.**
+- **Disc:** 5 files. `data.big` (152 RenderWare `.str` streams named by GUID, `RWS_GlobalFolder.str`, `English/`), `music.big`
+  (38 `.mus`), `movies.big` (21 `.vp6` EA VP6 video + 21 `.asf` EA audio + 13 `.stf` subtitles), `speech.big` (149 `.sdt`).
+  Movies are decoded by game code on the CPU (ON2 VP6 6.1.0.5 in the XBE): no host decoder needed, only speed.
+- **References** (facts only, shallow clones in the ignored `upstream/`): no GoF recomp exists. Closest: MiddleDucky
+  HP-POA-Xbox-Recomp (EA, XDK 5849, a newer xboxrecomp lifter), TGP482 007FRWL- and BLACK-XBERecomp (EA, XDK 5849, Havok),
+  sp00nznet burnout3 (Criterion RenderWare on xboxrecomp; `docs/boot.md` lists 23 root causes), elpetese black-macos-recomp. Lessons
+  taken: all SSE compare predicates (Burnout 3 lost its world to a missing `cmpltss`), x87 precision control, Havok at 60 fps needs
+  the world step and `tau` scaled, vblank-paced video, the field-parity port.
+- PC version: a different build (D3D9, `gof_f.exe`); the community "HP4 Modern Fix" is a d3d9 wrapper (aspect, FOV, fps), so no
+  addresses carry over. TCRF's GoF pages carried prompt-injection text: not used.
+
+## 2. XDK glue and the first lift
+
+- **XDK 5849 glue** found with `tools/sigmatch.py` against PoA's XBE (`xdis.py` side by side, identical apart from addresses):
+  memmove `0x276A70`/`0x279710`; BlockOnTime `0x29A840` (device `0x2A6CC8`); vblank `0x2A2190`; PGRAPH `0x2A2700`; DSP post
+  `0x2AC1C2`; AC'97 reset `0x2B1BBB` (NABM table `0x2B2808`, lock `0x2A9D30`/`0x2A9D52`, re-arm `0x2B19C5`); XInputInit `0x2B33CC`
+  (type records `0x2B30E4..EC`, gamepad type `0x2B3194`), Open `0x2BAC47`, Close `0x2BAC9D`, GetState `0x2BACA9`, SetState
+  `0x2BAD1C`. GoF does not link `XInputGetCapabilities`. PoA's game hooks (clock, cutscenes, movies, Apt, dev aids) were removed.
+- **Lifter gaps GoF reaches** (all were `RECOMP_UNIMPL` or a bare comment): `cmpltss` x10 and `cmpnleps` x16 (now every
+  `cmpps`/`cmpss` predicate, `XMM_CMPSS`), `ldmxcsr`/`stmxcsr` (`g_mxcsr`; GoF toggles FZ around a Havok call), SSE2 word ops on
+  xmm (`movdqa`/`movdqu`/`paddw`/`psubw`/`pmulhuw`/`psraw`, a 16-bit loop at `0x26FA90`), `pxor`/`pand`/`por` on xmm (were no-ops),
+  `sqrtps`/`rsqrtps`/`rcpps` (low lane only before), MMX `pmulhuw`. Tests in `tools/recomp/test_lifter_sse.py`. The other 89
+  unimplemented sites are data decoded as code (`in`, `arpl`, `bound`...) apart from `in al, dx` at `0x2A220D` (D3D reads port
+  `0x80C0`, the field parity) and `wbinvd`.
+- **Disassembler fix:** a trusted (observed) seed whose address an earlier pass had already decoded was rejected as
+  "mid-instruction" (`decode_at` answers 0 there). GoF `0x1B2F0` (a function right after its neighbour's switch byte table, called
+  from three places) stayed a stub. `tools/disasm/disasm.py` now keeps it.
+- **Seeds:** stub audit rounds (79 + 40 + 4 + 1), `immscan` (5), runtime ICALL targets (`tools/seed_icalls.sh <run.log>`: D3D's
+  function table at `0x2A4878` had three entries the static pass missed, `0x27A301` follows a no-return call). `tools/ptrscan.py`
+  lists data words that point at unlifted code; too noisy to seed from blindly (review only).
+- Lift 105 s, build ~20 s; 17,880 functions; `stubcheck`: 20 stubs, 0 real code.
+
+## 3. First boots
+
+- XAPI init, `TDATA`/`UDATA` `45410077`, threads, D3D device (GPU semaphore at `0x83250000`), APU, then `\Device\CdRom0\data.big`,
+  `speech.big`, `movies.big`, `music.big`, `audio\patch\map.txt`, `DEBUG.ON` (absent on the disc too). The RWS message system
+  registers its string-hashed events (`iMsgStartSystem`, `SimManager_Unload`, `AudioGUIEvent`, ... map `0x37BFAC`, FNV in
+  `sub_000974D0`).
+- **Open: crash in the event dispatcher** `sub_000973A0` (walks a handler list and calls `handler->vtbl[1]`): a node in list
+  `0x4302B8` holds handler `0xFFFFFFFD`. Being investigated.
+- Dev aid: the crash report now prints the faulting host pc (`[CRASH] ... host pc = sub_X + off`); a leaf or tail-called lifted
+  function has no frame in the backtrace, which otherwise names its caller.
