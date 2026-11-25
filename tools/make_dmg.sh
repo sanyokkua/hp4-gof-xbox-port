@@ -2,14 +2,14 @@
 # The players' DMG: "Harry Potter Goblet of Fire Installer.app" with its kit (the lifter, the engine's runtime and Apple host as compiled
 # objects, SDL for macOS 15+). No game code and no game data: the installer builds the game on the player's Mac from their own
 # disc. Checked by tests/dmg_no_game_code.sh before it is called done.
-#   tools/make_dmg.sh            -> build/dmg/Harry-Potter-Prisoner-of-Azkaban-<version>.dmg (+ .sha256)
+#   tools/make_dmg.sh            -> build/dmg/Harry-Potter-Goblet-of-Fire-<version>.dmg (+ .sha256)
 # Needs: tools/build_deps.sh (build/deps), the release build (build/release, tools/build_release.sh).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
 export PATH="/opt/homebrew/bin:$PATH"
 VERSION="$(cat VERSION)"
 OUT=build/dmg; STAGE="$OUT/stage"; APP="$STAGE/Harry Potter Goblet of Fire Installer.app"; KIT="$APP/Contents/Resources/kit"
-DMG="$OUT/Harry-Potter-Prisoner-of-Azkaban-$VERSION.dmg"
+DMG="$OUT/Harry-Potter-Goblet-of-Fire-$VERSION.dmg"
 [ -z "$(git status --porcelain -- engine)" ] || { echo "engine/ has uncommitted changes: commit them first"; exit 1; }
 [ -f build/deps/lib/libSDL3.0.dylib ] || { echo "run tools/build_deps.sh first"; exit 1; }
 cmake --build build/release >/dev/null
