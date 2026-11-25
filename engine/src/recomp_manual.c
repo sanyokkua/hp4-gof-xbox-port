@@ -762,7 +762,12 @@ void xbox_after_vblank_dpc(void)
     if (on == 1 && (now.tv_sec - t0.tv_sec) + (now.tv_nsec - t0.tv_nsec) / 1e9 >= at) {
         uint32_t lim = (uint32_t)xbox_GetMappedSize(), a;
         struct sigaction sa;
-        if (getenv("HPGOF_WATCH_ADDR")) { s_wva[s_nw++] = (uint32_t)strtoul(getenv("HPGOF_WATCH_ADDR"), NULL, 16); lim = 0; }
+        if (getenv("HPGOF_WATCH_ADDR")) {   /* a contiguous address is also watched at its RAM alias (a separate host view) */
+            uint32_t w = (uint32_t)strtoul(getenv("HPGOF_WATCH_ADDR"), NULL, 16);
+            s_wva[s_nw++] = w;
+            if (w >= 0x80000000u) s_wva[s_nw++] = w & 0x03FFFFFFu;
+            lim = 0;
+        }
         for (a = 0x10000; a + 4 <= lim && s_nw < WATCH_MAX; a += 4)
             if (MEM32(a) == fmt) {
                 s_wva[s_nw++] = a;
@@ -774,7 +779,7 @@ void xbox_after_vblank_dpc(void)
         sigaction(SIGBUS, &sa, &s_w_prev[1]);
         sigaction(SIGSEGV, &sa, &s_w_prev[0]);
         on = 2;
+        fprintf(stderr, "[watch] armed on %d address(es)\n", s_nw);
     }
     if (on == 2 && !s_w_armed && s_nw) { s_w_armed = 1; w_protect(PROT_READ); }
 }
-

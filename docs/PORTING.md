@@ -70,7 +70,7 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
 - **Seeds:** stub audit rounds (79 + 40 + 4 + 1), `immscan` (5), runtime ICALL targets (`tools/seed_icalls.sh <run.log>`: D3D's
   function table at `0x2A4878` had three entries the static pass missed, `0x27A301` follows a no-return call). `tools/ptrscan.py`
   lists data words that point at unlifted code; too noisy to seed from blindly (review only).
-- Lift 105 s, build ~20 s; 17,880 functions; `stubcheck`: 20 stubs, 0 real code.
+- Lift 105 s, build ~20 s; 17,880 functions. (The stubcheck figure here was wrong: see section 3.)
 
 ## 3. First boots
 
@@ -78,7 +78,20 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
   `speech.big`, `movies.big`, `music.big`, `audio\patch\map.txt`, `DEBUG.ON` (absent on the disc too). The RWS message system
   registers its string-hashed events (`iMsgStartSystem`, `SimManager_Unload`, `AudioGUIEvent`, ... map `0x37BFAC`, FNV in
   `sub_000974D0`).
-- **Open: crash in the event dispatcher** `sub_000973A0` (walks a handler list and calls `handler->vtbl[1]`): a node in list
-  `0x4302B8` holds handler `0xFFFFFFFD`. Being investigated.
+- **Fixed: crash in the event dispatcher** `sub_000973A0` (walks a handler list and calls `handler->vtbl[1]`): a node in list
+  `0x4302B8` (`iMsgRunningTick`) held handler `0xFFFFFFFD`. Cause: a bad seed, not game code. The stub audit had seeded
+  `0x8FFF0`, the loop head of `sub_0008FFD0` (after a `lea esp,[esp]` pad), which split it; its `je 0x90013` into the second half
+  became a call to a stub that only did `ret 16`, skipping the epilogue's four pops. Up the chain `sub_00070EC0` came back with
+  esi = 1, `sub_00040ED0` computed `this - 4` = `0xFFFFFFFD` and `LinkMsg`'d it (`sub_00097370` -> `sub_000971C0`). Found with
+  temporary hooks: a bad-handler check in `sub_000971C0`, then callee-saved and esp-delta checks around callees (a callee that
+  returns with esp off is the bug's frame).
+  - **Disassembler fix:** a jcc into another function's interior now becomes an alias entry (as a jmp already did), never a stub
+    (`tools/disasm/functions.py`, `_pass_cond_branch_orphans`; test `tools/disasm/test_cond_branch_alias.py`).
+  - **Seeds:** 118 of the 123 stub-audit seeds lay inside a function body and split it (the audit had counted only "not detected"
+    stubs, not the `ret N` stubs the splits made). Removed; the 5 in gaps stay. `tools/stubcheck.py` now counts `ret N` stubs,
+    tells alias back-edges (harmless unless the alias runs) from real gaps, and says never to seed inside a body.
+  - Now: 240 s boots, no crash, no unresolved ICALL; the title screen ("Press START") from ~60 s on. The test script cannot
+    press pad buttons yet, so the run stops there (next: a scripted Start press, or a play-test).
+  - Seeded from runs: `0xDA900` (after int3 padding, inside `sub_000DA7E0`'s measured end), `0x272D35`, `0x273426` (after a ret).
 - Dev aid: the crash report now prints the faulting host pc (`[CRASH] ... host pc = sub_X + off`); a leaf or tail-called lifted
   function has no frame in the backtrace, which otherwise names its caller.
