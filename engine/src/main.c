@@ -16,6 +16,8 @@
 #  include <dbghelp.h>
 #else
 #  include <signal.h>
+#  include <dlfcn.h>
+#  include <sys/ucontext.h>
 #  include <unistd.h>
 #endif
 #include <stdio.h>
@@ -160,10 +162,22 @@ static void install_crash_reporter(void) {}
 
 static void crash_signal(int sig, siginfo_t *si, void *uc)
 {
-    (void)uc;
     fprintf(stderr, "[CRASH] signal %d, fault addr %p (guest VA 0x%08X)\n",
             sig, si->si_addr,
             (uint32_t)((uintptr_t)si->si_addr - (uintptr_t)g_xbox_mem_offset));
+#if defined(__APPLE__) && defined(__aarch64__)
+    {   /* The faulting host pc: a leaf or tail-called lifted function has no frame of its own in the backtrace,
+         * so the backtrace alone names its caller (GoF boot crash). */
+        Dl_info di;
+        void *pc = (void *)((ucontext_t *)uc)->uc_mcontext->__ss.__pc;
+        memset(&di, 0, sizeof di);
+        dladdr(pc, &di);
+        fprintf(stderr, "  host pc %p = %s + %ld\n", pc, di.dli_sname ? di.dli_sname : "?",
+                di.dli_saddr ? (long)((char *)pc - (char *)di.dli_saddr) : 0L);
+    }
+#else
+    (void)uc;
+#endif
     print_guest_state();
     {
         /* The host frames name the lifted function (sub_XXXXXXXX) that

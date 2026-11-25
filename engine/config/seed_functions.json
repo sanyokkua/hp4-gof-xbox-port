@@ -515,5 +515,40 @@
  {
   "start": "0x000A11B0",
   "note": "immscan (prev ret, prologue)"
+ },
+ {
+  "start": "0x0027A301",
+  "observed": true,
+  "note": "observed at runtime: ICALL from XAPI thread start 0xF738A (after a noreturn call)"
+ },
+ {
+  "start": "0x001D5C7F",
+  "observed": true,
+  "note": "observed at runtime: ICALL"
+ },
+ {
+  "start": "0x000D69A0",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x001EE714",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x00295BE0",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x00296430",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x002972A0",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
  }
 ]
