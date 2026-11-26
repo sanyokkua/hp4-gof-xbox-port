@@ -1,5 +1,5 @@
-Harry Potter Goblet of Fire for Mac (work in progress, 0.0.1: a test build, not a release)
-=====================================
+Harry Potter Goblet of Fire for Mac
+===================================
 
 You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, and your own disc image (.iso) of
 Harry Potter and the Goblet of Fire for the original Xbox, USA.
@@ -8,7 +8,7 @@ Harry Potter and the Goblet of Fire for the original Xbox, USA.
    The first time, macOS blocks it (it isn't signed by Apple): open System Settings > Privacy & Security,
    scroll down and click "Open Anyway" next to the installer, then confirm.
 2. If macOS asks for Apple's Command Line Tools, click Install. The installer waits and goes on by itself.
-3. Choose your disc image. The installer copies the game's files (about 1.9 GB) to
+3. Choose your disc image. The installer copies the game's files (about 1.1 GB) to
    ~/Library/Application Support/Harry Potter Goblet of Fire, translates the game's program to C and
    compiles it on your Mac (a few minutes, once).
 4. "Harry Potter Goblet of Fire" is put in Applications and opens. Play it from there from now on.

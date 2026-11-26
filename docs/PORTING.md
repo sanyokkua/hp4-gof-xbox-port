@@ -3,10 +3,9 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state:** 0.0.1, local only (not pushed). The owner's first play test (2026-11-26) played the campsite through to
-the Pensieve and DADA with no visual bugs. Since then: Frame Rate (60/30), Widescreen, Skip Logo Movies and Skip Cutscenes
-rows, movies 4:3 in 16:9, the full-screen first-frame fix (section 5). DMG rebuilt, passes the no-game-code test. Next: the
-owner's second play test (the full-screen switch at the EA logo can only be checked on a real display); the stubcheck
+**Current state:** 0.1.0 released 2026-11-26 (github.com/sanyokkua/hp4-gof-xbox-port). The owner's three play tests reached
+the Pensieve and DADA with saving and loading; the fixes they asked for are in section 5 (60/30 fps, 16:9, movie skips, the
+movie freeze, the skip hang). Open: two-player co-op and the later levels unchecked; in-engine cutscene skip; the stubcheck
 backlog.
 
 ## 0. The import (from hppoa-xbox-port 8da71b2)

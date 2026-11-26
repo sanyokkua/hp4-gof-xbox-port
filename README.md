@@ -3,19 +3,23 @@
 *Harry Potter and the Goblet of Fire* (EA UK / Electronic Arts, 2005), the original Xbox version, being ported to run natively on
 Apple Silicon Macs.
 
-**Status: work in progress, version 0.0.1, not released.** The game runs: logos and movies, the front end, character select and
-the first level (the campsite) with the HUD, the pause menu and the game's Options, at 60 fps in menus and gameplay on an
-Apple Silicon Mac, in 4:3. It has been checked with scripted runs; a full play test has not been done yet. Goblet of Fire runs on
-another engine than the Azkaban port it started from (RenderWare Studio with EA UK's libraries and Havok), so only the Xbox
-system glue and the renderer and runtime fixes carry over. Not done yet: the game-specific tweaks (skip logos and cutscenes,
-60 fps for physics, 16:9). Some texts below are inherited from the Azkaban port and describe what the port is built to do.
+**Version 0.1.0.** Played by the owner from the start through the campsite and into Hogwarts (the Pensieve, Defence Against
+the Dark Arts, Moody's lessons), with saving and loading, no visual problems found. It runs at 60 fps (the game moves by real
+time) in 4:3 or the game's own 16:9, with movies, the HUD, effects and shadows as on the console. Goblet of Fire runs on another
+engine than the Azkaban port it started from (RenderWare Studio with EA UK's libraries and Havok), so only the Xbox system glue
+and the renderer and runtime carry over; the game's hooks were found anew.
+
+<p align="center">
+  <img src="docs/screenshots/main-menu.webp" width="49%" alt="The title menu in the Great Hall">
+  <img src="docs/screenshots/campsite.webp" width="49%" alt="The campsite level after the attack">
+</p>
 
 ## What it is
 
 The game's own program, translated from the Xbox's x86 code into C and compiled for your Mac. It is not an emulator: there is no
 virtual Xbox, the game runs as a normal Mac app, with the disc's own levels, voices, music, cutscenes and movies. On top of that it
-is meant to have what makes the other ports play well on a Mac: up to 4x the Xbox's resolution, anti-aliasing, sharper textures at an
-angle, bloom, a settings menu over the game, 60 fps, and a few tweaks.
+has what makes the other ports play well on a Mac: up to 4x the Xbox's resolution, anti-aliasing, sharper textures at an angle,
+bloom and ambient occlusion, a settings menu over the game, 60 fps, the game's own widescreen mode, and movies you can skip.
 
 Almost everything here is other people's work, and this is their port as much as ours:
 
@@ -35,24 +39,24 @@ Almost everything here is other people's work, and this is their port as much as
   [HP-PS-Xbox-Recomp](https://github.com/MiddleDucky/HP-PS-Xbox-Recomp) are behind the runtime fixes inherited from the sister ports.
 
 - It is an experiment, worked on when time allows; it is **not actively supported**.
-- Apple Silicon and **macOS 15 or newer** only, and (planned) only the **Xbox USA disc**.
+- Apple Silicon and **macOS 15 or newer** only, and only the **Xbox USA disc**.
 
 How it is being made, step by step: [docs/PORTING.md](docs/PORTING.md) (the Azkaban log is in [docs/archive/PORTING-poa.md](docs/archive/PORTING-poa.md)). Changes per version: [CHANGELOG.md](CHANGELOG.md).
 
-## Install and play (planned, same as the sister ports)
+## Install and play
 
 You need an **Apple Silicon Mac with macOS 15 or newer** and your own disc image (ISO) of the **USA Xbox release** of
 *Harry Potter and the Goblet of Fire*. Nothing of the game is included: the installer builds it on your Mac from your disc.
 
-1. Download `Harry-Potter-Goblet-of-Fire-<version>.dmg` from [Releases](https://github.com/sanyokkua/hp4-gof-xbox-port/releases) (or build it with `tools/make_dmg.sh`, see below), open it and drag
+1. Download `Harry-Potter-Goblet-of-Fire-<version>.dmg` from [Releases](https://github.com/sanyokkua/hp4-gof-xbox-port/releases), open it and drag
    **Harry Potter Goblet of Fire Installer** to Applications.
 2. **Open it.** The installer isn't notarized by Apple, so the first time macOS refuses. Close that message (don't move it to the
    Trash), go to **System Settings > Privacy & Security**, scroll to the message about it, click **Open Anyway** and confirm.
 3. **Apple's Command Line Tools.** The game is compiled with them. If they aren't installed, macOS offers to install them: click
    Install, and the installer goes on by itself when they are there.
-4. **Choose your disc image.** The installer copies the game's files (about 1.9 GB) into
+4. **Choose your disc image.** The installer copies the game's files (about 1.1 GB) into
    `~/Library/Application Support/Harry Potter Goblet of Fire`, checks that it is the USA disc, translates the game's program
-   to C and compiles it. On an M1 Pro that took 3 min 13 s, once. A window shows how far it is.
+   to C and compiles it. On an M1 Max that took about 3 minutes, once. A window shows how far it is.
 5. **Harry Potter Goblet of Fire** is put in Applications (in `~/Applications` when Applications isn't writable) and opens.
    Play it from there. You can delete the disc image and the installer afterwards; opening the installer again offers Play or
    Rebuild.
@@ -97,17 +101,18 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 |---|---|---|---|
 | Display | Display | Window, Full Screen (default) | at once (F11 also switches it, for this run) |
 | | Resolution Scale | 1x (640 x 480), 1.5x, 2x, 3x (default), 4x | at once |
-| | Picture | Fit (4:3, bars at the sides, default), Fill (stretched over the window) | after a restart |
-| | Frame Rate | Original (30 fps, the console's, default), 60 fps (the game clock follows real time, cutscenes keep their pace) | after a restart |
+| | Widescreen | Off (4:3, default), On (16:9): the game's own widescreen mode, more of the scene at the sides. Menus and the HUD are 4:3 art stretched, as on a 16:9 Xbox; movies stay 4:3 with bars | after a restart |
+| | Frame Rate | 60 fps (default, the game's own), 30 fps (steadier when the GPU can't hold 60). The game moves by real time either way | after a restart |
+| | Picture | Fit (bars at the sides, default), Fill (stretched over the window) | after a restart |
 | Graphics | Anti-Aliasing | On (FXAA, default), Off | at once |
 | | Anisotropic Filtering | Off-16x (16x default) | at once |
-| | Effects | Bloom (default), Bloom + Ambient Occlusion, Off | at once |
+| | Effects | Bloom (default), Bloom + Ambient Occlusion, Off. At 4x, ambient occlusion costs more than an M1 Max has for 60 fps: use 3x or Bloom there | at once |
 | | Gamma | Original (default), Modern (brighter), Warm | at once |
 | Audio | Master Volume | 0-100% (100% default) | at once |
 | Input | Vibration | Off, 10-100% (100% default) | at once |
 | | Keyboard as Controller | Without a controller (default), Always, Off | after a restart |
-| Tweaks | Skip Logo Movies | Off (default), On: no EA and Warner Bros. logos at the start | at the next start |
-| | Skip Cutscenes | On (default), Off: press **Start** or **Back** in a cutscene to skip it. The few the game lets you skip end at once; the others play to their own end about six times as fast, silent, so whatever the cutscene sets up is set up and the story goes on. The levels' scripted scenes (with the black bars) too | at once |
+| Tweaks | Skip Logo Movies | Off (default), On: no EA and Warner Bros. logo movies at the start | at the next start |
+| | Skip Cutscenes | Start or Back skips a movie (default; the game's own movies can't be skipped), Off, No level movies (also leaves out the movie before and after each level, where the story is told) | at the next start |
 | Advanced | Performance Overlay | frames per second and the slowest frame, top left | at once (also **Cmd+Option+F**) |
 | | Logs | opens the logs folder in Finder | |
 
@@ -115,7 +120,8 @@ The game's own sliders for music, speech and effects are in its **Options**.
 
 ### Saving and quitting
 
-The game saves the way it always did: **Save Game** in the pause menu (Start), into one of its slots, **Load Game** on the title loads it (saving is off on the train, as on the console). To quit, use **Quit Game** in the settings menu (it asks first), **Cmd+Q**, or close the
+The game saves the way it always did: it asks to turn on autosave the first time, saves after each level into one of three profiles,
+and **Load Game** on the title loads one. To quit, use **Quit Game** in the settings menu (it asks first), **Cmd+Q**, or close the
 window. Progress since your last save in the game is lost, as when an Xbox is switched off.
 
 ### Your files
@@ -132,6 +138,17 @@ Everything is in `~/Library/Application Support/Harry Potter Goblet of Fire/`:
 
 To remove the game, delete **Harry Potter Goblet of Fire** from Applications and this folder.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/pensieve.webp" width="49%" alt="The Pensieve: choosing a lesson">
+  <img src="docs/screenshots/character-select.webp" width="49%" alt="Character select">
+  <img src="docs/screenshots/dada-lesson.webp" width="49%" alt="Defence Against the Dark Arts, 4:3">
+  <img src="docs/screenshots/dada-lesson-16x9.webp" width="49%" alt="The same lesson in the game's 16:9 mode">
+  <img src="docs/screenshots/campsite-movie.webp" width="49%" alt="The campsite movie">
+  <img src="docs/screenshots/settings-tweaks.webp" width="49%" alt="The settings menu, Tweaks page">
+</p>
+
 ## How it works
 
 The Xbox runs the game's program, an x86 file called `default.xbe`, on an Intel CPU with Microsoft's kernel and an NVIDIA
@@ -144,15 +161,16 @@ graphics chip. A Mac has none of these, so:
   xboxrecomp's runtime with macOS. The memory layout is the Xbox's own, so the game's pointers work unchanged.
 - **Graphics:** the game still talks to the Xbox's graphics chip (it writes the chip's command lists). The runtime reads those
   commands and nfsu2-ios's Metal renderer draws them on your Mac's GPU, at a higher resolution. For the Harry Potter games the
-  renderer learned fog, the chip's video overlay and details of the XDK the NFS games never used; for this one, the console's
-  per-pixel depth clamp and near-plane cull, the fixed-function path for inline vertices (the shadow fade mask, the lock-on
-  ring), and generated reflection texture coordinates.
+  renderer learned fog, the chip's video overlay, per-pixel depth clamp and near-plane cull, the fixed-function path for inline
+  vertices and generated texture coordinates; for this one, movies drawn as CPU-written textures are checked in full each frame
+  (they froze for up to a second before).
 - **Sound:** the Xbox's audio chip is emulated (code from the xemu emulator) and played through SDL. The movies are the game's
-  own `.mad` files, decoded by EA's own player in the game, on the CPU.
-- **Hand-written parts:** some functions are replaced by hand (`engine/src/recomp_manual.c`): the XDK's glue (found by byte
-  signatures against NFS Underground 2, which has the same XDK 5849), the controller (after HP-PS-Xbox-Recomp, with HP-POA's
-  addresses), the game clock for 60 fps, the logo skip, the cutscene fast-forward and the text-field fix. The Azkaban list with
-  addresses (to be redone for this game) is in [docs/archive/hp-poa-hooks.md](docs/archive/hp-poa-hooks.md).
+  own VP6 files (25 fps), decoded by EA UK's player in the game, on the CPU.
+- **Hand-written parts:** a few functions are replaced by hand (`engine/src/recomp_manual.c`): the XDK's glue (found by byte
+  signatures against the Azkaban port, which has the same XDK 5849), the controller (after HP-PS-Xbox-Recomp), the movie
+  opener (Skip Logo Movies, no level movies) and the movie player's update (Start/Back skip, movies shown 4:3 in 16:9). The game
+  draws at 60 fps on its own and honours the Xbox's widescreen setting; 30 fps is a flip-interval rewrite. Addresses and the
+  findings behind them: [docs/PORTING.md](docs/PORTING.md).
 
 ## Architecture
 
@@ -225,15 +243,15 @@ The runtime's environment variables keep their `NFSU2_` names (the engine is the
 installer's are `HPGOF_`.
 
 **Diagnostics.** Environment variables: `NFSU2_GAME_DIR=<folder>` (the game's files; no player folder then),
-`HPGOF_SKIP_LOGOS=1`, `HPGOF_SKIP_CUTSCENES=0`, `HPGOF_FPS=60`, `HPGOF_CUTSCENE_FF=0` (Skip Cutscenes ends only skippable
-ones), `HPGOF_APT_TEXT_FIT=0`, `HPGOF_PAD_LOG=1` (every controller change), `HPGOF_CLOCK_LOG=1`, `HPGOF_CUTSCENE_LOG=1`,
-`HPGOF_START_CHAPTER=<chapter>[:<room>]`, the renderer switches of each fix (`RECOMP_MTL_ZCLAMP_PIXEL=0`, `RECOMP_MTL_ZCULL=0`,
-`RECOMP_MTL_ZSLOPE=0`, `RECOMP_SKIN_LAYER=1`, ...: [CHANGELOG.md](CHANGELOG.md)), `RECOMP_IRQ_LOG`, `RECOMP_EVT_TRACE`,
-`RECOMP_VS_DUMP=<dir>` (vertex programs), `RECOMP_DL_CONST=1|2`, `RECOMP_MTL_NODEPTH`, `RECOMP_MTL_NOATEST`, `RECOMP_SPLIT_WHO`,
-`RECOMP_VPOFF_LOG`, `RECOMP_PAD_SCRIPT="<ms>:<buttons or stick>:<ms>,..."` (scripted input, sticks too: `lsu`, `rsr`, ...),
-`NFSU2_SMOKE_SECONDS=<n>`, `NFSU2_OVERLAY_SCRIPT="<s>:open,<s>:next,<s>:shot,..."` with `NFSU2_OVERLAY_SHOT=<prefix>` (scripted
-menu steps and screenshots). Dev scripts and the other switches: docs/PORTING.md. The installer: `HPGOF_IMPORT_ISO=<iso>`, `HPGOF_INSTALL_DIR=<folder>`, `HPGOF_NO_UI=1`,
-`HPGOF_BUILD_JOBS=<n>`. Disc check: `python3 mac/xbe_check.py <default.xbe>`.
+`HPGOF_SKIP_LOGOS=1`, `HPGOF_SKIP_CUTSCENES=0`, `HPGOF_SKIP_MOVIES=1` (no level movies), `HPGOF_FPS=30`,
+`RECOMP_WIDESCREEN=1`, `HPGOF_PAD_LOG=1` (every controller change), `HPGOF_FLIP_LOG=1` (flips a second),
+`HPGOF_MOVIE_LOG=1` (movie updates and frame changes), `HPGOF_PEEK=<hex>,...` (dwords every 5 s), `HPGOF_TRAP_LOG=1`,
+`RECOMP_TRAP_STATS=1`, `HPGOF_WATCH_FMT=<dword>,<s>` / `HPGOF_WATCH_ADDR=<hex>` (who writes there), `RECOMP_TEX_CHANGES=1`,
+`RECOMP_PAD_SCRIPT="<ms>:<buttons or stick>:<ms>,..."` (scripted input, sticks too: `lsu`, `rsr`, ...),
+`NFSU2_SMOKE_SECONDS=<n>`, `NFSU2_OVERLAY_SCRIPT="<s>:open,<s>:next,<s>:shot,<s>:capture,..."` with `NFSU2_OVERLAY_SHOT=<prefix>`
+(scripted menu steps, screenshots and draw captures). Dev scripts (`tools/run_test.sh`, `tools/sheet.sh`, `tools/stubcheck.py`,
+...) and the routes used to test: docs/PORTING.md. The installer: `HPGOF_IMPORT_ISO=<iso>`, `HPGOF_INSTALL_DIR=<folder>`,
+`HPGOF_NO_UI=1`, `HPGOF_BUILD_JOBS=<n>`. Disc check: `python3 mac/xbe_check.py <default.xbe>`.
 
 ## Thanks
 
@@ -242,8 +260,8 @@ To everyone whose work this is built on:
 | Project | Author | What it gives this port | License |
 |---|---|---|---|
 | [xboxrecomp](https://github.com/sp00nznet/xboxrecomp) | sp00nz | the Xbox translator and runtime | MIT |
-| [HP-POA-Xbox-Recomp](https://github.com/MiddleDucky/HP-POA-Xbox-Recomp) | MiddleDucky | the Azkaban game's facts, inherited (seeds, the XInput functions, the clock and cutscene fixes for 60 fps, the movie player, the second skin pass); read as a reference | MIT |
-| [HP3-Recompiled](https://github.com/Barthes-Recompiled/HP3-Recompiled) | Barthes-Recompiled | the Azkaban game's bring-up notes, region data, seeds, the 60 fps clock floor and the NTSC region; read as a reference | MIT |
+| [HP-POA-Xbox-Recomp](https://github.com/MiddleDucky/HP-POA-Xbox-Recomp) | MiddleDucky | runtime fixes inherited from the Azkaban port (XDK 5849 glue, kernel timer notes); read as a reference | MIT |
+| [HP3-Recompiled](https://github.com/Barthes-Recompiled/HP3-Recompiled) | Barthes-Recompiled | runtime notes inherited from the Azkaban port (the NTSC region); read as a reference | MIT |
 | [HP-COS-Xbox-Recomp](https://github.com/MiddleDucky/HP-COS-Xbox-Recomp), [HP2-Recompiled](https://github.com/Barthes-Recompiled/HP2-Recompiled) | MiddleDucky, Barthes-Recompiled | runtime fixes inherited from the Chamber of Secrets port (controller range, movie layer, seam fix, fast-forward hooks) | MIT |
 | [HP-PS-Xbox-Recomp](https://github.com/MiddleDucky/HP-PS-Xbox-Recomp) | MiddleDucky | the direct design of the controller (inherited) | MIT |
 | [nfsu2-sw](https://github.com/antoxa2584x/nfsu2-sw) | antoxa2584x (Anton Artemov) | the engine around xboxrecomp: lifter fixes, kernel and D3D glue | no license file; used here with credit, under this project's GPL-3.0-or-later |

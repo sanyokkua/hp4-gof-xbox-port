@@ -1,10 +1,20 @@
 # Changelog
 
-## 0.0.1 (unreleased)
+## 0.1.0 (2026-11-26)
 
-First playable build of *Harry Potter and the Goblet of Fire* (Xbox, USA), from the Azkaban port's tree (`8da71b2`). GoF is
-another engine (RenderWare Studio framework + EA UK libraries + Havok), so only the XDK glue was kept. Scripted runs reach the
-title, the front end and the first level at 60 fps; the owner's play test is next. Details: `docs/PORTING.md`.
+First release: the Xbox USA disc of *Harry Potter and the Goblet of Fire*, built on the player's Mac. Played by the owner from
+the logos through the campsite and into Hogwarts (the Pensieve, Defence Against the Dark Arts lessons), saving and loading, with
+no visual problems found. Goblet of Fire runs on another engine than the Azkaban port this tree began as (RenderWare Studio,
+EA UK's libraries, Havok, VP6 movies), so only the XDK glue, the runtime and the renderer carry over. Details:
+`docs/PORTING.md`.
+
+- 60 fps (the game's own rate; it moves by real time) or 30 fps; the game's own 16:9 mode, movies kept 4:3.
+- Skip Logo Movies; Skip Cutscenes (Start or Back ends a movie, which the game itself doesn't allow), or no level movies.
+- Movies no longer freeze for up to a second; going full screen no longer draws the first frames in a corner.
+- Known limits: two-player co-op and the later levels (the Triwizard tasks, the maze, the graveyard) not checked; the movies
+  are 25 fps, so on a 60 Hz screen they move unevenly, as on the console; at 4x with ambient occlusion an M1 Max holds ~43 fps.
+
+How it got there:
 
 - Lifter: every SSE compare predicate, `ldmxcsr`/`stmxcsr`, SSE2 word ops and `pxor`/`pand`/`por` on xmm, 4-lane
   `sqrtps`/`rsqrtps`/`rcpps`, MMX `pmulhuw` (with tests).
