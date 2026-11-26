@@ -32,8 +32,11 @@ After the second play test (2026-11-26: "stuck on the loading screen" after skip
 - Skip Cutscenes ends a movie the way its last frame does (ended flag set, playing cleared, the update not run).
   The first version ran the player's teardown itself and the movie's owner then did it again: a timing-dependent
   hang on the loading screen. Checked: DADA Lesson One and the campsite, skipped early and late, both load.
-- The logos: the movies are 25 fps (every movie on the disc), so on a 60 Hz screen frames alternate 2 and 3 refreshes,
-  as on the console. The WB still after the WB movie is a timed screen of the game's (~5 s, no disc reads).
+- Movies froze for up to a second and jumped on (the EA and WB logos most): the renderer noticed a changed texture
+  by hashing 256 sampled dwords, and the VP6 frame (a 512x512 linear texture) changed mostly where none was sampled.
+  Linear textures are now hashed in full. Checked by screenshots every 0.2 s: every logo frame moves; levels keep 60 fps.
+- The movies are 25 fps (every movie on the disc): on a 60 Hz screen frames alternate 2 and 3 refreshes, as on the
+  console. The WB still after the WB movie is a timed screen of the game's (~5 s, no disc reads).
 
 ## Azkaban port, 0.1.0 (2026-11-25), history inherited from the tree this one began as
 

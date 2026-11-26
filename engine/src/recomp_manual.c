@@ -380,8 +380,22 @@ void sub_0006BEF0(void)
         static int lg = -1; static unsigned n; static time_t t0;
         if (lg < 0) { const char *e = getenv("HPGOF_MOVIE_LOG"); lg = e && *e == '1'; t0 = time(NULL); }
         if (lg && MEM8(ecx + 0x49)) {
+            static struct timespec ts0; static uint32_t lastf; static double lastt;
+            struct timespec ts; double t;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            if (!ts0.tv_sec) ts0 = ts;
+            t = (ts.tv_sec - ts0.tv_sec) + (ts.tv_nsec - ts0.tv_nsec) / 1e9;
+            if (lg == 1 && t - lastt > 0.1)
+                fprintf(stderr, "[movie] %.3f s: no update for %.0f ms (frame %08X)\n", t, (t - lastt) * 1000, MEM32(ecx + 8));
+            static unsigned nf; static double lastchg;
+            if (MEM32(ecx + 8) != lastf) {
+                if (t - lastchg > 0.2)
+                    fprintf(stderr, "[movie] %.3f s: same frame for %.0f ms\n", t, (t - lastchg) * 1000);
+                nf++; lastchg = t;
+            }
+            lastt = t; lastf = MEM32(ecx + 8);
             n++;
-            if (time(NULL) != t0) { fprintf(stderr, "[movie] %u updates/s, this %08X\n", n, ecx); n = 0; t0 = time(NULL); }
+            if (time(NULL) != t0) { fprintf(stderr, "[movie] %u updates/s, %u frame changes, this %08X\n", n, nf, ecx); n = 0; nf = 0; t0 = time(NULL); }
         }
     }
     if (MEM8(ecx + 0x49)) {

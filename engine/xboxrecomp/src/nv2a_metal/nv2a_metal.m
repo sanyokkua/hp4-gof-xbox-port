@@ -1339,6 +1339,11 @@ static id<MTLTexture> tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t 
     }
     if (color == 0x0B && !face && !pitch)   /* P8: 1 byte a texel, every one hashed */
         hash = bytes_hash_all(va, w * h);
+    else if (pitch && !face)
+        /* Linear textures are the CPU's (GoF's VP6 movies: a 512x512 A8R8G8B8 frame rewritten 25 times a second).
+         * The sampled hash read one dword in 4 KB, mostly in the dark nebula and black bars of the WB logo, so whole
+         * runs of frames hashed the same and the picture froze for up to a second (owner's play test 2). */
+        hash = bytes_hash_all(va, pitch * h);
     else
         hash = bytes_hash(va, face ? face * 6 : tex_bytes(color, w, h, pitch));
     if (color == 0x0B)

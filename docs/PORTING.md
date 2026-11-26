@@ -181,6 +181,13 @@ screen at the end.
 - **Route to DADA Lesson One** (owner's save, slot 2; `RECOMP_PAD_SCRIPT`, skip logos): `11000:start,15000:a,19000:a,
   23000:a,26000:right,28000:a,31000:right,32500:a,36000:a,43000:a,46000:a,49000:a,52000:a,55000:a,58000:a,61000:a`
   (movie at ~61 s). Fragile under load: run one test at a time. zsh: `${t}:start`, not `$t:start` (a modifier).
+- **Logo stalls (the real cause):** the owner saw the logos freeze ~1 s and go on, twice. The game advanced the frame 25
+  times a second (`HPGOF_MOVIE_LOG=1`: frame pointer `[this+8]` changes), but screenshots every 0.2 s repeated for
+  0.6-1 s inside the WB movie, whose source moves throughout (ffmpeg on the extracted `AVwbie.vp6`). The movie is a
+  512x512 linear texture (format `0x24`, pitch set); `tex_get` hashed it with `bytes_hash` (256 dwords, one per 4 KB),
+  and the dark nebula changed between samples. Linear textures now use `bytes_hash_all`; the same shot test shows every
+  frame changing until the movie's own still ending, and levels still flip 60/s. Same bug class as the Azkaban P8
+  subtitles; backport candidate (every port's renderer has the sampled hash).
 - **Logos:** every movie on the disc is VP6 at 25 fps (`MVhd` rate 819175/32767; `AVea` 4.0 s, `AVwbie` 5.7 s), so on 60 Hz
   frames alternate 2 and 3 vblanks (33/50 ms), as on an NTSC Xbox. After `AVwbie` the WB still stays ~5 s: the game idles at
   60 fps with no disc reads, a timed screen of its own (also there with Skip Logo Movies, ~3 s). Each movie's first
