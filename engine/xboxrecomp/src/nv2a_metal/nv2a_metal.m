@@ -298,6 +298,9 @@ __attribute__((weak)) volatile int nv2a_vk_square = 1;
  * (NFSU2 src/hud_wide.c); a weak copy for other titles. */
 __attribute__((weak)) volatile float nfsu2_hud_visible = 1.0f;
 __attribute__((weak)) volatile uint32_t nfsu2_movie_draws = 0;   /* movie_crop.c */
+/* hpgof-xbox-port: a 4:3 movie drawn over a widescreen (anamorphic) frame; bumped once a frame while one
+ * plays. Presented 4:3 with bars at the sides. Weak for titles without one. */
+__attribute__((weak)) volatile uint32_t recomp_movie43_draws = 0;
 
 /* Square pixels (nv2a_vk.c's s_square): in 16:9 the title renders
  * anamorphic 640-wide surfaces, so those get 4/3 the columns and the
@@ -4540,6 +4543,11 @@ static void present(MtSurf *s)
         }
         target = off;
     }
+    /* The frame is laid out in the drawable it goes to: the layer's drawableSize read before nextDrawable can
+     * still be the window's while the drawable is already the full screen's (SDL resizes it on the main thread
+     * as the window goes full screen), and the first frames then filled only the top-left part (GoF's EA logo,
+     * owner's recording 2026-11-26). */
+    ds = CGSizeMake((CGFloat)target.width, (CGFloat)target.height);
     s_copy_gamma = s_gamma_on;
     s_copy_fxaa = fxaa_on();
     if (s && s_drew_any) {
@@ -4548,9 +4556,14 @@ static void present(MtSurf *s)
         double ww = ds.width, wh = ds.height, scale, dw, dh;
         if (xbox_video_widescreen() && lw < lh * 1.5)
             lw = lh * 16.0 / 9.0;
-        static uint32_t movie_seen;
+        static uint32_t movie_seen, m43_seen;
+        static int m43_hold;
         int movie = nfsu2_movie_draws != movie_seen;
         movie_seen = nfsu2_movie_draws;
+        if (recomp_movie43_draws != m43_seen) { m43_seen = recomp_movie43_draws; m43_hold = 10; }
+        else if (m43_hold > 0) m43_hold--;
+        if (m43_hold && xbox_video_widescreen())
+            lw = lh * 4.0 / 3.0;
         {
             static int said;
             static double lw0, lh0;

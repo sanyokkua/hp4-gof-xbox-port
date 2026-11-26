@@ -11,10 +11,22 @@ title, the front end and the first level at 60 fps; the owner's play test is nex
 - Disassembler: a jcc into another function's body becomes an alias (it was a stub that left esp wrong); a trusted seed an
   earlier pass decoded is kept. `tools/stubcheck.py` counts `ret N` stubs; 118 body-splitting audit seeds removed.
 - Kernel: `NtSetTimerEx` (was a stub), periodic waitable timers, the timer type of `NtCreateTimer`.
-- Metal: screenshots in scripted runs when the display is asleep. 4:3 by default (GoF ignores the widescreen flag).
+- Metal: screenshots in scripted runs when the display is asleep.
 - Tools: `seed_icalls.sh`, `ptrscan.py`, `immscan.py` after `ret N`; the crash report names the faulting host pc;
   `dmg_no_game_code.sh` samples 1024 code windows.
-- Overlay: the Azkaban-only Frame Rate, Skip Logo Movies and Skip Cutscenes rows are gone until GoF has hooks for them.
+- Overlay: the Azkaban rows replaced by GoF's own (below).
+
+After the owner's first play test (2026-11-26: "always 30 fps, slow pad, the first intro frames wrong"):
+- The "30 fps": GoF draws at 60 and moves by the real time; the play test's 4x scale with Ambient Occlusion held only
+  ~43 fps on an M1 Max (uneven frames, input lag). Default 3x or Bloom keeps 60. The Effects row now says so.
+- Frame Rate row: 60 (the title's own) or 30 (every flip waits 2 vblanks; `HPGOF_FPS=30`).
+- Widescreen row: GoF's own 16:9 mode (it honours the Xbox's widescreen flag: wider camera, 3D with square pixels).
+  Its movies are shown 4:3 with bars at the sides instead of stretched.
+- Skip Logo Movies (EA, Warner Bros.) and Skip Cutscenes: Start or Back ends a movie (GoF's can't be skipped), or
+  "No level movies" leaves out the movie before and after each level.
+- Metal: each frame is laid out in the drawable's own size; going full screen, the first frames filled only the top-left
+  part of the screen (the EA logo).
+- Dev: `HPGOF_FLIP_LOG`, `HPGOF_PEEK`, `RECOMP_TRAP_STATS`, `[movie]` log lines.
 
 ## Azkaban port, 0.1.0 (2026-11-25), history inherited from the tree this one began as
 

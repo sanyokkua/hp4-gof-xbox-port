@@ -187,8 +187,7 @@ extern void nv2a_pb_trap_lock(void);
 extern void nv2a_pb_trap_unlock(void);
 extern void nv2a_pb_trap_taken(void);
 
-static int fps60(void);
-static uint32_t s_ff_cs;    /* Cutscenes: the one being fast-forwarded (flips on every vblank meanwhile) */
+static int fps_cap(void);
 
 void sub_002A2700(void)
 {
@@ -200,17 +199,30 @@ void sub_002A2700(void)
     nv2a_pb_trap_lock();
     head = MEM32(blk + 0x1BC);
     nsource = nv[0x400108 / 4];
-    /* 60 fps: Present's NOP trap word is (interval bits << 5) | 1, bits 0..2 = 1/2/3 for 1/2/4 vblanks,
-     * bit 3 = flip at once when late (same D3D code and format as CoS, NFSU1, NFSU2). The title asks for 2
-     * vblanks (D3DPRESENT_INTERVAL_TWO | IMMEDIATE, 0x80000002); HPGOF_FPS=60 would rewrite it to 1 as the trap
-     * is taken. */
-    if (nsource && (nv[0x400704 / 4] & 0xFFFFu) == 0x0100u && (fps60() || s_ff_cs)) {
+    /* Present's NOP trap word is (interval bits << 5) | 1, bits 0..2 = 1/2/3 for 1/2/4 vblanks (same D3D
+     * code and format as CoS, NFSU1, NFSU2). GoF asks for 1 vblank (6B000121 in menus and levels);
+     * HPGOF_FPS=30 rewrites it to 2 as the trap is taken. */
+    if (nsource && (nv[0x400704 / 4] & 0xFFFFu) == 0x0100u && fps_cap() == 30) {
         uint32_t data = nv[0x400708 / 4];
-        if ((data & 0x1Fu) == 1u && ((data >> 5) & 7u) > 1u) {
+        if ((data & 0x1Fu) == 1u && ((data >> 5) & 7u) == 1u) {
             static int told;
-            nv[0x400708 / 4] = (data & ~(7u << 5)) | (1u << 5);
+            nv[0x400708 / 4] = (data & ~(7u << 5)) | (2u << 5);
             if (!told++)
-                fprintf(stderr, "[fps] flip interval %u -> 1 vblank (trap word %08X)\n", (data >> 5) & 7u, data);
+                fprintf(stderr, "[fps] flip interval 1 -> 2 vblanks (trap word %08X)\n", data);
+        }
+    }
+    {   /* HPGOF_FLIP_LOG=1: flip traps a second, every 2 s */
+        static int fl = -1; static unsigned nflip; static struct timespec t0;
+        if (fl < 0) { const char *e = getenv("HPGOF_FLIP_LOG"); fl = e && *e == '1'; clock_gettime(CLOCK_MONOTONIC, &t0); }
+        if (fl && nsource && (nv[0x400704 / 4] & 0xFFFFu) == 0x0100u && (nv[0x400708 / 4] & 0x1Fu) == 1u) {
+            struct timespec t; double dt;
+            nflip++;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            dt = (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
+            if (dt >= 2.0) {
+                fprintf(stderr, "[flip] %.1f/s (word %08X)\n", nflip / dt, nv[0x400708 / 4]);
+                nflip = 0; t0 = t;
+            }
         }
     }
     {   /* HPGOF_TRAP_LOG=1: each PGRAPH handler call */
@@ -303,19 +315,106 @@ void sub_002B1BBB(void)
     esp += 4;
 }
 
-/* ── Frame rate (HPGOF_FPS) and the cutscene skip: not hooked yet for GoF ──
- * PoA's game clock, cutscene manager and movie hooks were removed (other engine).
- * fps60() keeps the flip-interval rewrite above available; GoF's own clock must be
- * found before 60 fps is offered (Havok step). */
-static int fps60(void)
+/* ── Frame rate (HPGOF_FPS) ──
+ * GoF asks for a flip every vblank (trap word 0x...21: 1 vblank) and moves by the real time: the Great
+ * Hall's camera is at the same place at the same moment at 30 and 60 fps. So 60 is the title's own rate and
+ * HPGOF_FPS=30 only makes every flip wait 2 vblanks (the trap rewrite above). */
+static int fps_cap(void)
 {
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("HPGOF_FPS");
-        v = e && atoi(e) == 60;
-        fprintf(stderr, "[fps] frame rate: %s\n", v ? "60 (HPGOF_FPS=60)" : "the title's own");
+        v = e && atoi(e) == 30 ? 30 : 60;
+        fprintf(stderr, "[fps] frame rate: %d\n", v);
     }
     return v;
+}
+
+/* ── Movies: Skip Logo Movies (HPGOF_SKIP_LOGOS=1), Skip Cutscenes = 2: no level movies (HPGOF_SKIP_MOVIES=1) ──
+ * sub_00068080 (thiscall, ret 0xC: video, subtitle and audio names, plain char *) builds
+ * "Movies/<language>/<name>" and starts EAUK's VP6 player (RCMP::Dynamic::SMPlayer, sub_0006BB60) when the
+ * video exists (the video name with its extension, "AVea.VP6"). Names on the disc: logos AVea, AVwbie, AVGofLogo; the level movies AV<level>Intro/Outro;
+ * AVAttract, AVHarry/AVHermione/AVRon (character select), AVReward. Returning before the player starts is
+ * what a missing movie does: the caller goes on (checked for each kind in scripted runs). */
+extern void sub_00068080_gen(void);
+static int movie_skip(const char *n)
+{
+    static int logos = -1, movies;
+    if (logos < 0) {
+        const char *e = getenv("HPGOF_SKIP_LOGOS");
+        logos = e && *e == '1';
+        e = getenv("HPGOF_SKIP_MOVIES");
+        movies = e && *e == '1';
+    }
+    if (logos && (!strcasecmp(n, "AVea") || !strcasecmp(n, "AVwbie") || !strcasecmp(n, "AVGofLogo")))
+        return 1;
+    if (movies) {
+        size_t l = strlen(n);
+        if ((l > 5 && !strcasecmp(n + l - 5, "Intro")) || (l > 5 && !strcasecmp(n + l - 5, "Outro")))
+            return 1;
+    }
+    return 0;
+}
+
+/* The player's update (sub_0006BEF0, thiscall; [this+0x49] = playing): counts the frames a movie is on, so the
+ * presenter shows them 4:3 with bars at the sides in 16:9 (the movies are 4:3 pictures the game draws over the
+ * whole anamorphic frame; on a 16:9 TV they were stretched). */
+volatile uint32_t recomp_movie43_draws;
+extern void sub_0006BEF0_gen(void);
+extern int usb_gamepad_report(int dev, uint8_t *out, int max);
+/* Skip Cutscenes (HPGOF_SKIP_CUTSCENES=1, the default): Start or Back pressed while a movie plays ends it
+ * (GoF's own movies can't be skipped: A and Start do nothing in the 40 s campsite intro). Clearing the
+ * playing byte is what the player does itself when the last frame is decoded (0x0006BF92); the next update
+ * then runs its stop (sub_0006BE60: the decoder and the movie's sound released) and reports the end. A press
+ * counts only after the buttons were up once in this movie (the A or Start that started it). */
+void sub_0006BEF0(void)
+{
+    static int on = -1;
+    static uint32_t cur;        /* the player whose movie is on */
+    static int armed;
+    if (on < 0) { const char *e = getenv("HPGOF_SKIP_CUTSCENES"); on = !e || *e != '0'; }
+    if (MEM8(ecx + 0x49)) {
+        uint8_t rep[20];
+        int btn = usb_gamepad_report(0, rep, (int)sizeof rep) >= 20 ? rep[2] & 0x30 : 0;   /* Start 0x10, Back 0x20 */
+        recomp_movie43_draws++;
+        if (cur != ecx) { cur = ecx; armed = 0; }
+        if (!btn) armed = 1;
+        else if (on && armed) {
+            fprintf(stderr, "[movie] skipped by the player\n");
+            MEM8(ecx + 0x49) = 0;
+            cur = 0;
+        }
+    } else if (cur == ecx) {
+        cur = 0;
+    }
+    sub_0006BEF0_gen();
+}
+
+void sub_00068080(void)
+{
+    char name[64] = "";
+    uint32_t p = MEM32(esp + 4);
+    for (int i = 0; p && i < 63; i++) {
+        name[i] = (char)MEM8(p + i);
+        if (!name[i]) break;
+    }
+    {   /* the base name: "AVea.VP6" -> "AVea" */
+        char base[64]; char *dot;
+        strcpy(base, name);
+        if ((dot = strrchr(base, '.'))) *dot = 0;
+        if (movie_skip(base)) {
+            fprintf(stderr, "[movie] %s skipped\n", name);
+            esp += 4 + 12;      /* ret 0xC */
+            return;
+        }
+    }
+    if (0) {
+        fprintf(stderr, "[movie] %s skipped\n", name);
+        esp += 4 + 12;      /* ret 0xC */
+        return;
+    }
+    fprintf(stderr, "[movie] %s\n", name);
+    sub_00068080_gen();
 }
 
 /* ── Controllers: XAPI's XInput answered from the host pad ─────────────
@@ -748,10 +847,30 @@ static void w_handler(int sig, siginfo_t *si, void *uc)
         else { signal(sig, SIG_DFL); raise(sig); }
     }
 }
+/* Dev: HPGOF_PEEK=<hex addr>,<hex addr>,...: every 300 vblanks (5 s), each dword as hex and as a float. */
+static void peek_log(void)
+{
+    static int n = -1; static uint32_t a[16]; static unsigned tick;
+    if (n < 0) {
+        const char *e = getenv("HPGOF_PEEK");
+        n = 0;
+        while (e && *e && n < 16) {
+            a[n++] = (uint32_t)strtoul(e, (char **)&e, 16);
+            if (*e == ',') e++; else break;
+        }
+    }
+    if (!n || ++tick % 300) return;
+    for (int i = 0; i < n; i++) {
+        uint32_t v = MEM32(a[i]); float f; memcpy(&f, &v, 4);
+        fprintf(stderr, "[peek] %08X = %08X (%g)\n", a[i], v, f);
+    }
+}
+
 void xbox_after_vblank_dpc(void)
 {
     static int on = -1; static uint32_t fmt; static double at; static struct timespec t0;
     struct timespec now;
+    peek_log();
     if (on < 0) {
         const char *e = getenv("HPGOF_WATCH_FMT");
         on = e && strchr(e, ',');

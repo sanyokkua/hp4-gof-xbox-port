@@ -338,8 +338,9 @@ static int game_main(void)
     setenv("RECOMP_AC97_READY", "plain", 0);
     setenv("RECOMP_USB", "1", 0);       /* the pad is on the MCPX's OHCI */
     setenv("RECOMP_PB_EXEC", "1", 0);   /* the title draws through NV2A */
-    /* A 4:3 TV: GoF ignores the dashboard's widescreen flag and always draws 4:3, so a 16:9 answer only made the
-     * presenter stretch the picture a third wider (verified by the A-button icon: 1.32:1 against 0.99:1). */
+    /* A 4:3 TV unless the Widescreen row says 16:9. GoF honours the flag (D3DPRESENTFLAG_WIDESCREEN, 0x000A4045:
+     * the camera aspect 0x30DAA0 = 16/9), its 3D drawn with square pixels; menus, HUD and movies are 4:3 art the
+     * Xbox stretched (movies are shown 4:3 here, recomp_movie43_draws). */
     setenv("RECOMP_WIDESCREEN", "0", 0);
 #endif
 #if defined(__SWITCH__)

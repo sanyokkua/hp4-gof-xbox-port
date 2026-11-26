@@ -4123,6 +4123,7 @@ static volatile LONG s_trap_hooked, s_trap_lock, s_trap_taken;
  * millisecond, so a missed signal costs a millisecond, not a hang. */
 static HANDLE s_driver_event;
 
+static LARGE_INTEGER s_trap_t_raise;
 static HANDLE driver_event(void)
 {
     if (!s_driver_event) {
@@ -4177,6 +4178,7 @@ static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
     static unsigned handled_n;
 
     xbox_Nv2aHoldInterrupts(1);        /* the ack thread leaves PGRAPH alone */
+    QueryPerformanceCounter(&s_trap_t_raise);
     while (InterlockedCompareExchange(&s_trap_lock, 1, 0) != 0)
         Sleep(0);
     InterlockedExchange(&s_trap_taken, 0);
@@ -4208,6 +4210,22 @@ static void trap_deliver_hooked(volatile uint32_t *nv, uint32_t method,
         WaitForSingleObject(driver_event(), 1);
     }
     xbox_set_irq_line(3, 0);
+    {   /* RECOMP_TRAP_STATS=1: traps a second and their wait (raised -> taken), every 2 s */
+        static int on = -1; static ULONGLONG t0; static unsigned n; static double sum_ms, max_ms;
+        static LARGE_INTEGER f;
+        if (on < 0) { const char *e = getenv("RECOMP_TRAP_STATS"); on = e && *e == '1'; QueryPerformanceFrequency(&f); t0 = GetTickCount64(); }
+        if (on) {
+            LARGE_INTEGER now; double ms;
+            QueryPerformanceCounter(&now);
+            ms = (double)(now.QuadPart - s_trap_t_raise.QuadPart) * 1000.0 / (double)f.QuadPart;
+            n++; sum_ms += ms; if (ms > max_ms) max_ms = ms;
+            if (GetTickCount64() - t0 >= 2000) {
+                fprintf(stderr, "[trapstat] %.0f/s, wait avg %.2f ms max %.2f ms, %.0f ms/s waiting\n",
+                        n / 2.0, sum_ms / n, max_ms, sum_ms / 2.0);
+                n = 0; sum_ms = max_ms = 0; t0 = GetTickCount64();
+            }
+        }
+    }
     if ((++handled_n & 1023) == 0)
         fprintf(stderr, "  [PB] NOP trap handled, %u so far\n", handled_n);
     xbox_Nv2aHoldInterrupts(0);

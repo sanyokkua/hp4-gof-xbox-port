@@ -4,9 +4,8 @@
  * the host's and the Metal renderer's settings: this game's own Options screen
  * is left as it is. Every row is kept in settings.ini.
  *
- * Live: everything but Picture and Keyboard as Controller, which are read at
- * start. No game rows yet: the Azkaban port's Frame Rate, Skip Logo Movies and
- * Skip Cutscenes rows were dropped until GoF has hooks for them (other engine).
+ * Live: everything but Widescreen, Frame Rate, Picture, the two skips and Keyboard as
+ * Controller, which are read at start.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +58,10 @@ static void apply_scale(int c, int at_start)
     nv2a_vk_scale_pct = atoi(k_scale_v[c]);   /* the renderer takes it at the next flip */
 }
 
-static const char *const k_picture[] = { "Fit (4:3, bars at the sides)", "Fill (stretch to the window)" };
+static const char *const k_wide[] = { "Off (4:3, as on a 4:3 TV)", "On (16:9)" };
+static void apply_wide(int c, int at_start) { env("RECOMP_WIDESCREEN", c ? "1" : "0", at_start); }
+
+static const char *const k_picture[] = { "Fit (bars at the sides)", "Fill (stretch to the window)" };
 static const char *const k_picture_v[] = { "fit", "fill" };
 static void apply_picture(int c, int at_start) { env("NFSU2_SCREEN", k_picture_v[c], at_start); }
 
@@ -76,6 +78,21 @@ static void apply_gamma(int c, int at_start)
     env("NFSU2_GAMMA", k_gamma_v[c], at_start);
     if (!at_start)
         nv2a_mtl_post_reload();
+}
+
+/* Game: the frame rate. GoF moves by the real time (checked: the Great Hall camera is at the same place
+ * at 30 and 60 fps), so a cap only changes how often it draws. */
+static const char *const k_fps[] = { "60 fps", "30 fps (steadier on a slow GPU)" };
+static const char *const k_fps_v[] = { "60", "30" };
+static void apply_fps(int c, int at_start) { env("HPGOF_FPS", k_fps_v[c], at_start); }
+
+static void apply_skip_logos(int c, int at_start) { env("HPGOF_SKIP_LOGOS", c ? "1" : "0", at_start); }
+static const char *const k_skipcs[] = { "Off", "Start or Back skips a movie", "No level movies" };
+static const char *const k_012[] = { "0", "1", "2" };
+static void apply_skip_cs(int c, int at_start)
+{
+    env("HPGOF_SKIP_CUTSCENES", c ? "1" : "0", at_start);
+    env("HPGOF_SKIP_MOVIES", c == 2 ? "1" : "0", at_start);
 }
 
 /* Audio */
@@ -124,7 +141,15 @@ static const OverlayOption k_options[] = {
     { "Display", "Resolution Scale", "How many pixels the game draws: more is sharper and costs the GPU.",
       "Everything the game draws, from the next frame. Movies keep their own size.",
       CHOICES(k_scale), 3, 0, "scale", k_scale_v, apply_scale },
-    { "Display", "Picture", "The Xbox's 4:3 picture with bars at the sides, or stretched over the window.",
+    { "Display", "Widescreen", "The game's own 16:9 mode (the Xbox's widescreen TV setting): more of the "
+      "scene at the sides. The menus, HUD and movies are 4:3 art stretched to 16:9, as on the Xbox.",
+      "The whole picture: from the next start.",
+      CHOICES(k_wide), 0, 1, "widescreen", k_01, apply_wide },
+    { "Display", "Frame Rate", "How often the game draws. It runs at the same speed either way; 30 is steadier "
+      "when the GPU can't hold 60 (4x with Ambient Occlusion).",
+      "The game: from the next start.",
+      CHOICES(k_fps), 0, 1, "fps", k_fps_v, apply_fps },
+    { "Display", "Picture", "The game's picture with bars at the sides, or stretched over the window.",
       "The whole picture: from the next start.",
       CHOICES(k_picture), 0, 1, "picture", k_picture_v, apply_picture },
 
@@ -135,7 +160,8 @@ static const OverlayOption k_options[] = {
       "Floors, walls and the ground seen at an angle: at once.",
       CHOICES(k_aniso), 4, 0, "aniso", k_aniso_v, apply_aniso },
     { "Graphics", "Effects", "Bloom on bright lights; ambient occlusion darkens corners and contacts "
-      "(costs GPU time at high scales).", "3D scenes: at once. Not the menus, books or movies.",
+      "(costs GPU time: at 4x with Ambient Occlusion an M1 Max holds about 43 fps, so use 3x or Bloom there).",
+      "3D scenes: at once. Not the menus or movies.",
       CHOICES(k_fx), 0, 0, "effects", k_fx_v, apply_fx },
     { "Graphics", "Gamma", "The picture's brightness curve: the Xbox's, a brighter one for modern "
       "displays, or a warmer one.", "The whole picture, menus and movies too: at once.",
@@ -151,6 +177,14 @@ static const OverlayOption k_options[] = {
     { "Input", "Keyboard as Controller", "Arrows/WASD move, Enter is A and Start, Esc is B, P is Start.",
       "The keyboard in the game (not in this menu): from the next start.",
       CHOICES(k_kbd), 0, 1, "keyboard", k_kbd_v, apply_kbd },
+
+    { "Tweaks", "Skip Logo Movies", "Start at the title: no EA and Warner Bros. logo movies.",
+      "The start of the game: from the next start.",
+      CHOICES(k_onoff), 0, 1, "skip_logos", k_01, apply_skip_logos },
+    { "Tweaks", "Skip Cutscenes", "The game's movies can't be skipped: with this, Start or Back ends one. "
+      "\"No level movies\" also leaves out the movie before and after each level (the story is told in them).",
+      "Every movie: from the next start.",
+      CHOICES(k_skipcs), 1, 1, "skip_cutscenes", k_012, apply_skip_cs },
 
     { "Advanced", "Performance Overlay", "Frames per second and the slowest frame, top left "
       "(also Cmd+Option+F).", "Top left of the screen: at once.",
