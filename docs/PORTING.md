@@ -165,3 +165,23 @@ general everything is ok". Reported: always 30 fps, slow pad, floating beans not
   16:9 + 30 fps + skips into the level and the pause menu, overlay pages by screenshot.
 - Not done: in-engine cutscenes (short camera scenes; not checked whether Start skips them), level outro movies (need a
   finished level).
+
+### Play test 2 (2026-11-26)
+
+"No visual issues; gameplay as I remember it." Reported: the EA/WB logos "stuck or wrong", and a hang on the loading
+screen at the end.
+- **The hang:** after the campsite (intro and outro skipped), the owner chose DADA Lesson One (slot 2) and pressed Start ~1 s
+  into `AVdadaIntro`; the loading screen then animated at 30 fps for good, the main loop calling the stream/audio code
+  each frame (F12 dump). The skip cleared `[this+0x49]` and ran the update, whose `0x49 == 0` branch is the teardown
+  `sub_0006BE60`; but the caller `sub_00067FB0` only updates a player with `0x49 == 1`, so on a natural end the teardown is
+  the movie owner's, and the skip released the player twice. Now the skip is the last frame's own exit (`0x48 = 1`,
+  `0x49 = 0`, `al = 1`, the update not run). Not reproduced before the fix (8 scripted skips at 0.3-5 s, 4:3 and 16:9 all
+  loaded), so it was timing-dependent; after it: DADA Lesson One skipped at 1.4 and 5 s, the campsite with Back, all load.
+  The SMPlayer's stop (`vtbl+0x10`, the update's `0x48 && 0x49` branch) only pauses: tried, the movie never ended.
+- **Route to DADA Lesson One** (owner's save, slot 2; `RECOMP_PAD_SCRIPT`, skip logos): `11000:start,15000:a,19000:a,
+  23000:a,26000:right,28000:a,31000:right,32500:a,36000:a,43000:a,46000:a,49000:a,52000:a,55000:a,58000:a,61000:a`
+  (movie at ~61 s). Fragile under load: run one test at a time. zsh: `${t}:start`, not `$t:start` (a modifier).
+- **Logos:** every movie on the disc is VP6 at 25 fps (`MVhd` rate 819175/32767; `AVea` 4.0 s, `AVwbie` 5.7 s), so on 60 Hz
+  frames alternate 2 and 3 vblanks (33/50 ms), as on an NTSC Xbox. After `AVwbie` the WB still stays ~5 s: the game idles at
+  60 fps with no disc reads, a timed screen of its own (also there with Skip Logo Movies, ~3 s). Each movie's first
+  frame costs ~150 ms (decoder start).

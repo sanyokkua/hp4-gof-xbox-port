@@ -28,6 +28,13 @@ After the owner's first play test (2026-11-26: "always 30 fps, slow pad, the fir
   part of the screen (the EA logo).
 - Dev: `HPGOF_FLIP_LOG`, `HPGOF_PEEK`, `RECOMP_TRAP_STATS`, `[movie]` log lines.
 
+After the second play test (2026-11-26: "stuck on the loading screen" after skipping the DADA Lesson One movie):
+- Skip Cutscenes ends a movie the way its last frame does (ended flag set, playing cleared, the update not run).
+  The first version ran the player's teardown itself and the movie's owner then did it again: a timing-dependent
+  hang on the loading screen. Checked: DADA Lesson One and the campsite, skipped early and late, both load.
+- The logos: the movies are 25 fps (every movie on the disc), so on a 60 Hz screen frames alternate 2 and 3 refreshes,
+  as on the console. The WB still after the WB movie is a timed screen of the game's (~5 s, no disc reads).
+
 ## Azkaban port, 0.1.0 (2026-11-25), history inherited from the tree this one began as
 
 First release: the Xbox USA disc of *Harry Potter and the Prisoner of Azkaban*, built on the player's Mac. Played from the

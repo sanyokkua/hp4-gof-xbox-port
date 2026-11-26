@@ -363,16 +363,27 @@ volatile uint32_t recomp_movie43_draws;
 extern void sub_0006BEF0_gen(void);
 extern int usb_gamepad_report(int dev, uint8_t *out, int max);
 /* Skip Cutscenes (HPGOF_SKIP_CUTSCENES=1, the default): Start or Back pressed while a movie plays ends it
- * (GoF's own movies can't be skipped: A and Start do nothing in the 40 s campsite intro). Clearing the
- * playing byte is what the player does itself when the last frame is decoded (0x0006BF92); the next update
- * then runs its stop (sub_0006BE60: the decoder and the movie's sound released) and reports the end. A press
- * counts only after the buttons were up once in this movie (the A or Start that started it). */
+ * (GoF's own movies can't be skipped: A and Start do nothing in the 40 s campsite intro). The skip is the
+ * player's own last frame: the decoder out of frames sets [this+0x48] = 1 (ended), [this+0x49] = 0 (playing)
+ * and returns 1 (0x0006BF57..0x0006BF63); the caller (sub_00067FB0) only updates a player whose 0x49 is 1, and
+ * the movie's owner sees the end and tears the player down itself. The first version cleared 0x49 and then ran
+ * the update, whose 0x49 == 0 branch is the teardown (sub_0006BE60): the player was released twice, and the
+ * owner's DADA Lesson One sat on the loading screen (play test 2; timing-dependent, not hit in 8 scripted
+ * skips). A press counts only after the buttons were up once in this movie (the A or Start that started it). */
 void sub_0006BEF0(void)
 {
     static int on = -1;
     static uint32_t cur;        /* the player whose movie is on */
     static int armed;
     if (on < 0) { const char *e = getenv("HPGOF_SKIP_CUTSCENES"); on = !e || *e != '0'; }
+    {   /* HPGOF_MOVIE_LOG=1: player updates a second while a movie is on */
+        static int lg = -1; static unsigned n; static time_t t0;
+        if (lg < 0) { const char *e = getenv("HPGOF_MOVIE_LOG"); lg = e && *e == '1'; t0 = time(NULL); }
+        if (lg && MEM8(ecx + 0x49)) {
+            n++;
+            if (time(NULL) != t0) { fprintf(stderr, "[movie] %u updates/s, this %08X\n", n, ecx); n = 0; t0 = time(NULL); }
+        }
+    }
     if (MEM8(ecx + 0x49)) {
         uint8_t rep[20];
         int btn = usb_gamepad_report(0, rep, (int)sizeof rep) >= 20 ? rep[2] & 0x30 : 0;   /* Start 0x10, Back 0x20 */
@@ -381,8 +392,12 @@ void sub_0006BEF0(void)
         if (!btn) armed = 1;
         else if (on && armed) {
             fprintf(stderr, "[movie] skipped by the player\n");
+            MEM8(ecx + 0x48) = 1;
             MEM8(ecx + 0x49) = 0;
             cur = 0;
+            eax = (eax & ~0xFFu) | 1u;      /* mov al, 1 */
+            esp += 4;                       /* ret */
+            return;
         }
     } else if (cur == ecx) {
         cur = 0;
