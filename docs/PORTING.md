@@ -3,10 +3,11 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state:** 0.0.1, local only (not pushed). Boots in ~20 s to the title; logos, attract movie, front end, character
-select, the campsite level with the HUD, pause menu, Options and Quit all work in scripted runs at 60 fps (menus and
-gameplay), 4:3. A DMG (5 MB) passes the no-game-code test, and a clean install from it builds and runs the game. Next: the
-owner's play test; game hooks (skip logos/cutscenes, 60 fps with Havok, 16:9); the stubcheck backlog.
+**Current state:** 0.0.1, local only (not pushed). The owner's first play test (2026-11-26) played the campsite through to
+the Pensieve and DADA with no visual bugs. Since then: Frame Rate (60/30), Widescreen, Skip Logo Movies and Skip Cutscenes
+rows, movies 4:3 in 16:9, the full-screen first-frame fix (section 5). DMG rebuilt, passes the no-game-code test. Next: the
+owner's second play test (the full-screen switch at the EA logo can only be checked on a real display); the stubcheck
+backlog.
 
 ## 0. The import (from hppoa-xbox-port 8da71b2)
 
@@ -132,3 +133,35 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
 - **Not verified by script:** past the campsite fire (the AI walks into it), other levels, the Pensieve, saving after a level
   and loading it, two-player Join, in-engine cutscenes, audio by ear (the title screen is silent in the logs: check), LB/RB
   and the stick range with a real pad.
+
+## 5. Play test 1 and the tweaks (2026-11-26)
+
+The owner played from the title through the campsite level, saved, and reached the Pensieve and the DADA lesson: "in
+general everything is ok". Reported: always 30 fps, slow pad, floating beans not smooth, the first intro frames wrong.
+
+- **The "30 fps" was the settings.** `HPGOF_FLIP_LOG=1` (flips a second) shows 60/s in menus and levels: GoF asks for a flip
+  every vblank (Present's trap word `6B000121`, interval 1), and the Azkaban port's 2->1 rewrite never fired. The owner's
+  settings (4x scale + Ambient Occlusion) held 42-44 fps in the Great Hall (3x + AO and 4x + Bloom: 60). Uneven 60/30 frame
+  pacing is what felt like 30 fps, slow input and jerky beans. Not the trap handoff (`RECOMP_TRAP_STATS=1`: ~490 traps/s,
+  0.02 ms each). A smaller AO buffer at 4x did not help (reverted): the extra cost is the whole AO path at 2560x1920.
+- **The game clock follows real time.** Forcing 30 fps (`HPGOF_FPS=30`: the trap rewrite 1 -> 2 vblanks) leaves the Great
+  Hall camera at the same place at the same moment as at 60. So 60 is the title's own rate; no clock or Havok hook needed.
+- **Widescreen:** `sub_000A3E80` sets the camera aspect `0x30DAA0` to 16/9 (`0x2C5308`) when the present flags carry
+  `D3DPRESENTFLAG_WIDESCREEN` (`0x10`), else width/height. With `RECOMP_WIDESCREEN=1` the 3D is right (square pixels in the
+  renderer); menus and the HUD are 4:3 art stretched, as on a 16:9 Xbox. The 0.0.1 note "GoF ignores the flag" was wrong
+  (judged by a HUD icon, which stretches either way). Movies are 4:3 pictures: `sub_0006BEF0` (the VP6 player's update,
+  `[this+0x49]` = playing) bumps `recomp_movie43_draws`, and `present()` shows those frames 4:3 for 10 frames after the last.
+- **Movies:** `sub_00068080` (thiscall, `ret 0xC`; video name with extension, e.g. `AVea.VP6`) opens
+  `Movies/<language>/<name>`. Disc movies: logos `AVea`, `AVwbie` (`AVGofLogo` not played at boot), level movies
+  `AV<level>Intro/Outro`, `AVAttract`, `AVHarry/Hermione/Ron`, `AVReward`. Returning before the player starts is what a
+  missing movie does; the boot and the campsite go on. GoF's movies can't be skipped (A and Start do nothing in the 40 s
+  campsite intro), so Skip Cutscenes clears `[this+0x49]` on a fresh Start/Back press: the player's own end path
+  (`0x0006BF92`), its stop `sub_0006BE60` releases the decoder and the sound.
+- **First intro frames in the top-left:** `present()` read `drawableSize` before `nextDrawable`; going full screen the drawable
+  is already the screen's size while the size read is the window's. Now laid out in `target.width/height`. Only visible on a
+  real display (scripted runs render offscreen): check in the next play test. Backport candidate (same renderer everywhere).
+- **Rows:** Display: Widescreen, Frame Rate (both at start); Tweaks: Skip Logo Movies, Skip Cutscenes (Off / Start or Back /
+  No level movies). Checked in scripted runs: logos skipped (title at ~10 s), campsite movie skipped by setting and by Back,
+  16:9 + 30 fps + skips into the level and the pause menu, overlay pages by screenshot.
+- Not done: in-engine cutscenes (short camera scenes; not checked whether Start skips them), level outro movies (need a
+  finished level).
