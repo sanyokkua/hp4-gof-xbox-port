@@ -191,3 +191,34 @@ screen at the end.
   frames alternate 2 and 3 vblanks (33/50 ms), as on an NTSC Xbox. After `AVwbie` the WB still stays ~5 s: the game idles at
   60 fps with no disc reads, a timed screen of its own (also there with Skip Logo Movies, ~3 s). Each movie's first
   frame costs ~150 ms (decoder start).
+
+## 6. Overlay audit (2026-11-28)
+
+Every row of the settings overlay, proven in the running game (dev build, M1 Pro, 2560x1440 window), in a throwaway HOME
+and game copy, the method of hp1-xbox-port's PORTING 3g: rows changed live with `NFSU2_OVERLAY_SCRIPT` or set at launch
+(`settings.ini` written before the run), shots of the presented frame (`NFSU2_OVERLAY_SHOT`), sound from
+`RECOMP_AUDIO_DUMP`. Scene: the profile screen over the 3D Great Hall (`HPGOF_SKIP_LOGOS=1`, Start x3, A x4), inside the
+~30 s before the attract movie starts on its own. "Edge" is the mean |dx| of green in the strip left of the panel.
+
+| Row | How proven | Evidence | Verdict |
+|---|---|---|---|
+| Display | live Window -> Full Screen -> Window | `[metal] drawable 3456x2234`, then back to a window | works |
+| Resolution Scale | log at start (the live path is the one proven in HP1, CoS and PoA on 2026-11-28) | `[MTL] rendering at 3x` from the file's `scale=300` | works (not changed live here) |
+| Widescreen | `widescreen=1` in the file | title menu: 4:3 with bars vs 16:9 with more of the Great Hall at the sides, the menu art stretched | works |
+| Frame Rate | `fps=30` in the file vs default | `[fps] frame rate: 30`, 30.0 fps vs 59.2-59.9 fps on the same route | works |
+| Picture | Fit vs `NFSU2_SCREEN=fill`, title menu | 4:3 with bars vs stretched over the window | works |
+| Anti-Aliasing | live On/Off x3 | edge 0.638 / 0.644, lower part 0.702 / 0.712, the same in all three pairs | works (small at 3x) |
+| Anisotropic Filtering | live 16x/Off x2 | edge 0.638 / 0.609, lower part 0.70 / 0.66, repeatable | works |
+| Effects | live Bloom -> AO -> Off, x2 | `[post] ... ambient occlusion on` / `bloom 0.00`, `scene effects ran in 600 of the last 600 frames`; the floor band under the panel changes 0.1-3 levels per cell vs <=0.5 between unchanged shots. Small in this scene; a level not tried | works (small in the menu scene) |
+| Gamma | live Original/Modern/Warm x2 | strip luma 14.97 / 18.48 / 11.81, repeatable | works |
+| Master Volume | live 100 -> 0 -> 100 % | output RMS ~2000, down to 0 for 2 s, back to ~2000 | works |
+| Vibration | `RECOMP_RUMBLE_TRACE=1` | the game's report reaches `usb_gamepad_output` (`PAD1: rumble 0000 0000`), scaled by the row, then `SDL_GameControllerRumble`; no rumble reached by script | proven to SDL; motors not tried |
+| Keyboard as Controller | launch with no pad | `[keyboard] on: arrows/WASD move, ...` (virtual pad on port 0) | kept; keys into the game need a person |
+| Skip Logo Movies | `HPGOF_SKIP_LOGOS=1` | `[movie] AVea.VP6 skipped`, `AVwbie.VP6 skipped`, `AVGofLogo.VP6 skipped` | works |
+| Skip Cutscenes | default "Start or Back skips a movie": Back in the attract movie | `[movie] AVAttract.VP6`, then `[movie] skipped by the player` | works; "No level movies" not re-run (needs a level start) |
+| Performance Overlay | live On, menu closed; Off | box top left `25` fps (the attract movie's own rate) `51` ms; gone after Off | works |
+| Logs | live Open (a `logs/` folder next to the run's `player/`) | Finder opened the window "logs" | works |
+| settings.ini | `widescreen=1`, `fps=30`, `skip_cutscenes=0` in the file | `[overlay] settings: ... widescreen=1, fps=30, ... skip_cutscenes=0 ...` and the run behaved so | works |
+
+Found: nothing to change. GoF already tells the game a 4:3 TV unless Widescreen is on (`630ab53`); the same fix was
+missing in HP1, CoS and PoA (their Picture Fit stretched 4:3 to 16:9) and is in their repos now.
