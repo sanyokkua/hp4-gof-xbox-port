@@ -1,0 +1,35 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Harry Potter and the Goblet of Fire",
+  "system": "Xbox",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "serial": "0x45410077",
+    "sha1": "5aa62fd3d29b0e63110e4cfbf2f8f7a451e6fa49"
+  },
+  "project": "Harry Potter Goblet of Fire for Mac",
+  "status": "playable",
+  "targets": [
+    "macOS"
+  ],
+  "toolchain": "Xboxrecomp",
+  "approach": "Static recompilation of the Xbox x86 code to C, Metal renderer",
+  "maintainers": [
+    {
+      "name": "sanyokkua",
+      "link": "https://github.com/sanyokkua"
+    }
+  ],
+  "links": [
+    {
+      "label": "Releases",
+      "url": "https://github.com/sanyokkua/hp4-gof-xbox-port/releases"
+    },
+    {
+      "label": "xboxrecomp",
+      "url": "https://github.com/sp00nznet/xboxrecomp"
+    }
+  ],
+  "notes": "macOS on Apple Silicon, USA disc only. Played about an hour without problems."
+}
