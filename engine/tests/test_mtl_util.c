@@ -223,6 +223,24 @@ static void test_signed_texels(void)
     CHECK(fabsf(half_at(h, 2) + 1.0f / 127) < 1e-3f && fabsf(half_at(h, 3) - 1.0f) < 1e-3f);
 }
 
+static void test_movie_hold(void)
+{
+    unsigned h = 0;
+    CHECK(mu_movie_hold(0, 0, 10) == 0);            /* no movie: stays 0 */
+    h = mu_movie_hold(0, 1, 10);                    /* a movie frame: N */
+    CHECK(h == 10);
+    for (unsigned want = 9;; want--) {              /* none since: N-1 ... 0, then stays 0 */
+        h = mu_movie_hold(h, 0, 10);
+        CHECK(h == want);
+        if (!want)
+            break;
+    }
+    CHECK(mu_movie_hold(h, 0, 10) == 0);
+    CHECK(mu_movie_hold(3, 1, 10) == 10);           /* a new frame restarts the hold */
+    CHECK(mu_movie_hold(0, 1, 0) == 0);             /* N 0: never held */
+    CHECK(mu_movie_hold(1, 0, 10) == 0);
+}
+
 static void test_attr_reader(void)
 {
     float v[4], f[2] = { 0.25f, -2.0f };
@@ -249,6 +267,7 @@ int main(void)
     test_target_rules();
     test_scene_votes();
     test_signed_texels();
+    test_movie_hold();
     test_attr_reader();
     printf("mtl_util: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail != 0;

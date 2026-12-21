@@ -361,3 +361,10 @@ int mu_scene_may_replace(uint32_t votes, uint32_t cold)
 {
     return votes < cold;
 }
+
+unsigned mu_movie_hold(unsigned hold, int seen, unsigned n)
+{
+    if (seen)
+        return n;
+    return hold ? hold - 1 : 0;
+}

@@ -86,6 +86,10 @@ int mu_target_fit(uint32_t have_pitch_w, uint32_t have_w, uint32_t have_h, uint3
 int mu_scene_ready(uint32_t votes, int warm, uint32_t cold, uint32_t warm_need);
 int mu_scene_may_replace(uint32_t votes, uint32_t cold);
 
+/* ---- movies drawn as textures (nv2a_mtl_movie_frame) ----
+ * The 4:3 hold, counted in presents: a movie frame since the last present sets it to n, else it counts down to 0. */
+unsigned mu_movie_hold(unsigned hold, int seen, unsigned n);
+
 /* ---- stored vertex attributes (NV097 type codes: 0 D3DCOLOR (B, G, R, A bytes), 1 S1, 2 float, 4 UB, 5 S32K) ---- */
 /* 1 for a type code the readers below know. */
 static inline int mu_attr_type_known(uint32_t type)

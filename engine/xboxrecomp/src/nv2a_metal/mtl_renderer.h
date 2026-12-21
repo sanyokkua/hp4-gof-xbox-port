@@ -46,6 +46,10 @@ extern volatile int nv2a_mtl_overlay_43;
  * passes r0 through instead (mtl_repeat.h has the exact match). Transformed draws only. RECOMP_REPEAT_LAYER=0 turns it
  * off for A/B runs. Read at every draw. */
 extern volatile int nv2a_mtl_repeat_layer_fix;
+/* Game layer, any thread: the title updated a movie frame it draws as an ordinary texture over the whole picture.
+ * With the widescreen flag on, the next presents (10, RECOMP_MOVIE43_HOLD=<n>) lay the picture out at 4:3, with bars,
+ * instead of widening it; with the flag off nothing changes. Call once per movie frame. */
+void nv2a_mtl_movie_frame(void);
 /* Proof tool: write the next presented picture (and the RECOMP_GL_DUMP_SURF targets) as
  * <stem>.bmp at the next flip. Any thread. */
 void nv2a_mtl_shot(const char *stem);

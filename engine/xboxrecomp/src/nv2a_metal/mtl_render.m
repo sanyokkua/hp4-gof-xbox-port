@@ -85,6 +85,7 @@ static struct {
     int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
     int bump_log;                          /* RECOMP_MTL_BUMP_LOG=1: state of draws with bump / dot stages */
     int repeat_layer;                      /* RECOMP_REPEAT_LAYER=0: nv2a_mtl_repeat_layer_fix off */
+    unsigned movie43_hold;                 /* RECOMP_MOVIE43_HOLD: presents at 4:3 after a movie frame (10) */
     double compile_wait_ms;
     long pass_trace_from;
     size_t tex_budget;
@@ -158,6 +159,10 @@ static void load_options(void)
     Opt.probe = env_flag("RECOMP_MTL_PROBE", 0);
     Opt.bump_log = env_flag("RECOMP_MTL_BUMP_LOG", 0);
     Opt.repeat_layer = env_flag("RECOMP_REPEAT_LAYER", 1);
+    {
+        long hold = env_num("RECOMP_MOVIE43_HOLD", 10);   /* presents at 4:3 after a movie frame; 0: never */
+        Opt.movie43_hold = hold >= 0 && hold <= 100000 ? (unsigned)hold : 10;
+    }
     Opt.instancing = (int)env_num("RECOMP_VK_INSTANCE", 1);
     /* RECOMP_MTL_COMPILE_WAIT=<ms>: the per-frame budget for draws waiting on their shaders
      * (default 200, reset at the flip); 0 = skip a draw while its shader compiles */
@@ -3615,6 +3620,14 @@ static void dump_composed(const char *path)
     write_texture_bmp(out, path);
 }
 
+static atomic_uint g_movie_frames;       /* nv2a_mtl_movie_frame calls since the last present */
+static unsigned g_movie_hold;            /* render thread: presents still laid out at 4:3 */
+
+void nv2a_mtl_movie_frame(void)
+{
+    atomic_fetch_add_explicit(&g_movie_frames, 1, memory_order_relaxed);
+}
+
 /* Compose the frame as the player sees it into dst (the drawable's texture, or the offscreen one): the shown picture
  * with the present pass's effects, the video overlay, the FPS counter, a presented shot, the host's overlay hook.
  * 1, or 2 with the video overlay. */
@@ -3628,8 +3641,12 @@ static int compose_frame(id<MTLTexture> dst)
         RenderTarget *t = &g_targets[R.shown_target];
         double pic_w = (double)t->title_w / t->aa_x, pic_h = (double)t->title_h / t->aa_y;
         MTLViewport area = { 0, 0, 0, 0, 0, 1 };
-        if (xbox_video_widescreen() && pic_w < 1.5 * pic_h)
-            pic_w = pic_h * xbox_video_aspect();     /* the whole picture, at its shape: never cut */
+        if (xbox_video_widescreen()) {
+            if (g_movie_hold)
+                pic_w = pic_h * 4.0 / 3.0;               /* a movie drawn over the whole frame: at its 4:3 shape */
+            else if (pic_w < 1.5 * pic_h)
+                pic_w = pic_h * xbox_video_aspect();     /* the whole picture, at its shape: never cut */
+        }
         nv2a_post_present_area(win_w, win_h, pic_w, pic_h, &area.originX, &area.originY, &area.width, &area.height);
         textured_quad(t->tex, dst, 0, kWholeUV, area, 1, QUAD_PRESENT);
         shown += overlay_draw(dst, area, pic_w, pic_h);
@@ -3673,6 +3690,7 @@ static int present(void)
     CGSize size;
     double refresh, target = 0.0;
     nv2a_mtl_host_gate();
+    g_movie_hold = mu_movie_hold(g_movie_hold, atomic_exchange(&g_movie_frames, 0) != 0, Opt.movie43_hold);
     size = R.layer.drawableSize;
     if (size.width < 1 || size.height < 1)
         return 0;
