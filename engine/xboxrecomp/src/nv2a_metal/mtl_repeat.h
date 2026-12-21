@@ -36,6 +36,10 @@ int mr_repeat_layer_find(const XlCombState *cs, const Nv2aRawBatch *b);
  * with no scale; any other alpha is left exactly as it is. */
 void mr_repeat_layer_apply(XlCombState *cs, int s);
 
+/* The switch at a frame boundary: *on = game_value != 0 && env_allowed. 1 when that changed (the caller then lets go
+ * of a held batch, so no batch carries a rewritten program across the change). */
+int mr_switch_frame(int *on, int game_value, int env_allowed);
+
 #ifdef __cplusplus
 }
 #endif

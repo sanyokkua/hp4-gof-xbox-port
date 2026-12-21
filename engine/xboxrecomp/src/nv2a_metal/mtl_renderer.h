@@ -44,7 +44,8 @@ extern volatile int nv2a_mtl_overlay_43;
 /* Game layer switch (0 off, the default): 1 for a title whose models feed stage 0's texture again to a later combiner
  * stage (tex_s x r0 x 2 with tex_s the same image at the same coordinates, which squares the colour): such a stage
  * passes r0 through instead (mtl_repeat.h has the exact match). Fixed-function draws only. RECOMP_REPEAT_LAYER=0 turns it
- * off for A/B runs. Read at every draw. */
+ * off for A/B runs. Set by the game before boot; a live change takes effect at the next frame boundary (the renderer
+ * latches it once per frame). */
 extern volatile int nv2a_mtl_repeat_layer_fix;
 /* Game layer, any thread: the title updated a movie frame it draws as an ordinary texture over the whole picture.
  * With the widescreen flag on, the next presents (10, RECOMP_MOVIE43_HOLD=<n>) lay the picture out at 4:3, with bars,

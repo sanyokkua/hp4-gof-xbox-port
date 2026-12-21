@@ -162,3 +162,11 @@ void mr_repeat_layer_apply(XlCombState *cs, int s)
         cs->w[XL_CS_ALPHA_OUT(s)] = ao & ~OUT_SCALE_MASK;
     }
 }
+
+int mr_switch_frame(int *on, int game_value, int env_allowed)
+{
+    int now = game_value != 0 && env_allowed;
+    int changed = now != *on;
+    *on = now;
+    return changed;
+}

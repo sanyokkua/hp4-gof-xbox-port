@@ -388,6 +388,18 @@ static void test_apply(void)
     CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
 }
 
+/* A5: the switch is latched once per frame; a change is reported so a held batch can be let go. */
+static void test_switch_latch(void)
+{
+    int on = 0;
+    CHECK(mr_switch_frame(&on, 0, 1) == 0 && on == 0);   /* off, stays off */
+    CHECK(mr_switch_frame(&on, 1, 1) == 1 && on == 1);   /* the game turned it on: changed */
+    CHECK(mr_switch_frame(&on, 1, 1) == 0 && on == 1);
+    CHECK(mr_switch_frame(&on, 5, 1) == 0 && on == 1);   /* any non-zero value is on */
+    CHECK(mr_switch_frame(&on, 1, 0) == 1 && on == 0);   /* RECOMP_REPEAT_LAYER=0 wins */
+    CHECK(mr_switch_frame(&on, 0, 1) == 0 && on == 0);
+}
+
 int main(void)
 {
     test_match();
@@ -397,6 +409,7 @@ int main(void)
     test_coords();
     test_later_stage();
     test_apply();
+    test_switch_latch();
     if (s_fail) {
         fprintf(stderr, "test_mtl_repeat: %d of %d checks failed\n", s_fail, s_checks);
         return 1;

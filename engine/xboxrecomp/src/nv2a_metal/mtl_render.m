@@ -2516,6 +2516,7 @@ static struct {
 } g_consts;                              /* the last staged transform constants */
 
 static int ensure_ready(void);
+static void repeat_switch_frame(void);
 
 /* Dynamic encoder state of a draw (set only when it changed in this pass). */
 static void apply_fixed_state(id<MTLRenderCommandEncoder> e, const uint32_t *regs, int di, int cls, int blending,
@@ -2628,6 +2629,17 @@ static void fill_vertex_params(XlVertexParams *vp, const Nv2aRawBatch *b, const 
 }
 
 volatile int nv2a_mtl_repeat_layer_fix;  /* mtl_renderer.h */
+static atomic_int g_repeat_on;           /* the switch as latched at the last frame boundary (repeat_switch_frame) */
+
+/* Once a frame (and at start): latch nv2a_mtl_repeat_layer_fix with RECOMP_REPEAT_LAYER. A change lets go of a held
+ * instance batch, so no batch drawn with the old state carries over. Render thread. */
+static void repeat_switch_frame(void)
+{
+    int on = atomic_load(&g_repeat_on);
+    if (mr_switch_frame(&on, nv2a_mtl_repeat_layer_fix, Opt.repeat_layer))
+        release_held();
+    atomic_store(&g_repeat_on, on);
+}
 
 /* nv2a_mtl_repeat_layer_fix: a later stage that repeats stage 0's layer passes r0 through (mtl_repeat.h). */
 static void repeat_layer_fix(const Nv2aRawBatch *b, XlCombState *cs)
@@ -2744,7 +2756,7 @@ static void draw_one(const Nv2aRawBatch *b)
                 used |= 1u << t;
         fixed_features = xl_fixed_capture(regs, used, &fx);   /* lighting, texgen, texture matrix */
     }
-    if (nv2a_mtl_repeat_layer_fix && Opt.repeat_layer)
+    if (atomic_load_explicit(&g_repeat_on, memory_order_relaxed))
         repeat_layer_fix(b, &cs);        /* before the program: the rewritten state is its own program key */
     if (Opt.fog && regs[0x2A4 / 4])
         var |= XL_VAR_FOG;
@@ -3253,6 +3265,8 @@ static int ensure_ready(void)
         @autoreleasepool {
             R.state = setup() ? 1 : -1;
         }
+        if (R.state == 1)
+            repeat_switch_frame();       /* the game set it before boot */
     }
     return R.state == 1;
 }
@@ -3913,6 +3927,7 @@ static void flip(void)
         return;
     hold_frame_cap();
     release_held();
+    repeat_switch_frame();
     R.frame++;
     now = now_ms();
     if (R.first_flip_ms <= 0)
