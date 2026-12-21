@@ -3615,26 +3615,13 @@ static void dump_composed(const char *path)
     write_texture_bmp(out, path);
 }
 
-/* Present the shown picture (and the video overlay over it). 0: no drawable; 1: presented; 2: with the overlay. */
-static int present(void)
+/* Compose the frame as the player sees it into dst (the drawable's texture, or the offscreen one): the shown picture
+ * with the present pass's effects, the video overlay, the FPS counter, a presented shot, the host's overlay hook.
+ * 1, or 2 with the video overlay. */
+static int compose_frame(id<MTLTexture> dst)
 {
     int shown = 1;
-    id<CAMetalDrawable> drawable;
-    CGSize size;
-    double win_w, win_h, refresh, target = 0.0;
-    nv2a_mtl_host_gate();
-    size = R.layer.drawableSize;
-    if (size.width < 1 || size.height < 1)
-        return 0;
-    drawable = [R.layer nextDrawable];
-    if (!drawable)
-        return 0;
-    /* lay out in the drawable's own pixels: right after a full-screen switch the layer can still report the
-     * window's size while the drawable is already the screen's (the picture filled only its top-left part) */
-    win_w = (double)drawable.texture.width;
-    win_h = (double)drawable.texture.height;
-    if (win_w < 1 || win_h < 1)
-        return 0;
+    double win_w = (double)dst.width, win_h = (double)dst.height;
     close_render();
     close_blit();
     if (R.drawn && R.shown_target >= 0) {
@@ -3644,22 +3631,61 @@ static int present(void)
         if (xbox_video_widescreen() && pic_w < 1.5 * pic_h)
             pic_w = pic_h * xbox_video_aspect();     /* the whole picture, at its shape: never cut */
         nv2a_post_present_area(win_w, win_h, pic_w, pic_h, &area.originX, &area.originY, &area.width, &area.height);
-        textured_quad(t->tex, drawable.texture, 0, kWholeUV, area, 1, QUAD_PRESENT);
-        shown += overlay_draw(drawable.texture, area, pic_w, pic_h);
+        textured_quad(t->tex, dst, 0, kWholeUV, area, 1, QUAD_PRESENT);
+        shown += overlay_draw(dst, area, pic_w, pic_h);
     } else {
         MTLViewport area = { 0, 0, 0, 0, 0, 1 };
-        textured_quad(nil, drawable.texture, 0, NULL, (MTLViewport){ 0 }, 1, QUAD_PLAIN);
+        textured_quad(nil, dst, 0, NULL, (MTLViewport){ 0 }, 1, QUAD_PLAIN);
         nv2a_post_present_area(win_w, win_h, 640, 480, &area.originX, &area.originY, &area.width, &area.height);
-        shown += overlay_draw(drawable.texture, area, 640, 480);
+        shown += overlay_draw(dst, area, 640, 480);
     }
-    nv2a_post_fps_counter(R.cb, drawable.texture);
+    nv2a_post_fps_counter(R.cb, dst);
     if (g_shot_presented[0]) {
-        write_texture_bmp(drawable.texture, g_shot_presented);
+        write_texture_bmp(dst, g_shot_presented);
         fprintf(stderr, "[shot] frame %u (presented): %s\n", R.frame, g_shot_presented);
         g_shot_presented[0] = 0;
     }
     if (nv2a_mtl_overlay_hook)
-        nv2a_mtl_overlay_hook((__bridge void *)R.cb, (__bridge void *)drawable.texture);
+        nv2a_mtl_overlay_hook((__bridge void *)R.cb, (__bridge void *)dst);
+    return shown;
+}
+
+/* With no drawable (display asleep, lid shut) and the overlay's shot on: a private texture of the drawable's size to
+ * compose into, so scripted shots still come; made at the first use and again when the size changes. */
+static id<MTLTexture> offscreen_frame(CGSize size)
+{
+    static id<MTLTexture> tex;
+    uint32_t w = (uint32_t)size.width, h = (uint32_t)size.height;
+    if (!tex || tex.width != w || tex.height != h) {
+        tex = new_texture(MTLPixelFormatBGRA8Unorm, w, h, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
+        if (tex)
+            SAY("present: no drawable; composing offscreen at %ux%u for the shots\n", w, h);
+    }
+    return tex;
+}
+
+/* Present the shown picture (and the video overlay over it). 0: nothing composed; 1: composed; 2: with the overlay.
+ * With no drawable the frame is composed offscreen (overlay shot on) and not presented. */
+static int present(void)
+{
+    int shown;
+    id<CAMetalDrawable> drawable;
+    CGSize size;
+    double refresh, target = 0.0;
+    nv2a_mtl_host_gate();
+    size = R.layer.drawableSize;
+    if (size.width < 1 || size.height < 1)
+        return 0;
+    drawable = [R.layer nextDrawable];
+    if (!drawable) {
+        id<MTLTexture> off = Opt.overlay_shot ? offscreen_frame(size) : nil;
+        return off ? compose_frame(off) : 0;
+    }
+    /* lay out in the drawable's own pixels: right after a full-screen switch the layer can still report the
+     * window's size while the drawable is already the screen's (the picture filled only its top-left part) */
+    if (drawable.texture.width < 1 || drawable.texture.height < 1)
+        return 0;
+    shown = compose_frame(drawable.texture);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
         [drawable addPresentedHandler:R.presented_cb];
     refresh = nv2a_post_pace_mode() == 2 ? nv2a_post_refresh() : 0.0;
