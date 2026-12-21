@@ -4,13 +4,14 @@ project(nv2a_metal C OBJC)
 # Metal renderer for the pushbuffer executor (XBOXRECOMP_METAL=ON, Apple only):
 # the back end (mtl_render.m), its programs and pipelines (mtl_pipes.m), the NV2A
 # vertex program and register combiner translator to MSL (mtl_translate.c),
-# plain helpers (mtl_util.c), picture effects (nv2a_post.m) and frame timing.
+# plain helpers (mtl_util.c), the opt-in repeated-layer rewrite (mtl_repeat.c), picture effects (nv2a_post.m) and frame timing.
 add_library(xbox_nv2a_metal STATIC
     mtl_render.m
     mtl_pipes.m
     mtl_translate.c
     mtl_cachefile.c
     mtl_util.c
+    mtl_repeat.c
     mtl_pace.c
     nv2a_post.m
     nv2a_frametime.c

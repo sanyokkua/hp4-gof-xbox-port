@@ -42,6 +42,7 @@
 #include "mtl_renderer.h"
 #include "mtl_translate.h"
 #include "mtl_pace.h"
+#include "mtl_repeat.h"
 #include "mtl_util.h"
 #include "nv2a_frametime.h"
 #include "nv2a_post.h"
@@ -83,6 +84,7 @@ static struct {
     int draw_stats, fps_log, fps_cap, surf_log, early_cubes, mip_chains, keep_title_filter;
     int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
     int bump_log;                          /* RECOMP_MTL_BUMP_LOG=1: state of draws with bump / dot stages */
+    int repeat_layer;                      /* RECOMP_REPEAT_LAYER=0: nv2a_mtl_repeat_layer_fix off */
     double compile_wait_ms;
     long pass_trace_from;
     size_t tex_budget;
@@ -155,6 +157,7 @@ static void load_options(void)
     Opt.keep_title_filter = env_flag("RECOMP_TITLE_NOMIP", 1);
     Opt.probe = env_flag("RECOMP_MTL_PROBE", 0);
     Opt.bump_log = env_flag("RECOMP_MTL_BUMP_LOG", 0);
+    Opt.repeat_layer = env_flag("RECOMP_REPEAT_LAYER", 1);
     Opt.instancing = (int)env_num("RECOMP_VK_INSTANCE", 1);
     /* RECOMP_MTL_COMPILE_WAIT=<ms>: the per-frame budget for draws waiting on their shaders
      * (default 200, reset at the flip); 0 = skip a draw while its shader compiles */
@@ -2123,49 +2126,6 @@ static uint8_t stored_format(uint32_t type, uint32_t size)
     return 0;                                        /* S32K: no scaled formats in Metal */
 }
 
-/* Bytes one stored element occupies. */
-static size_t attr_span_bytes(uint32_t type, uint32_t size)
-{
-    if (type == 2)
-        return 4u * size;
-    if (type == 1 || type == 5)
-        return 2u * size;
-    return size;
-}
-
-/* One stored element read as the NV2A reads it; missing components (0, 0, 0, 1). */
-static void read_attr_value(const uint8_t *p, uint32_t type, uint32_t size, float *out)
-{
-    out[0] = out[1] = out[2] = 0.0f;
-    out[3] = 1.0f;
-    if (size > 4)
-        size = 4;
-    for (uint32_t c = 0; c < size; c++) {
-        int16_t sh;
-        switch (type) {
-        case 0:                                      /* bytes B, G, R, A */
-            out[c] = p[c == 3 ? 3 : 2 - c] / 255.0f;
-            break;
-        case 1:
-            memcpy(&sh, p + 2 * c, 2);
-            out[c] = sh < -32767 ? -1.0f : sh / 32767.0f;
-            break;
-        case 2:
-            memcpy(&out[c], p + 4 * c, 4);
-            break;
-        case 4:
-            out[c] = p[c] / 255.0f;
-            break;
-        case 5:
-            memcpy(&sh, p + 2 * c, 2);
-            out[c] = (float)sh;
-            break;
-        default:
-            break;
-        }
-    }
-}
-
 static void plan_attributes(const Nv2aRawBatch *b, uint8_t feed[16], uint8_t fmts[16])
 {
     for (int a = 0; a < 16; a++) {
@@ -2229,7 +2189,7 @@ static int stage_vertices(id<MTLRenderCommandEncoder> e, const Nv2aRawBatch *b, 
         if (feed[a] != FEED_STORED)
             continue;
         s.first = (uintptr_t)b->direct[a].ptr;
-        s.end = s.first + (uintptr_t)(count - 1) * b->direct[a].stride + attr_span_bytes(b->direct[a].type, b->direct[a].size);
+        s.end = s.first + (uintptr_t)(count - 1) * b->direct[a].stride + mu_attr_span(b->direct[a].type, b->direct[a].size);
         for (k = nspan; k > 0 && span[k - 1].first > s.first; k--)
             span[k] = span[k - 1];
         span[k] = s;
@@ -2282,8 +2242,8 @@ static int stage_vertices(id<MTLRenderCommandEncoder> e, const Nv2aRawBatch *b, 
                 int a = packed[k];
                 float *o = dst + ((size_t)v * npacked + k) * 4;
                 if (b->attr_direct & (1u << a))
-                    read_attr_value(b->direct[a].ptr + (size_t)v * b->direct[a].stride, b->direct[a].type,
-                                   b->direct[a].size, o);
+                    mu_attr_value(b->direct[a].ptr + (size_t)v * b->direct[a].stride, b->direct[a].type,
+                                  b->direct[a].size, o);
                 else
                     memcpy(o, b->attrs + ((size_t)v * NV2A_RAW_ATTRS + a) * 4, 16);
             }
@@ -2442,7 +2402,7 @@ static size_t draw_staging_bound(const Nv2aRawBatch *b, const uint8_t feed[16], 
             packed++;
         else if (feed[a] == FEED_STORED)
             n += (size_t)(b->vertex_count - 1) * b->direct[a].stride +
-                 attr_span_bytes(b->direct[a].type, b->direct[a].size) + 16;
+                 mu_attr_span(b->direct[a].type, b->direct[a].size) + 16;
     }
     return n + (size_t)packed * 16 * b->vertex_count;
 }
@@ -2662,6 +2622,24 @@ static void fill_vertex_params(XlVertexParams *vp, const Nv2aRawBatch *b, const 
     vp->opts[0] = Opt.depth_clamp_pixel ? 0.0f : 1.0f;
 }
 
+volatile int nv2a_mtl_repeat_layer_fix;  /* mtl_renderer.h */
+
+/* nv2a_mtl_repeat_layer_fix: a later stage that repeats stage 0's layer passes r0 through (mtl_repeat.h). */
+static void repeat_layer_fix(const Nv2aRawBatch *b, XlCombState *cs)
+{
+    static int said;
+    int s = mr_repeat_layer_find(cs, b);
+    if (!s)
+        return;
+    if (said < 4) {
+        said++;
+        SAY("repeated layer: stage %d (texture %08X) passes r0 (was colour in %08X out %08X, alpha in %08X out "
+            "%08X)\n", s, b->tex_va[s], cs->w[XL_CS_COLOR_IN(s)], cs->w[XL_CS_COLOR_OUT(s)], cs->w[XL_CS_ALPHA_IN(s)],
+            cs->w[XL_CS_ALPHA_OUT(s)]);
+    }
+    mr_repeat_layer_apply(cs, s);
+}
+
 /* Stage the indices (converted for Metal's primitive set). */
 static int stage_indices(const Nv2aRawBatch *b, uint32_t count, int *wide, __strong id<MTLBuffer> *buf, NSUInteger *off)
 {
@@ -2761,6 +2739,8 @@ static void draw_one(const Nv2aRawBatch *b)
                 used |= 1u << t;
         fixed_features = xl_fixed_capture(regs, used, &fx);   /* lighting, texgen, texture matrix */
     }
+    if (nv2a_mtl_repeat_layer_fix && Opt.repeat_layer)
+        repeat_layer_fix(b, &cs);        /* before the program: the rewritten state is its own program key */
     if (Opt.fog && regs[0x2A4 / 4])
         var |= XL_VAR_FOG;
     if (Opt.wdepth && di >= 0 && regs[0x30C / 4] && ((regs[0x290 / 4] >> 16) & 1)) {

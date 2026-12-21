@@ -223,6 +223,21 @@ static void test_signed_texels(void)
     CHECK(fabsf(half_at(h, 2) + 1.0f / 127) < 1e-3f && fabsf(half_at(h, 3) - 1.0f) < 1e-3f);
 }
 
+static void test_attr_reader(void)
+{
+    float v[4], f[2] = { 0.25f, -2.0f };
+    uint8_t col[4] = { 0x00, 0x80, 0xFF, 0x40 };    /* B, G, R, A */
+    int16_t sh[2] = { 32767, -32768 };
+    mu_attr_value((const uint8_t *)f, 2, 2, v);
+    CHECK(v[0] == 0.25f && v[1] == -2.0f && v[2] == 0.0f && v[3] == 1.0f);
+    mu_attr_value(col, 0, 4, v);
+    CHECK(v[0] == 1.0f && v[2] == 0.0f && v[3] == 0x40 / 255.0f);
+    mu_attr_value((const uint8_t *)sh, 1, 2, v);
+    CHECK(v[0] == 1.0f && v[1] == -1.0f);
+    CHECK(mu_attr_span(2, 3) == 12 && mu_attr_span(1, 2) == 4 && mu_attr_span(0, 4) == 4);
+    CHECK(mu_attr_type_known(5) && !mu_attr_type_known(3) && !mu_attr_type_known(6));
+}
+
 int main(void)
 {
     test_prims();
@@ -234,6 +249,7 @@ int main(void)
     test_target_rules();
     test_scene_votes();
     test_signed_texels();
+    test_attr_reader();
     printf("mtl_util: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail != 0;
 }

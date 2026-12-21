@@ -191,6 +191,11 @@ add_test(NAME mtl_cachefile COMMAND test_mtl_cachefile)
 add_executable(test_mtl_util tests/test_mtl_util.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_util.c)
 target_include_directories(test_mtl_util PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME mtl_util COMMAND test_mtl_util)
+# The repeated-layer matcher (mtl_repeat.c) on hand-built register states.
+add_executable(test_mtl_repeat tests/test_mtl_repeat.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_repeat.c
+               ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
+target_include_directories(test_mtl_repeat PRIVATE ${XBOXRECOMP_DIR}/src)
+add_test(NAME mtl_repeat COMMAND test_mtl_repeat)
 # The pushbuffer executor's pure parts: vertex-program opcodes, the culling slice and bound, attribute
 # formats, SET_VERTEX_DATA*, near-plane clipping.
 add_executable(test_nv2a_exec tests/test_nv2a_exec.c ${XBOXRECOMP_DIR}/src/kernel/nv2a_vsh.c

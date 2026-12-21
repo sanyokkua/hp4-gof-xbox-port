@@ -41,6 +41,11 @@ extern volatile int nv2a_mtl_quad_clamp;
  * overlay (movies), placed in the title's 4:3 display, goes to the 4:3 middle of a picture shown wider than 4:3, with
  * bars at the sides, instead of starting at its left edge. Read at every present. */
 extern volatile int nv2a_mtl_overlay_43;
+/* Game layer switch (0 off, the default): 1 for a title whose models feed stage 0's texture again to a later combiner
+ * stage (tex_s x r0 x 2 with tex_s the same image at the same coordinates, which squares the colour): such a stage
+ * passes r0 through instead (mtl_repeat.h has the exact match). Transformed draws only. RECOMP_REPEAT_LAYER=0 turns it
+ * off for A/B runs. Read at every draw. */
+extern volatile int nv2a_mtl_repeat_layer_fix;
 /* Proof tool: write the next presented picture (and the RECOMP_GL_DUMP_SURF targets) as
  * <stem>.bmp at the next flip. Any thread. */
 void nv2a_mtl_shot(const char *stem);

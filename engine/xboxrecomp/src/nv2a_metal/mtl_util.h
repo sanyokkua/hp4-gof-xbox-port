@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -84,6 +85,56 @@ int mu_target_fit(uint32_t have_pitch_w, uint32_t have_w, uint32_t have_h, uint3
  * surface replaces the current one only while that one has fewer than `cold` votes. */
 int mu_scene_ready(uint32_t votes, int warm, uint32_t cold, uint32_t warm_need);
 int mu_scene_may_replace(uint32_t votes, uint32_t cold);
+
+/* ---- stored vertex attributes (NV097 type codes: 0 D3DCOLOR (B, G, R, A bytes), 1 S1, 2 float, 4 UB, 5 S32K) ---- */
+/* 1 for a type code the readers below know. */
+static inline int mu_attr_type_known(uint32_t type)
+{
+    return type == 0 || type == 1 || type == 2 || type == 4 || type == 5;
+}
+
+/* Bytes one stored element occupies. */
+static inline size_t mu_attr_span(uint32_t type, uint32_t size)
+{
+    if (type == 2)
+        return 4u * size;
+    if (type == 1 || type == 5)
+        return 2u * size;
+    return size;
+}
+
+/* One stored element read as the NV2A reads it; missing components (0, 0, 0, 1). */
+static inline void mu_attr_value(const uint8_t *p, uint32_t type, uint32_t size, float *out)
+{
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+    if (size > 4)
+        size = 4;
+    for (uint32_t c = 0; c < size; c++) {
+        int16_t sh;
+        switch (type) {
+        case 0:                                      /* bytes B, G, R, A */
+            out[c] = p[c == 3 ? 3 : 2 - c] / 255.0f;
+            break;
+        case 1:
+            memcpy(&sh, p + 2 * c, 2);
+            out[c] = sh < -32767 ? -1.0f : sh / 32767.0f;
+            break;
+        case 2:
+            memcpy(&out[c], p + 4 * c, 4);
+            break;
+        case 4:
+            out[c] = p[c] / 255.0f;
+            break;
+        case 5:
+            memcpy(&sh, p + 2 * c, 2);
+            out[c] = (float)sh;
+            break;
+        default:
+            break;
+        }
+    }
+}
 
 /* ---- rectangles ---- */
 typedef struct { uint32_t x0, y0, x1, y1; } MuRect;     /* x1, y1 exclusive */
