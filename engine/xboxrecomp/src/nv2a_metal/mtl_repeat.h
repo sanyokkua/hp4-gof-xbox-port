@@ -19,18 +19,21 @@
 extern "C" {
 #endif
 
-/* The first combiner stage s (1..3) of a transformed draw (not pre-transformed) that repeats stage 0's layer, or 0:
- * stage 0 samples a 2D texture, at least 2 stages run, and stage s
- *   - samples the same texture address as stage 0, in the same 2D texture mode;
+/* The first combiner stage s (1..3) of a fixed-function draw (xform 1) that repeats stage 0's layer, or 0:
+ * stage 0 samples a 2D texture and writes a product with texture 0's colour into r0; at least 2 stages run; stage s
+ *   - samples the same image and palette with the same texture words as stage 0 (format, wrap, control, pitch,
+ *     filter and LOD bias, size, palette, border), in the same 2D texture mode;
  *   - has colour inputs exactly A = tex_s.rgb and B = r0.rgb (either order, unsigned identity), C and D zero;
  *   - writes only the sum, to r0, with no dot product, no mux, scale x2;
  *   - has no texture matrix and no texgen on any component;
- *   - reads the same coordinates as stage 0 (attribute 9 + s): absent (a constant), the same stored array (address,
- *     type, size, stride), or equal U and V over the first up to 3 vertices; data it cannot read is not equal. */
+ *   - reads the same coordinates as stage 0 (attribute 9 + s vs 9): both absent, the same stored array (address,
+ *     type, size, stride), or equal U, V, R, Q at every vertex of the draw (at most 64 vertices); data it cannot
+ *     read is not equal. */
 int mr_repeat_layer_find(const XlCombState *cs, const Nv2aRawBatch *b);
 
-/* Make stage s pass r0 through: colour r0 x one, C / D zero, the destination kept, no scale. Its alpha, when it was
- * tex_s.a x r0.a (either order, C / D zero), becomes r0.a x one; any other alpha is left. */
+/* Make stage s pass r0 through: colour r0 x one, C / D zero, the destination kept, no scale. Its alpha, only when it
+ * is tex_s.a x r0.a (either order, C / D zero) summed into r0 alone with no mux at scale x1 or x2, becomes r0.a x one
+ * with no scale; any other alpha is left exactly as it is. */
 void mr_repeat_layer_apply(XlCombState *cs, int s);
 
 #ifdef __cplusplus
