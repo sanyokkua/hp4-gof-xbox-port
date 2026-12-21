@@ -822,7 +822,7 @@ static void fps_measure(double now)
     s_fps.window_t0 = now;
 }
 
-void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
+void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst, int count)
 {
     static const float edge[4] = { 0.0f, 0.0f, 0.0f, 0.85f }, white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
     static const float good[4] = { 0.2f, 1.0f, 0.3f, 1.0f }, fair[4] = { 1.0f, 0.8f, 0.2f, 1.0f },
@@ -835,7 +835,8 @@ void nv2a_post_fps_counter(id<MTLCommandBuffer> cb, id<MTLTexture> dst)
     int corner = nv2a_mtl_fps_corner, sz = nv2a_mtl_fps_size;
     const float *col;
 
-    fps_measure(CACurrentMediaTime());
+    if (count)
+        fps_measure(CACurrentMediaTime());
     if (!nv2a_mtl_fps_overlay || !s_pipe.solid || !cb || !dst)
         return;
 

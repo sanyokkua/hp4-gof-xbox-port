@@ -90,6 +90,18 @@ int mu_scene_may_replace(uint32_t votes, uint32_t cold);
  * The 4:3 hold, counted in presents: a movie frame since the last present sets it to n, else it counts down to 0. */
 unsigned mu_movie_hold(unsigned hold, int seen, unsigned n);
 
+/* ---- one present ----
+ * size_ok: the layer's drawable size is at least 1 x 1; got_drawable: nextDrawable gave one (asked only when size_ok);
+ * overlay_shot: RECOMP_OVERLAY_SHOT. A frame goes to the drawable, offscreen (no drawable or no size, overlay shot on:
+ * composed for the shots, not presented) or nowhere. Headless runs never present and are not planned here. */
+enum { MU_PRESENT_SKIP, MU_PRESENT_DRAWABLE, MU_PRESENT_OFFSCREEN };
+int mu_present_plan(int size_ok, int got_drawable, int overlay_shot);
+int mu_present_shows(int plan);         /* a frame was composed: the movie hold moves */
+int mu_present_counts_fps(int plan);    /* the FPS counter counts it: on screen only */
+int mu_present_result(int plan, int shown);   /* present()'s result: shown on screen, else 0 */
+/* The offscreen frame's size: the drawable's when at least 1 x 1, else the picture's when known, else 640 x 480. */
+void mu_offscreen_size(double drawable_w, double drawable_h, uint32_t pic_w, uint32_t pic_h, uint32_t *w, uint32_t *h);
+
 /* ---- stored vertex attributes (NV097 type codes: 0 D3DCOLOR (B, G, R, A bytes), 1 S1, 2 float, 4 UB, 5 S32K) ---- */
 /* 1 for a type code the readers below know. */
 static inline int mu_attr_type_known(uint32_t type)

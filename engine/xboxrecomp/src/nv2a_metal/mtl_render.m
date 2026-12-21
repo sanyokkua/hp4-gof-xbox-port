@@ -3643,9 +3643,9 @@ void nv2a_mtl_movie_frame(void)
 }
 
 /* Compose the frame as the player sees it into dst (the drawable's texture, or the offscreen one): the shown picture
- * with the present pass's effects, the video overlay, the FPS counter, a presented shot, the host's overlay hook.
- * 1, or 2 with the video overlay. */
-static int compose_frame(id<MTLTexture> dst)
+ * with the present pass's effects, the video overlay, the FPS counter (count_fps: this frame counts as presented), a
+ * presented shot, the host's overlay hook. 1, or 2 with the video overlay. */
+static int compose_frame(id<MTLTexture> dst, int count_fps)
 {
     int shown = 1;
     double win_w = (double)dst.width, win_h = (double)dst.height;
@@ -3670,7 +3670,7 @@ static int compose_frame(id<MTLTexture> dst)
         nv2a_post_present_area(win_w, win_h, 640, 480, &area.originX, &area.originY, &area.width, &area.height);
         shown += overlay_draw(dst, area, 640, 480);
     }
-    nv2a_post_fps_counter(R.cb, dst);
+    nv2a_post_fps_counter(R.cb, dst, count_fps);
     if (g_shot_presented[0]) {
         write_texture_bmp(dst, g_shot_presented);
         fprintf(stderr, "[shot] frame %u (presented): %s\n", R.frame, g_shot_presented);
@@ -3681,12 +3681,15 @@ static int compose_frame(id<MTLTexture> dst)
     return shown;
 }
 
-/* With no drawable (display asleep, lid shut) and the overlay's shot on: a private texture of the drawable's size to
- * compose into, so scripted shots still come; made at the first use and again when the size changes. */
+/* With no drawable (display asleep, lid shut) or no drawable size, and the overlay's shot on: a private texture to
+ * compose into, so scripted shots still come. Its size: the drawable's, else the shown picture's stored size, else
+ * 640x480 (mu_offscreen_size); made at the first use and again when the size changes. */
 static id<MTLTexture> offscreen_frame(CGSize size)
 {
     static id<MTLTexture> tex;
-    uint32_t w = (uint32_t)size.width, h = (uint32_t)size.height;
+    RenderTarget *t = R.drawn && R.shown_target >= 0 ? &g_targets[R.shown_target] : NULL;
+    uint32_t w, h;
+    mu_offscreen_size(size.width, size.height, t ? t->store_w : 0, t ? t->store_h : 0, &w, &h);
     if (!tex || tex.width != w || tex.height != h) {
         tex = new_texture(MTLPixelFormatBGRA8Unorm, w, h, MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget);
         if (tex)
@@ -3695,29 +3698,38 @@ static id<MTLTexture> offscreen_frame(CGSize size)
     return tex;
 }
 
-/* Present the shown picture (and the video overlay over it). 0: nothing composed; 1: composed; 2: with the overlay.
- * With no drawable the frame is composed offscreen (overlay shot on) and not presented. */
+/* Present the shown picture (and the video overlay over it). 0: not shown on screen; 1: presented; 2: with the
+ * overlay. With no drawable (or no drawable size) and the overlay shot on, the frame is composed offscreen and not
+ * presented: it does not count for the FPS counter and returns 0, so the idle overlay path keeps a pending shot as
+ * before. Headless runs (RECOMP_VK_HEADLESS: no layer) never get here (flip), as before. */
 static int present(void)
 {
-    int shown;
-    id<CAMetalDrawable> drawable;
+    int shown, plan, size_ok;
+    id<CAMetalDrawable> drawable = nil;
+    id<MTLTexture> dst;
     CGSize size;
     double refresh, target = 0.0;
     nv2a_mtl_host_gate();
-    g_movie_hold = mu_movie_hold(g_movie_hold, atomic_exchange(&g_movie_frames, 0) != 0, Opt.movie43_hold);
     size = R.layer.drawableSize;
-    if (size.width < 1 || size.height < 1)
-        return 0;
-    drawable = [R.layer nextDrawable];
-    if (!drawable) {
-        id<MTLTexture> off = Opt.overlay_shot ? offscreen_frame(size) : nil;
-        return off ? compose_frame(off) : 0;
+    size_ok = size.width >= 1 && size.height >= 1;
+    if (size_ok) {
+        drawable = [R.layer nextDrawable];
+        /* lay out in the drawable's own pixels: right after a full-screen switch the layer can still report the
+         * window's size while the drawable is already the screen's (the picture filled only its top-left part) */
+        if (drawable && (drawable.texture.width < 1 || drawable.texture.height < 1))
+            drawable = nil;
     }
-    /* lay out in the drawable's own pixels: right after a full-screen switch the layer can still report the
-     * window's size while the drawable is already the screen's (the picture filled only its top-left part) */
-    if (drawable.texture.width < 1 || drawable.texture.height < 1)
+    plan = mu_present_plan(size_ok, drawable != nil, Opt.overlay_shot);
+    if (plan == MU_PRESENT_SKIP)
+        return 0;                        /* nothing shown: the movie hold and its pending calls stay */
+    dst = plan == MU_PRESENT_DRAWABLE ? drawable.texture : offscreen_frame(size);
+    if (!dst)
         return 0;
-    shown = compose_frame(drawable.texture);
+    if (mu_present_shows(plan))
+        g_movie_hold = mu_movie_hold(g_movie_hold, atomic_exchange(&g_movie_frames, 0) != 0, Opt.movie43_hold);
+    shown = compose_frame(dst, mu_present_counts_fps(plan));
+    if (plan != MU_PRESENT_DRAWABLE)
+        return mu_present_result(plan, shown);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
         [drawable addPresentedHandler:R.presented_cb];
     refresh = nv2a_post_pace_mode() == 2 ? nv2a_post_refresh() : 0.0;
@@ -3944,7 +3956,7 @@ static void flip(void)
     if (nv2a_post_scale_flip(R.scale, R.layer ? R.layer.drawableSize.height : 0, &k))
         resize_targets(k);
     write_dumps();
-    if (!R.headless)
+    if (!R.headless)                     /* headless (RECOMP_VK_HEADLESS): no present, no offscreen frame */
         present();
     {
         NvPostSurf ps = { 0 };

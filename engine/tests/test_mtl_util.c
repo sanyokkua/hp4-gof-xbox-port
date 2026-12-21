@@ -241,6 +241,37 @@ static void test_movie_hold(void)
     CHECK(mu_movie_hold(1, 0, 10) == 0);
 }
 
+/* B6, C7, C8: what one present does. */
+static void test_present_plan(void)
+{
+    uint32_t w, h;
+    /* a drawable: shown on screen, counted by the FPS counter, its result handed back */
+    CHECK(mu_present_plan(1, 1, 0) == MU_PRESENT_DRAWABLE);
+    CHECK(mu_present_plan(1, 1, 1) == MU_PRESENT_DRAWABLE);
+    /* no drawable: nothing without the overlay shot (the movie hold is not consumed), offscreen with it */
+    CHECK(mu_present_plan(1, 0, 0) == MU_PRESENT_SKIP);
+    CHECK(mu_present_plan(1, 0, 1) == MU_PRESENT_OFFSCREEN);
+    /* a zero drawable size: the same */
+    CHECK(mu_present_plan(0, 0, 0) == MU_PRESENT_SKIP);
+    CHECK(mu_present_plan(0, 0, 1) == MU_PRESENT_OFFSCREEN);
+    /* only a frame really composed moves the movie hold */
+    CHECK(mu_present_shows(MU_PRESENT_DRAWABLE) && mu_present_shows(MU_PRESENT_OFFSCREEN) &&
+          !mu_present_shows(MU_PRESENT_SKIP));
+    /* the FPS counter counts on-screen presents only */
+    CHECK(mu_present_counts_fps(MU_PRESENT_DRAWABLE) && !mu_present_counts_fps(MU_PRESENT_OFFSCREEN) &&
+          !mu_present_counts_fps(MU_PRESENT_SKIP));
+    /* the caller sees 0 for an offscreen frame (the idle overlay path keeps a pending shot, as before) */
+    CHECK(mu_present_result(MU_PRESENT_DRAWABLE, 2) == 2 && mu_present_result(MU_PRESENT_OFFSCREEN, 2) == 0 &&
+          mu_present_result(MU_PRESENT_SKIP, 1) == 0);
+    /* offscreen size: the drawable's, else the picture's, else 640 x 480 */
+    mu_offscreen_size(1920, 1080, 1280, 960, &w, &h);
+    CHECK(w == 1920 && h == 1080);
+    mu_offscreen_size(0, 0, 1280, 960, &w, &h);
+    CHECK(w == 1280 && h == 960);
+    mu_offscreen_size(0.4, 700, 0, 0, &w, &h);
+    CHECK(w == 640 && h == 480);
+}
+
 static void test_attr_reader(void)
 {
     float v[4], f[2] = { 0.25f, -2.0f };
@@ -269,6 +300,7 @@ int main(void)
     test_signed_texels();
     test_movie_hold();
     test_attr_reader();
+    test_present_plan();
     printf("mtl_util: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail != 0;
 }
