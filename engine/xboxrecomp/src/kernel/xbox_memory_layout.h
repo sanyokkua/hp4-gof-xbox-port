@@ -99,6 +99,8 @@ extern uint32_t g_xbox_image_hi;
 
 extern uint32_t g_xbox_code_lo;
 extern uint32_t g_xbox_code_hi;
+/* Bytes of XBE headers the loader copied to XBOX_BASE_ADDRESS (0 before the load). */
+extern uint32_t g_xbe_header_bytes;
 void xbox_SetTotalRam(size_t bytes);
 
 /* NOTE: Section addresses (.text, .rdata, .data, etc.) are NOT hardcoded.

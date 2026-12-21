@@ -263,10 +263,10 @@ static void kernel_data_init(void)
                 if (n > 0x0BFF)
                     n = 0x0BFF;
                 BRIDGE_MEM32(page + 0) = 3;          /* LaunchDataType */
-                /* title id: the running XBE's (its certificate in the headers at the base address); the old
-                 * fixed value when that cannot be read. The loader maps at most 64 KB of headers there. */
+                /* title id: the running XBE's (its certificate in the headers the loader copied to the base
+                 * address, g_xbe_header_bytes of them); the old fixed value when that cannot be read. */
                 BRIDGE_MEM32(page + 4) = xbe_title_id(
-                    (const uint8_t *)((uintptr_t)XBOX_BASE_ADDRESS + g_xbox_mem_offset), 0x10000,
+                    (const uint8_t *)((uintptr_t)XBOX_BASE_ADDRESS + g_xbox_mem_offset), g_xbe_header_bytes,
                     XBOX_BASE_ADDRESS, 0x45410091);
                 for (i = 0; i < n; i++)
                     BRIDGE_MEM8(page + 0x400 + (uint32_t)i) =

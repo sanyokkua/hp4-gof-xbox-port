@@ -462,6 +462,25 @@ static void test_xbe_title(void)
     CHECK(xbe_title_id(hdr, sizeof hdr, base, fallback) == fallback);
 }
 
+/* The header bytes the loader copies to the base address: SizeOfHeaders (+0x108), 4 KB when it is 0 or above
+ * 64 KB, never more than the file. */
+static void test_xbe_header_bytes(void)
+{
+    static uint8_t x[0x3000];
+    memset(x, 0, sizeof x);
+    put32(x + 0x108, 0x2000);
+    CHECK(xbe_header_bytes(x, sizeof x) == 0x2000);
+    CHECK(xbe_header_bytes(x, 0x1800) == 0x1800);     /* a short file */
+    put32(x + 0x108, 0);
+    CHECK(xbe_header_bytes(x, sizeof x) == 0x1000);
+    put32(x + 0x108, 0x10001);
+    CHECK(xbe_header_bytes(x, sizeof x) == 0x1000);
+    put32(x + 0x108, 0x10000);
+    CHECK(xbe_header_bytes(x, sizeof x) == sizeof x);  /* 64 KB asked, the file is shorter */
+    CHECK(xbe_header_bytes(x, 0x10B) == 0x10B);        /* no size field: 4 KB, capped by the file */
+    CHECK(xbe_header_bytes(NULL, 0) == 0);
+}
+
 /* ---- the guest objects behind non-thread handles ---- */
 
 static void test_kthread_id(void)
@@ -856,6 +875,7 @@ int main(void)
     test_video_gamma();
     test_launch_policy();
     test_xbe_title();
+    test_xbe_header_bytes();
     test_clear_latch();
     test_ke_tick_publish();
     test_ke_tick_threads();

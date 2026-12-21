@@ -22,6 +22,7 @@
 #include "jmp_slots.h"
 #include "kthread_id.h"
 #include "ke_tick.h"
+#include "xbe_title.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1491,6 +1492,7 @@ ptrdiff_t g_xbox_mem_offset = 0;
 uint32_t g_xbox_image_lo = 0;
 uint32_t g_xbox_image_hi = 0;
 uint32_t g_xbox_code_lo = 0;
+uint32_t g_xbe_header_bytes = 0;
 uint32_t g_xbox_code_hi = 0;
 
 /* The guest registers (recomp_cpu.h), one block per thread. Each thread starts
@@ -2288,16 +2290,10 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
      * section info from this region.
      */
     {
-        /* XBE header size is at file offset 0x0108 (SizeOfImageHeader) */
-        DWORD header_size = 0;
-        if (xbe_size >= 0x10C) {
-            header_size = *(const DWORD *)(xbe + 0x0108);
-        }
-        if (header_size == 0 || header_size > 0x10000)
-            header_size = 0x1000;  /* fallback: 4KB */
-        if (header_size > xbe_size)
-            header_size = (DWORD)xbe_size;
+        /* SizeOfHeaders (file offset 0x0108); 4 KB when missing or out of range (xbe_title.h) */
+        DWORD header_size = xbe_header_bytes((const uint8_t *)xbe, xbe_size);
         memcpy(XBOX_VA(XBOX_BASE_ADDRESS), xbe, header_size);
+        g_xbe_header_bytes = header_size;
         fprintf(stderr, "  XBE header: %u bytes at %p (Xbox VA 0x%08X)\n",
                 header_size, XBOX_VA(XBOX_BASE_ADDRESS), XBOX_BASE_ADDRESS);
     }
