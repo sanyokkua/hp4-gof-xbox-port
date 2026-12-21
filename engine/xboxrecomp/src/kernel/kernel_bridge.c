@@ -39,6 +39,7 @@
 #include "recomp_icall_feedback.h"
 #include "vblank_sched.h"
 #include "launch_policy.h"
+#include "xbe_title.h"
 #include "ob_handle_obj.h"
 #include "ke_shadow_map.h"
 #include "thunk_marker.h"
@@ -262,7 +263,11 @@ static void kernel_data_init(void)
                 if (n > 0x0BFF)
                     n = 0x0BFF;
                 BRIDGE_MEM32(page + 0) = 3;          /* LaunchDataType */
-                BRIDGE_MEM32(page + 4) = 0x45410091; /* title id */
+                /* title id: the running XBE's (its certificate in the headers at the base address); the old
+                 * fixed value when that cannot be read. The loader maps at most 64 KB of headers there. */
+                BRIDGE_MEM32(page + 4) = xbe_title_id(
+                    (const uint8_t *)((uintptr_t)XBOX_BASE_ADDRESS + g_xbox_mem_offset), 0x10000,
+                    XBOX_BASE_ADDRESS, 0x45410091);
                 for (i = 0; i < n; i++)
                     BRIDGE_MEM8(page + 0x400 + (uint32_t)i) =
                         (uint8_t)cmdline[i];
@@ -270,8 +275,8 @@ static void kernel_data_init(void)
 
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) =
                     page;
-                fprintf(stderr, "  Launch data: type 3 at 0x%08X, "
-                                "command line %s\n", page, cmdline);
+                fprintf(stderr, "  Launch data: type 3 at 0x%08X, title id %08X, "
+                                "command line %s\n", page, BRIDGE_MEM32(page + 4), cmdline);
             } else {
                 BRIDGE_MEM32(XBOX_KERNEL_DATA_BASE + KDATA_LAUNCH_DATA_PAGE) = 0;
             }
