@@ -55,6 +55,8 @@ typedef union RecompXmm {
     uint32_t u[4];
     int32_t  i[4];
     uint64_t q[2];
+    int16_t  w[8];      /* SSE2 integer word lanes (paddw/psubw/pmulhuw/psraw on xmm) */
+    uint16_t uw[8];
 } RecompXmm;
 #endif
 
@@ -71,6 +73,7 @@ typedef struct RecompCpu {
     uint32_t r_call_sp, r_call_in_sp;
     RecompXmm r_xmm0, r_xmm1, r_xmm2, r_xmm3, r_xmm4, r_xmm5, r_xmm6, r_xmm7;
     RecompMmx r_mm0, r_mm1, r_mm2, r_mm3, r_mm4, r_mm5, r_mm6, r_mm7;
+    uint32_t r_mxcsr;             /* ldmxcsr/stmxcsr; reset 0x1F80. Stored only: FZ/DAZ/RC are not applied */
 } RecompCpu;
 
 extern RECOMP_TLS RecompCpu g_recomp_cpu;
@@ -114,5 +117,6 @@ extern RECOMP_TLS RecompCpu g_recomp_cpu;
 #define g_mm5             (g_recomp_cpu.r_mm5)
 #define g_mm6             (g_recomp_cpu.r_mm6)
 #define g_mm7             (g_recomp_cpu.r_mm7)
+#define g_mxcsr           (g_recomp_cpu.r_mxcsr)
 
 #endif /* RECOMP_CPU_H */

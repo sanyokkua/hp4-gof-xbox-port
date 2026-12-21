@@ -1499,12 +1499,14 @@ uint32_t g_xbox_code_hi = 0;
  * with these values: the first thread's TIB is the one the loader built (a
  * spawned thread gets its own from xbox_AllocThreadTib()); the x87 reset
  * default masks every exception and rounds to nearest, which is what the CRT
- * expects before _control87; everything else is zero (EFLAGS.DF 0: the string
- * instructions walk forwards, the ABI's resting state). */
+ * expects before _control87, and MXCSR starts at its reset value; everything
+ * else is zero (EFLAGS.DF 0: the string instructions walk forwards, the ABI's
+ * resting state). */
 RECOMP_TLS RecompCpu g_recomp_cpu = {
     .r_fs_base = XBOX_TIB_MAIN,
     .r_fp_control_word = 0x037Fu,
     .r_fp_cc = 0x4000,
+    .r_mxcsr = 0x1F80u,   /* SSE reset value: exceptions masked, round to nearest, FZ/DAZ off */
 };
 
 /* The shape of the TLS block the loader built, so a new thread can be

@@ -715,6 +715,64 @@ RECOMP_XMM_BITWISE(XMM_CMP_EQ,  (a.f[i] == b.f[i]) ? 0xFFFFFFFFu : 0u)
 RECOMP_XMM_BITWISE(XMM_CMP_LT,  (a.f[i] <  b.f[i]) ? 0xFFFFFFFFu : 0u)
 RECOMP_XMM_BITWISE(XMM_CMP_LE,  (a.f[i] <= b.f[i]) ? 0xFFFFFFFFu : 0u)
 RECOMP_XMM_BITWISE(XMM_CMP_NEQ, (a.f[i] == b.f[i]) ? 0u : 0xFFFFFFFFu)
+/* The other four predicates of cmpps (imm8 3, 5, 6, 7; SDM Vol. 2 CMPPS):
+ * NLT/NLE are the negations, so true when a lane is NaN; UNORD/ORD test
+ * for NaN only. */
+RECOMP_XMM_BITWISE(XMM_CMP_UNORD, (a.f[i] != a.f[i] || b.f[i] != b.f[i]) ? 0xFFFFFFFFu : 0u)
+RECOMP_XMM_BITWISE(XMM_CMP_NLT,   (a.f[i] <  b.f[i]) ? 0u : 0xFFFFFFFFu)
+RECOMP_XMM_BITWISE(XMM_CMP_NLE,   (a.f[i] <= b.f[i]) ? 0u : 0xFFFFFFFFu)
+RECOMP_XMM_BITWISE(XMM_CMP_ORD,   (a.f[i] != a.f[i] || b.f[i] != b.f[i]) ? 0u : 0xFFFFFFFFu)
+
+/** cmpss: predicate `pred` (imm8 0-7) on lane 0 only; lanes 1-3 of the
+ *  destination are kept. */
+static inline RecompXmm XMM_CMPSS(RecompXmm a, float b, uint32_t pred) {
+    float x = a.f[0];
+    int un = (x != x) || (b != b), t;
+    switch (pred) {
+    case 0:  t = !un && x == b;      break;
+    case 1:  t = !un && x <  b;      break;
+    case 2:  t = !un && x <= b;      break;
+    case 3:  t = un;                 break;
+    case 4:  t = un || x != b;       break;
+    case 5:  t = un || !(x <  b);    break;
+    case 6:  t = un || !(x <= b);    break;
+    default: t = !un;                break;
+    }
+    a.u[0] = t ? 0xFFFFFFFFu : 0u;
+    return a;
+}
+
+/* sqrtps / rsqrtps / rcpps on all four lanes. sqrtps is exact on the
+ * console too; rsqrtps and rcpps are 12-bit estimates there, and the exact
+ * value is used here (estimate precision is not modelled). NaN results carry
+ * the host's sign and payload. */
+static inline RecompXmm XMM_SQRT_PS(RecompXmm a) {
+    int i; for (i = 0; i < 4; ++i) a.f[i] = sqrtf(a.f[i]); return a;
+}
+static inline RecompXmm XMM_RSQRT_PS(RecompXmm a) {
+    int i; for (i = 0; i < 4; ++i) a.f[i] = 1.0f / sqrtf(a.f[i]); return a;
+}
+static inline RecompXmm XMM_RCP_PS(RecompXmm a) {
+    int i; for (i = 0; i < 4; ++i) a.f[i] = 1.0f / a.f[i]; return a;
+}
+
+/* SSE2 integer word ops on xmm: eight 16-bit lanes, wrapping (no
+ * saturation). psraw takes the whole low quadword of its count operand;
+ * a count above 15 fills every lane with its sign bit. */
+static inline RecompXmm XMM_PADDW(RecompXmm a, RecompXmm b) {
+    int i; for (i = 0; i < 8; ++i) a.uw[i] = (uint16_t)(a.uw[i] + b.uw[i]); return a;
+}
+static inline RecompXmm XMM_PSUBW(RecompXmm a, RecompXmm b) {
+    int i; for (i = 0; i < 8; ++i) a.uw[i] = (uint16_t)(a.uw[i] - b.uw[i]); return a;
+}
+static inline RecompXmm XMM_PMULHUW(RecompXmm a, RecompXmm b) {
+    int i; for (i = 0; i < 8; ++i) a.uw[i] = (uint16_t)(((uint32_t)a.uw[i] * b.uw[i]) >> 16); return a;
+}
+static inline RecompXmm XMM_PSRAW(RecompXmm a, uint64_t count) {
+    int i, c = count > 15 ? 15 : (int)count;
+    for (i = 0; i < 8; ++i) a.w[i] = (int16_t)(a.w[i] >> c);
+    return a;
+}
 
 /** movmskps: the four lane sign bits, packed into the low nibble. */
 static inline uint32_t XMM_MOVEMASK(RecompXmm a) {
@@ -1390,6 +1448,7 @@ RECOMP_MMX_BINOP(MMX_PSUBUSW, 4, uw,
                  recomp_sat_u16((int32_t)a.uw[i] - b.uw[i]))
 RECOMP_MMX_BINOP(MMX_PMULLW, 4, w, (int16_t)((int32_t)a.w[i] * b.w[i]))
 RECOMP_MMX_BINOP(MMX_PMULHW, 4, w, (int16_t)(((int32_t)a.w[i] * b.w[i]) >> 16))
+RECOMP_MMX_BINOP(MMX_PMULHUW, 4, uw, (uint16_t)(((uint32_t)a.uw[i] * b.uw[i]) >> 16))
 RECOMP_MMX_BINOP(MMX_PAVGB, 8, ub, (uint8_t)(((int32_t)a.ub[i] + b.ub[i] + 1) >> 1))
 RECOMP_MMX_BINOP(MMX_PAVGW, 4, uw, (uint16_t)(((int32_t)a.uw[i] + b.uw[i] + 1) >> 1))
 RECOMP_MMX_BINOP(MMX_PMINSW, 4, w, (a.w[i] < b.w[i] ? a.w[i] : b.w[i]))

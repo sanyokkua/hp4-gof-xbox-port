@@ -1,0 +1,359 @@
+# SPDX-License-Identifier: MIT
+"""SSE/SSE2/MMX forms the GoF port found lifting to RECOMP_UNIMPL or to a silent comment, checked by running the
+lifted C against answers taken from the Intel SDM (Vol. 2) definitions.
+
+- cmpps/cmpss: all eight predicates (imm8[2:0]: EQ_OQ, LT_OS, LE_OS, UNORD_Q, NEQ_UQ, NLT_US, NLE_US, ORD_Q), the
+  alias spellings capstone prints (cmpnleps, cmpltss, ...) and the raw three-operand form. cmpss writes lane 0 only.
+- ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80); its FZ/DAZ/rounding bits are stored, not applied.
+- movdqa/movdqu, paddw/psubw/pmulhuw/psraw on xmm (word lanes), pxor/pand/pandn/por on xmm (were a bare comment).
+- sqrtps/rsqrtps/rcpps on all four lanes (the lane-0-only form left lanes 1-3 stale). The exact value is used: the
+  Pentium III's 12-bit rsqrt/rcp estimate precision is not modelled.
+- MMX pmulhuw.
+
+No answer here comes from running x86 code: each is computed from the SDM's description of the operation.
+"""
+import math
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+
+from .disasm import BasicBlock, Instruction, Operand
+from .lifter import Lifter, lift_basic_block
+
+HEADER_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "templates", "runtime")
+MEMORY_LAYOUT_C = os.path.join(os.path.dirname(__file__), "..", "..", "src", "kernel", "xbox_memory_layout.c")
+
+
+def _insn(m, ops, address=0x1000):
+    insn = Instruction(address, 4, m, "", "")
+    insn.operands = list(ops)
+    return insn
+
+
+def _lift(m, *ops):
+    return Lifter().lift_instruction(_insn(m, ops))
+
+
+def _reg(name):
+    return Operand(type="reg", reg=name)
+
+
+def _imm(v):
+    return Operand(type="imm", imm=v)
+
+
+def _mem(base="eax", disp=0, size=16):
+    return Operand(type="mem", mem_base=base, mem_disp=disp, mem_size=size)
+
+
+def f2u(x):
+    return struct.unpack("<I", struct.pack("<f", x))[0]
+
+
+def u2f(u):
+    return struct.unpack("<f", struct.pack("<I", u))[0]
+
+
+def f32(x):
+    """Round a double to the nearest single (IEEE, round to nearest even), overflow to infinity."""
+    if math.isnan(x) or math.isinf(x):
+        return x
+    try:
+        return struct.unpack("<f", struct.pack("<f", x))[0]
+    except OverflowError:
+        return math.copysign(math.inf, x)
+
+
+NAN, SNAN, NNAN = 0x7FC00000, 0x7F800001, 0xFFC00000
+INF, NINF = 0x7F800000, 0xFF800000
+FLOATS = [0x00000000, 0x80000000, f2u(1.0), f2u(-1.0), f2u(2.5), NAN, SNAN, INF, NINF, 0x00000001, 0x7F7FFFFF,
+          f2u(-2.5)]
+
+# SDM Vol. 2, CMPPS, Table 3-1 (imm8[2:0]): the result for (a, b), or for an unordered pair.
+PREDICATES = [
+    ("eq", lambda a, b: a == b, False), ("lt", lambda a, b: a < b, False), ("le", lambda a, b: a <= b, False),
+    ("unord", lambda a, b: False, True), ("neq", lambda a, b: a != b, True), ("nlt", lambda a, b: not a < b, True),
+    ("nle", lambda a, b: not a <= b, True), ("ord", lambda a, b: True, False),
+]
+
+
+def cmp_mask(pred, ua, ub):
+    _name, ordered, unordered = PREDICATES[pred]
+    a, b = u2f(ua), u2f(ub)
+    if math.isnan(a) or math.isnan(b):
+        return 0xFFFFFFFF if unordered else 0
+    return 0xFFFFFFFF if ordered(a, b) else 0
+
+
+def is_nan_bits(u):
+    return (u & 0x7F800000) == 0x7F800000 and (u & 0x007FFFFF) != 0
+
+
+class _Program:
+    """Tables compiled into one C program. Each table is one lifted instruction run over rows of inputs: the row's
+    words go into the input lvalues (registers, guest memory), the lifted lines run, the output words are printed."""
+
+    def __init__(self):
+        self.blocks, self.expected = [], []
+
+    def table(self, lifted, inputs, outputs, rows, nan_ok=False, pre=()):
+        text = "\n".join(lifted)
+        assert "RECOMP_UNIMPL" not in text and not text.lstrip().startswith("/*"), text
+        data = ", ".join("{" + ", ".join(f"0x{v:08X}u" for v in ins) + "}" for ins, _ in rows)
+        sets = " ".join(f"{lv} = t[r][{j}];" for j, lv in enumerate(inputs))
+        fmt = " ".join(["%08x"] * len(outputs))
+        self.blocks.append(
+            f"{{ static const uint32_t t[][{len(inputs)}] = {{{data}}};\n"
+            f"for (unsigned r = 0; r < {len(rows)}u; r++) {{ {' '.join(pre)} {sets}\n{text}\n"
+            f'printf("{fmt}\\n", ' + ", ".join(f"(unsigned)({o})" for o in outputs) + "); } }")
+        for _ins, want in rows:
+            self.expected.append((list(want), nan_ok, text))
+
+    def run(self, test):
+        cc = shutil.which("clang") or shutil.which("cc")
+        if not cc:
+            test.skipTest("no C compiler")
+        src = "\n".join([
+            '#include "recomp_types.h"', "#include <stdio.h>",
+            "RECOMP_TLS RecompCpu g_recomp_cpu;",
+            "volatile int g_gil_contended; void recomp_preempt(void) {}",
+            'void recomp_unimpl(const char *t, uint32_t va) { (void)t; printf("UNIMPL %08x\\n", va); }',
+            "static uint8_t mem[0x1000]; ptrdiff_t g_xbox_mem_offset;",
+            "int main(void) { g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)mem;",
+            *self.blocks, "return 0; }"])
+        with tempfile.TemporaryDirectory() as tmp:
+            c_path, exe = os.path.join(tmp, "t.c"), os.path.join(tmp, "t")
+            with open(c_path, "w") as fh:
+                fh.write(src)
+            r = subprocess.run([cc, "-O1", "-w", "-DRECOMP_GENERATED_CODE", "-I", HEADER_DIR, c_path, "-o", exe,
+                                "-lm"], capture_output=True, text=True)
+            test.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.splitlines()
+        test.assertEqual(len(out), len(self.expected))
+        for line, (want, nan_ok, text) in zip(out, self.expected):
+            got = [int(w, 16) for w in line.split()]
+            for i, (g, w) in enumerate(zip(got, want)):
+                if nan_ok and is_nan_bits(w):
+                    # The NaN's sign and payload are the host's (ARM: default NaN 0x7FC00000; x86: the
+                    # indefinite 0xFFC00000). Only "it is a NaN" is checked.
+                    test.assertTrue(is_nan_bits(g), f"{text}: word {i}: {g:08x} is not a NaN")
+                else:
+                    test.assertEqual(g, w, f"{text}: word {i}: got {g:08x}, want {w:08x}")
+
+
+def _lanes(reg):
+    return [f"{reg}.u[{i}]" for i in range(4)]
+
+
+def _mem_words(addr, n=4):
+    return [f"MEM32(0x{addr + 4 * i:X}u)" for i in range(n)]
+
+
+def _words_to_u32(words):
+    return [words[2 * i] | (words[2 * i + 1] << 16) for i in range(4)]
+
+
+def _chunks(pairs, n=4):
+    for i in range(0, len(pairs), n):
+        chunk = pairs[i:i + n]
+        while len(chunk) < n:
+            chunk.append((0, 0))
+        yield chunk
+
+
+PAIRS = [(a, b) for a in FLOATS for b in FLOATS]
+
+
+class ComparePredicateTest(unittest.TestCase):
+    def test_packed_alias_and_raw_forms_match_the_sdm_table(self):
+        p = _Program()
+        for pred, (name, _o, _u) in enumerate(PREDICATES):
+            for m, extra in ((f"cmp{name}ps", ()), ("cmpps", (_imm(pred),))):
+                for src_mem in (False, True):
+                    src = _mem("eax") if src_mem else _reg("xmm1")
+                    rows = [([x for x, _ in c] + [y for _, y in c], [cmp_mask(pred, x, y) for x, y in c])
+                            for c in _chunks(list(PAIRS))]
+                    p.table(_lift(m, _reg("xmm0"), src, *extra),
+                            _lanes("xmm0") + (_mem_words(0x100) if src_mem else _lanes("xmm1")),
+                            _lanes("xmm0"), rows, pre=["eax = 0x100u;"])
+        p.run(self)
+
+    def test_scalar_forms_write_lane_zero_and_keep_lanes_one_to_three(self):
+        p = _Program()
+        keep = [0x11111111, 0x22222222, 0x33333333]
+        for pred, (name, _o, _u) in enumerate(PREDICATES):
+            for m, extra in ((f"cmp{name}ss", ()), ("cmpss", (_imm(pred),))):
+                for src_mem in (False, True):
+                    src = _mem("eax", 4, size=4) if src_mem else _reg("xmm3")
+                    srcs = ["MEM32(0x104u)"] if src_mem else ["xmm3.u[0]", "xmm3.u[1]"]
+                    rows = [([a] + keep + [b] + ([] if src_mem else [0xDEADBEEF]), [cmp_mask(pred, a, b)] + keep)
+                            for a, b in PAIRS]
+                    p.table(_lift(m, _reg("xmm2"), src, *extra), _lanes("xmm2") + srcs, _lanes("xmm2"), rows,
+                            pre=["eax = 0x100u;"])
+        p.run(self)
+
+    def test_reserved_predicate_bits_are_not_guessed(self):
+        # imm8[7:3] are reserved for the legacy SSE encoding (capstone prints the raw form only for imm8 > 7).
+        for m in ("cmpps", "cmpss"):
+            text = " ".join(_lift(m, _reg("xmm1"), _reg("xmm2"), _imm(9)))
+            self.assertIn("RECOMP_UNIMPL", text)
+
+    def test_compares_do_not_touch_eflags(self):
+        # cmp; cmpnleps; ldmxcsr; movdqa; jne: the jne still answers the cmp.
+        insns = [_insn("cmp", [_reg("eax"), _reg("ebx")], 0x1000),
+                 _insn("cmpnleps", [_reg("xmm0"), _reg("xmm1")], 0x1002),
+                 _insn("ldmxcsr", [_mem("esp", 4, size=4)], 0x1005),
+                 _insn("movdqa", [_reg("xmm2"), _reg("xmm0")], 0x1009),
+                 _insn("jne", [_imm(0x2000)], 0x100D)]
+        insns[-1].jump_target = 0x2000
+        out, _ = lift_basic_block(Lifter(), BasicBlock(start=0x1000, instructions=insns))
+        text = "\n".join(out)
+        self.assertIn("if (CMP_NE(_fa, _fb))", text)
+        self.assertNotIn("_flags", text)
+
+
+class MxcsrTest(unittest.TestCase):
+    def test_store_returns_what_was_loaded(self):
+        p = _Program()
+        rows = [([v], [v]) for v in (0x1F80, 0x9FC0, 0x7F80, 0x0000FFFF)]
+        p.table(_lift("ldmxcsr", _mem("esp", 8, size=4)) + _lift("stmxcsr", _mem("esp", 0x10, size=4)),
+                ["MEM32(0x208u)"], ["MEM32(0x210u)"], rows, pre=["esp = 0x200u;"])
+        p.run(self)
+
+    def test_each_thread_starts_at_the_reset_value(self):
+        # SDM Vol. 1 10.2.3.3: MXCSR is 0x1F80 after reset (all exceptions masked, round to nearest, FZ/DAZ off).
+        with open(MEMORY_LAYOUT_C, encoding="utf-8") as fh:
+            src = fh.read()
+        block = src[src.index("RECOMP_TLS RecompCpu g_recomp_cpu = {"):]
+        block = block[:block.index("};")]
+        self.assertIn(".r_mxcsr = 0x1F80u", block)
+
+
+W_A = [0x0000, 0x0001, 0x7FFF, 0x8000, 0xFFFF, 0x1234, 0xFFFE, 0x8001]
+W_B = [0x0001, 0xFFFF, 0x0001, 0x8000, 0xFFFF, 0xF00D, 0x0002, 0x7FFF]
+
+
+def _sar16(v, count):
+    s = v - 0x10000 if v & 0x8000 else v
+    return (s >> min(count, 15)) & 0xFFFF
+
+
+class XmmWordOpsTest(unittest.TestCase):
+    def _binary(self, p, m, fn):
+        rows = [(_words_to_u32(a) + _words_to_u32(b), _words_to_u32([fn(x, y) & 0xFFFF for x, y in zip(a, b)]))
+                for a, b in ((W_A, W_B), (W_B, W_A), (W_A, W_A))]
+        p.table(_lift(m, _reg("xmm4"), _reg("xmm5")), _lanes("xmm4") + _lanes("xmm5"), _lanes("xmm4"), rows)
+        p.table(_lift(m, _reg("xmm4"), _mem("ecx")), _lanes("xmm4") + _mem_words(0x300), _lanes("xmm4"), rows,
+                pre=["ecx = 0x300u;"])
+
+    def test_paddw_psubw_wrap_without_saturation(self):
+        p = _Program()
+        self._binary(p, "paddw", lambda x, y: x + y)
+        self._binary(p, "psubw", lambda x, y: x - y)
+        p.run(self)
+
+    def test_pmulhuw_is_the_unsigned_high_word(self):
+        p = _Program()
+        self._binary(p, "pmulhuw", lambda x, y: (x * y) >> 16)
+        p.run(self)
+
+    def test_psraw_fills_with_the_sign_for_counts_above_fifteen(self):
+        p = _Program()
+        for count in (0, 1, 4, 15, 16, 255):
+            p.table(_lift("psraw", _reg("xmm1"), _imm(count)), _lanes("xmm1"), _lanes("xmm1"),
+                    [(_words_to_u32(W_A), _words_to_u32([_sar16(x, count) for x in W_A]))])
+        # The count is the whole low quadword of the source (its high quadword is ignored).
+        rows = [(_words_to_u32(W_A) + [lo, hi, 7, 7], _words_to_u32([_sar16(x, lo | (hi << 32)) for x in W_A]))
+                for lo, hi in ((3, 0), (15, 0), (16, 0), (0, 1), (5, 0xFFFFFFFF))]
+        p.table(_lift("psraw", _reg("xmm1"), _reg("xmm2")), _lanes("xmm1") + _lanes("xmm2"), _lanes("xmm1"), rows)
+        p.table(_lift("psraw", _reg("xmm1"), _mem("edx")), _lanes("xmm1") + _mem_words(0x400), _lanes("xmm1"),
+                rows, pre=["edx = 0x400u;"])
+        p.run(self)
+
+
+BITS_A = [0xF0F0F0F0, 0x12345678, 0xFFFFFFFF, 0x00000000]
+BITS_B = [0xFF00FF00, 0x87654321, 0x0F0F0F0F, 0xFFFFFFFF]
+
+
+class XmmBitwiseAndMovesTest(unittest.TestCase):
+    def test_integer_bitwise_forms(self):
+        p = _Program()
+        ops = {"pxor": lambda a, b: a ^ b, "pand": lambda a, b: a & b,
+               "pandn": lambda a, b: ~a & b & 0xFFFFFFFF, "por": lambda a, b: a | b}
+        for m, fn in ops.items():
+            rows = [(BITS_A + BITS_B, [fn(a, b) for a, b in zip(BITS_A, BITS_B)])]
+            p.table(_lift(m, _reg("xmm6"), _reg("xmm7")), _lanes("xmm6") + _lanes("xmm7"), _lanes("xmm6"), rows)
+            p.table(_lift(m, _reg("xmm6"), _mem("esi", 0x10)), _lanes("xmm6") + _mem_words(0x510), _lanes("xmm6"),
+                    rows, pre=["esi = 0x500u;"])
+        p.table(_lift("pxor", _reg("xmm7"), _reg("xmm7")), _lanes("xmm7"), _lanes("xmm7"), [(BITS_A, [0] * 4)])
+        p.run(self)
+
+    def test_movdqa_movdqu_move_sixteen_bytes(self):
+        p = _Program()
+        for m, addr in (("movdqa", 0x600), ("movdqu", 0x603)):
+            p.table(_lift(m, _reg("xmm0"), _reg("xmm1")), _lanes("xmm1") + _lanes("xmm0"), _lanes("xmm0"),
+                    [(BITS_A + BITS_B, BITS_A)])
+            p.table(_lift(m, _reg("xmm3"), _mem("edi")), _mem_words(addr) + _lanes("xmm3"), _lanes("xmm3"),
+                    [(BITS_B + BITS_A, BITS_B)], pre=[f"edi = 0x{addr:X}u;"])
+            p.table(_lift(m, _mem("edi", 0x20), _reg("xmm3")), _lanes("xmm3"), _mem_words(addr + 0x20),
+                    [(BITS_A, BITS_A)], pre=[f"edi = 0x{addr:X}u;"])
+        p.run(self)
+
+    def test_pcmpgtd_on_xmm_is_not_a_silent_comment(self):
+        self.assertIn("RECOMP_UNIMPL", " ".join(_lift("pcmpgtd", _reg("xmm0"), _reg("xmm1"))))
+
+
+ROOT_INPUTS = [f2u(4.0), f2u(2.0), f2u(0.25), 0x00000000, 0x80000000, f2u(-1.0), INF, NINF, NAN, 0x00000001,
+               0x7F7FFFFF, f2u(3.0)]
+
+
+def _sqrt(u):
+    x = u2f(u)
+    if math.isnan(x) or x < 0:
+        return NAN
+    return f2u(f32(math.sqrt(x)))          # -0.0 -> -0.0 (math.sqrt keeps the sign of zero)
+
+
+def _rcp(u):
+    x = u2f(u)
+    if math.isnan(x):
+        return NAN
+    if x == 0:
+        return NINF if u >> 31 else INF
+    return f2u(f32(1.0 / x))
+
+
+def _rsqrt(u):
+    s = _sqrt(u)
+    return NAN if is_nan_bits(s) else _rcp(s)
+
+
+class PackedRootTest(unittest.TestCase):
+    def test_all_four_lanes(self):
+        p = _Program()
+        for m, fn in (("sqrtps", _sqrt), ("rsqrtps", _rsqrt), ("rcpps", _rcp)):
+            rows = [(ROOT_INPUTS[i:i + 4], [fn(u) for u in ROOT_INPUTS[i:i + 4]])
+                    for i in range(0, len(ROOT_INPUTS), 4)]
+            p.table(_lift(m, _reg("xmm0"), _reg("xmm1")), _lanes("xmm1"), _lanes("xmm0"), rows, nan_ok=True,
+                    pre=["xmm0 = XMM_ZERO();"])
+            p.table(_lift(m, _reg("xmm0"), _mem("ebx")), _mem_words(0x700), _lanes("xmm0"), rows, nan_ok=True,
+                    pre=["ebx = 0x700u;", "xmm0 = XMM_ZERO();"])
+        p.run(self)
+
+
+class MmxPmulhuwTest(unittest.TestCase):
+    def test_unsigned_high_word(self):
+        p = _Program()
+        a, b = W_A[:4], W_B[4:]
+        want = [(x * y) >> 16 for x, y in zip(a, b)]
+        p.table(_lift("pmulhuw", _reg("mm0"), _reg("mm3")), ["mm0.ud[0]", "mm0.ud[1]", "mm3.ud[0]", "mm3.ud[1]"],
+                ["mm0.ud[0]", "mm0.ud[1]"],
+                [(_words_to_u32(a + [0] * 4)[:2] + _words_to_u32(b + [0] * 4)[:2], _words_to_u32(want + [0] * 4)[:2])])
+        p.run(self)
+
+
+if __name__ == "__main__":
+    unittest.main()

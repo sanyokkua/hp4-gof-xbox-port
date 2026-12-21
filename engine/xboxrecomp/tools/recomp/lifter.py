@@ -595,6 +595,10 @@ _EFLAGS_PRESERVE = frozenset({
     "cvtss2sd", "cvtsd2ss",
     "cmpss", "cmpsd",
     "cmpltss", "cmpeqss", "cmpleps", "cmpneqss",
+    # every predicate alias of cmpps/cmpss (capstone prints the alias)
+    *(f"cmp{p}{w}" for p in ("eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord")
+      for w in ("ps", "ss")),
+    "ldmxcsr", "stmxcsr",
     # SSE packed float
     "movaps", "movups", "movlps", "movhps", "movlhps", "movhlps",
     "addps", "subps", "mulps", "divps",
@@ -604,7 +608,7 @@ _EFLAGS_PRESERVE = frozenset({
     "cmpps", "cmpneqps",
     "movmskps",
     # SSE2 packed double
-    "movapd", "movupd",
+    "movapd", "movupd", "movdqa", "movdqu",
     "addpd", "subpd", "mulpd", "divpd",
     # SSE/MMX integer
     "movd", "movq", "movntq",
@@ -1940,9 +1944,11 @@ class Lifter:
                  "addps", "subps", "mulps", "divps",
                  "minps", "maxps", "rsqrtss", "rcpss",
                  "sqrtps", "rsqrtps", "rcpps",
-                 "cmpneqps", "cmpeqps", "cmpltps", "cmpleps",
                  "movmskps",
-                 "pand", "pandn", "por", "pxor", "pcmpgtd"):
+                 "pand", "pandn", "por", "pxor", "pcmpgtd",
+                 "ldmxcsr", "stmxcsr", "movdqa", "movdqu",
+                 "paddw", "psubw", "pmulhuw", "psraw") \
+                or m in self._SSE_CMP_PRED:
             return self._lift_sse(insn, m, ops)
 
         # ── FPU ──
@@ -3352,7 +3358,7 @@ class Lifter:
         "psubsb": "MMX_PSUBSB", "psubsw": "MMX_PSUBSW",
         "paddusb": "MMX_PADDUSB", "psubusb": "MMX_PSUBUSB",
         "paddusw": "MMX_PADDUSW", "psubusw": "MMX_PSUBUSW",
-        "pmullw": "MMX_PMULLW", "pmulhw": "MMX_PMULHW",
+        "pmullw": "MMX_PMULLW", "pmulhw": "MMX_PMULHW", "pmulhuw": "MMX_PMULHUW",
         "pmaddwd": "MMX_PMADDWD",
         "pavgb": "MMX_PAVGB", "pavgw": "MMX_PAVGW",
         "pminsw": "MMX_PMINSW", "pmaxsw": "MMX_PMAXSW",
@@ -3374,6 +3380,17 @@ class Lifter:
         "pslld": "MMX_PSLLD", "psrld": "MMX_PSRLD", "psrad": "MMX_PSRAD",
         "psllq": "MMX_PSLLQ", "psrlq": "MMX_PSRLQ",
     }
+
+    # cmpps/cmpss and their predicate aliases: name -> (imm8 predicate, packed?).
+    # The plain "cmpps"/"cmpss" carry the predicate as a third, immediate
+    # operand (capstone prints that form only for imm8 > 7, whose bits 7:3 are
+    # reserved for the legacy SSE encoding: those stay unimplemented).
+    _SSE_CMP_PRED = {"cmpps": (None, True), "cmpss": (None, False)}
+    _SSE_CMP_PRED.update({f"cmp{_p}{_w}": (_i, _w == "ps")
+                          for _i, _p in enumerate(("eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord"))
+                          for _w in ("ps", "ss")})
+    _XMM_CMP_HELPER = ("XMM_CMP_EQ", "XMM_CMP_LT", "XMM_CMP_LE", "XMM_CMP_UNORD",
+                       "XMM_CMP_NEQ", "XMM_CMP_NLT", "XMM_CMP_NLE", "XMM_CMP_ORD")
 
     def _lift_mmx(self, insn, m, ops):
         """MMX, when at least one operand is an mm register."""
@@ -3533,6 +3550,9 @@ class Lifter:
         text = f"{m} {insn.op_str}".strip()
         return [f'RECOMP_UNIMPL("{text}", 0x{insn.address:08X}u);'
                 f" /* TODO: {text}{note} */"]
+
+    _XMM_ROOT_HELPER = {"sqrtps": "XMM_SQRT_PS", "rsqrtps": "XMM_RSQRT_PS", "rcpps": "XMM_RCP_PS"}
+    _XMM_WORD_HELPER = {"paddw": "XMM_PADDW", "psubw": "XMM_PSUBW", "pmulhuw": "XMM_PMULHUW"}
 
     def _lift_sse(self, insn, m, ops):
         """Translate SSE instructions to C float operations."""
@@ -3779,36 +3799,73 @@ class Lifter:
             if nops >= 2:
                 return [_sse_write(ops[0], f"1.0f / {_sse_read(ops[1])}") + " /* rcpss */"]
 
-        # ── Packed sqrt / reciprocal / rsqrt ──
-        # The SSE model here tracks only the low lane as a single float, so
-        # these compute the low lane like their scalar ...ss forms rather than
-        # all four. That is the same low-lane approximation the packed
-        # arithmetic ops (addps/mulps) already use -- but computing the low lane
-        # is strictly better than the TODO no-op these used to hit, which left
-        # the destination stale and fed garbage into vector normalisation.
-        # rsqrtps/sqrtps are the workhorse of 3D vector normalize; some titles
-        # use them heavily, which is why this surfaced on those binaries.
-        if m == "sqrtps":
-            if nops >= 2:
-                return [_sse_write(ops[0], f"sqrtf({_sse_read(ops[1])})")
-                        + " /* sqrtps (low lane; 4-lane model TODO) */"]
-        if m == "rsqrtps":
-            if nops >= 2:
-                return [_sse_write(ops[0], f"1.0f / sqrtf({_sse_read(ops[1])})")
-                        + " /* rsqrtps (low lane; 4-lane model TODO) */"]
-        if m == "rcpps":
-            if nops >= 2:
-                return [_sse_write(ops[0], f"1.0f / {_sse_read(ops[1])}")
-                        + " /* rcpps (low lane; 4-lane model TODO) */"]
+        # ── Packed sqrt / reciprocal / rsqrt, all four lanes ──
+        # These once did lane 0 only (like sqrtss), which left lanes 1-3 of
+        # every packed vector normalize stale. rsqrtps/rcpps are 12-bit
+        # estimates on the console; the helpers use the exact value.
+        if m in ("sqrtps", "rsqrtps", "rcpps"):
+            src = _packed_read(ops[1]) if nops >= 2 else None
+            written = _packed_write(ops[0], f"{self._XMM_ROOT_HELPER[m]}({src})") if src else None
+            if written is not None:
+                return [written + f" /* {m} */"]
+            return self._unimplemented(insn, m)
 
-        # ── Packed comparison ──
-        if m in ("cmpneqps", "cmpeqps", "cmpltps", "cmpleps"):
-            helper = {"cmpeqps": "XMM_CMP_EQ", "cmpltps": "XMM_CMP_LT",
-                      "cmpleps": "XMM_CMP_LE", "cmpneqps": "XMM_CMP_NEQ"}[m]
-            lifted = _packed_binary(helper)
-            if lifted is not None:
-                return lifted
-            return [f"/* {m} {insn.op_str} */"]
+        # ── Compares: every predicate, packed and scalar ──
+        if m in self._SSE_CMP_PRED:
+            pred, packed = self._SSE_CMP_PRED[m]
+            if pred is None:
+                if nops != 3 or ops[2].type != "imm" or not 0 <= ops[2].imm <= 7:
+                    return self._unimplemented(insn, m)
+                pred = ops[2].imm
+            elif nops != 2:
+                return self._unimplemented(insn, m)
+            if not _is_xmm(ops[0]):
+                return self._unimplemented(insn, m)
+            if packed:
+                lifted = _packed_binary(self._XMM_CMP_HELPER[pred])
+                return lifted if lifted is not None else self._unimplemented(insn, m)
+            if _is_xmm(ops[1]):
+                b = f"{ops[1].reg}.f[0]"
+            elif ops[1].type == "mem":
+                b = f"MEMF({_fmt_mem(ops[1])})"
+            else:
+                return self._unimplemented(insn, m)
+            return [f"{ops[0].reg} = XMM_CMPSS({ops[0].reg}, {b}, {pred}u); /* {m} */"]
+
+        # ── MXCSR ──
+        # Kept per guest thread and stored as written. Its FZ/DAZ, rounding
+        # and exception-mask bits are not applied to the lifted SSE code (it
+        # always runs round-to-nearest, denormals kept), and a reserved bit
+        # set does not fault.
+        if m in ("ldmxcsr", "stmxcsr"):
+            if nops != 1 or ops[0].type != "mem":
+                return self._unimplemented(insn, m)
+            a = _fmt_mem(ops[0])
+            if m == "ldmxcsr":
+                return [f"g_mxcsr = MEM32({a}); /* ldmxcsr */"]
+            return [f"MEM32({a}) = g_mxcsr; /* stmxcsr */"]
+
+        # ── SSE2 integer on xmm: 128-bit moves, word arithmetic ──
+        if m in ("movdqa", "movdqu"):
+            src = _packed_read(ops[1]) if nops >= 2 else None
+            written = _packed_write(ops[0], src) if src else None
+            if written is not None:
+                return [written + f" /* {m} */"]
+            return self._unimplemented(insn, m)
+        if m in ("paddw", "psubw", "pmulhuw"):
+            lifted = _packed_binary(self._XMM_WORD_HELPER[m]) if _is_xmm(ops[0]) else None
+            return lifted if lifted is not None else self._unimplemented(insn, m)
+        if m == "psraw":
+            if nops == 2 and _is_xmm(ops[0]):
+                if ops[1].type == "imm":
+                    count = f"{ops[1].imm & 0xFF}u"
+                elif _packed_read(ops[1]) is not None:
+                    count = f"{_packed_read(ops[1])}.q[0]"
+                else:
+                    count = None
+                if count is not None:
+                    return [f"{ops[0].reg} = XMM_PSRAW({ops[0].reg}, {count}); /* psraw */"]
+            return self._unimplemented(insn, m)
 
         # ── Move mask ──
         # This feeds branches, so a hardcoded 0 silently picked one side.
@@ -3820,10 +3877,14 @@ class Lifter:
                             + f" /* {m} */"]
             return [f"/* {m} {insn.op_str} */"]
 
-        # ── MMX / integer SIMD ──
-        if m in ("pand", "pandn", "por", "pxor", "pcmpgtd"):
-            if nops >= 2:
-                return [f"/* {m} {insn.op_str} (MMX/SIMD integer) */"]
+        # ── 128-bit integer bitwise on xmm (the mm forms go to _lift_mmx) ──
+        # These were a bare comment: `pxor xmm7, xmm7` left xmm7 as it was.
+        if m in ("pand", "pandn", "por", "pxor"):
+            lifted = _packed_binary({"pand": "XMM_AND", "pandn": "XMM_ANDN",
+                                     "por": "XMM_OR", "pxor": "XMM_XOR"}[m])
+            return lifted if lifted is not None else self._unimplemented(insn, m)
+        if m == "pcmpgtd":
+            return self._unimplemented(insn, m)
 
         # ── Shuffle/unpack ──
         # shufps is the broadcast in every matrix concatenation.
