@@ -939,10 +939,11 @@ class FunctionDetector:
         Registering an alias rather than a candidate is what makes this safe:
         aliases are built after the bodies are measured, so they cannot clamp
         anyone's end, which is precisely the failure the jcc exclusion was
-        protecting against. The target must also land in a gap -- inside
-        another function is the alias case the pass above already handles --
-        and must decode to a ret, so a mis-measured body's interior does not
-        qualify on the strength of one branch.
+        protecting against. A target inside another function's body becomes
+        an alias of that body (a decoded instruction is evidence enough). A
+        target in a gap must decode to a ret (or a tail jump), so a
+        mis-measured body's interior does not qualify on the strength of one
+        branch.
         """
         added = False
         for insn in self.engine.instructions.values():
@@ -965,7 +966,19 @@ class FunctionDetector:
 
             j = bisect.bisect_right(starts, target) - 1
             if j >= 0 and bodies[j][0] <= target < bodies[j][1]:
-                continue                    # inside a function: handled above
+                # Inside another function's body. The pass above makes an alias
+                # for a jmp there, but not for a jcc, so the branch was lifted
+                # as a call to a stub that pops its stdcall bytes and returns,
+                # skipping the shared tail. HP4 GoF's sub_0008FFD0 was cut in
+                # two by a seed on its loop head (0x8FFF0); its `je 0x90013`
+                # then skipped the epilogue's four pops, so its caller's caller
+                # got esi = 1. An alias cannot clamp a body, so this is as safe
+                # as for jmp; the jcc is a branch, so _build_alias_entries keeps
+                # it even where the target reads flags first.
+                if target in self.engine.instructions:
+                    self._alias_entries[target] = bodies[j][1]
+                    added = True
+                continue
 
             section = self.image.get_section_at_va(target)
             if section is None or not section.executable:
