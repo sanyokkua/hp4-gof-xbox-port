@@ -2724,6 +2724,18 @@ uint32_t xbox_vblank_count(void)
     return (uint32_t)InterlockedCompareExchange(&s_vblank_count, 0, 0);
 }
 
+#define PORT_TV_FIELD 0x80C0
+uint8_t xbox_port_in8(uint16_t port, uint8_t al)
+{
+    static int told;
+
+    if (port == PORT_TV_FIELD)
+        return vblank_field_pin(xbox_vblank_count());
+    if (!__atomic_exchange_n(&told, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "  [KERNEL] in al, dx: port 0x%04X is not known, al stays as it was (told once)\n", port);
+    return al;
+}
+
 void xbox_vblank_report(double dt, char *buf, size_t n)
 {
     static LONG last;

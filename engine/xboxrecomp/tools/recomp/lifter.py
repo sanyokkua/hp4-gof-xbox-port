@@ -577,7 +577,7 @@ _EFLAGS_PRESERVE = frozenset({
     "not",  # NOT does not modify flags
     "call",
     "int3", "int", "wait",
-    "cld", "std", "cli", "sti",
+    "cld", "std", "cli", "sti", "in",
     # LOOP counts ECX down and branches on it; LOOPE/LOOPNE additionally
     # read ZF. None of the three write EFLAGS, so a comparison before the
     # loop still answers the jcc after it.
@@ -2047,6 +2047,15 @@ class Lifter:
                 "  eax = _id[0]; ebx = _id[1]; ecx = _id[2]; edx = _id[3]; }"
                 "  /* cpuid */",
             ]
+
+        # ── Port input ──
+        # D3D's vblank interrupt reads the TV encoder's field pin with
+        # `in al, dx` from port 0x80C0; a no-op kept the field as it was, and
+        # an XMV movie that waits for the even field never started. The runtime
+        # answers by port and gives al back for one it does not know. The other
+        # widths are only seen in data decoded as code and stay reported.
+        if m == "in" and len(ops) == 2 and (ops[0].reg, ops[1].reg) == ("al", "dx"):
+            return ["SET_LO8(eax, xbox_port_in8(LO16(edx), LO8(eax)));  /* in al, dx */"]
 
         # ── Bit scan ──
         # Index of the lowest (bsf) or highest (bsr) set bit. When the source
