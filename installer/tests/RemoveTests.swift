@@ -38,6 +38,20 @@ struct RemoveTests {
         #expect(!r.d.exists(r.player + "/saves") && !r.d.exists(r.player + "/player"))
     }
 
+    /// The pending migration mark (install_steps.sh migrate.pending) belongs to the saves and settings it would move:
+    /// it stays without the tick and goes with it.
+    @Test func thePendingMigrationMarkGoesOnlyWithTheTick() throws {
+        let r = Rig()
+        #expect(try r.run(["SR_IMPORT_ISO": r.disc()]).code == 0)
+        _ = play(r)
+        let mark = r.d.write(folder + "/migrate.pending")
+        #expect(try r.run(["SR_ACTION": "remove"]).code == 0)
+        #expect(r.d.exists(mark))
+        #expect(try r.run(["SR_IMPORT_ISO": r.disc()]).code == 0)
+        #expect(try r.run(["SR_ACTION": "remove", "SR_DELETE_SAVES": "1"]).code == 0)
+        #expect(!r.d.exists(mark) && !r.d.exists(r.player))
+    }
+
     @Test func removeWithTheTickLeavesNoEmptyPlayerFolder() throws {
         let r = Rig()
         #expect(try r.run(["SR_IMPORT_ISO": r.disc()]).code == 0)

@@ -302,9 +302,10 @@ public final class InstallerSession {
         let r = Rollback.perform(created: list, targets: m.targets, work: m.targets.work,
                                  saves: deleteSaves ? .delete : .keep, keep: game.keepPaths(data: m.targets.data))
         // The game's own folders in the player folder (docs/project-structure.md): the shader cache always goes,
-        // settings (player/) only with the tick. Fixed names, never a target the player chose.
+        // settings (player/) and the install script's pending migration mark (migrate.pending: the saves and settings
+        // it would still move) only with the tick. Fixed names, never a target the player chose.
         let fm = FileManager.default
-        for name in ["cache"] + (deleteSaves ? ["player"] : []) {
+        for name in ["cache"] + (deleteSaves ? ["player", "migrate.pending", "migrate.pending.tmp"] : []) {
             try? fm.removeItem(at: playerFolder.appendingPathComponent(name))
         }
         try? fm.removeItem(at: pathsIniURL)
