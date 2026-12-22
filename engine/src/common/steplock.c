@@ -801,17 +801,19 @@ void sl_pad_state(uint32_t state)
         /* the newest change at or before now: by race frame in a race, else by the menu key */
         long at = A->pad_by_poll ? s_polls : sl_pad_race_at(menu, s_race_frame, s_reads, s_batch_read);
         const PadRec *nx;
-        uint64_t t_now = now_us();
-        if (!s_row_us)
+        int advanced = 0;
+        /* the host clock is read only for menu_by_ms: the other keys are counts, the same in every run */
+        uint64_t t_now = menu == SL_MENU_BY_MS ? now_us() : 0;
+        if (menu == SL_MENU_BY_MS && !s_row_us)
             s_row_us = t_now;                         /* the first read: the times count from here */
         while (counted && s_play_i + 1 < s_play_n &&
                ((nx = &s_play[s_play_i + 1]), A->pad_by_poll
                     ? nx->race_no < s_race_no || (nx->race_no == s_race_no && nx->race <= at)
-                    : sl_pad_row_due(menu, nx->frame, nx->race, at, sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_row_us)))) {
+                    : sl_pad_row_due(menu, nx->frame, nx->race, at,
+                                     sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_row_us), advanced))) {
             s_play_i++;
             s_row_us = t_now;
-            if (menu == SL_MENU_BY_MS && at < 0)
-                break;                                /* one menu row per read: each is seen */
+            advanced = 1;                             /* by ms: one menu row per read, so each is seen */
         }
         memcpy(x, s_play[s_play_i].pad, 18);
         changed = 1;
@@ -863,9 +865,9 @@ void sl_pad_state(uint32_t state)
         s_counted_packet = MEM32(state);
     }
     if (rec_on && counted && memcmp(x, last, 18)) {
-        uint64_t t_now = now_us();
+        uint64_t t_now = menu == SL_MENU_BY_MS ? now_us() : 0;   /* the host clock only for menu_by_ms */
         memcpy(last, x, 18);
-        if (!s_rec_us)
+        if (menu == SL_MENU_BY_MS && !s_rec_us)
             s_rec_us = t_now;                         /* the first change: the times count from here */
         fprintf(rec, "%llu %ld ", (unsigned long long)sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_rec_us),
                 A->pad_by_poll ? s_polls : sl_pad_race_at(menu, s_race_frame, s_reads, s_batch_read));

@@ -341,13 +341,20 @@ static inline uint64_t sl_pad_menu_key(int menu, uint64_t frame, uint64_t reads,
 }
 
 /* Whether the next row of a replay (its first and race fields) is due at this read: in a race (at, sl_pad_race_at)
- * a race row by race batch; else by the menu key (sl_pad_menu_key), and keyed by ms a race row waits for the race. */
-static inline int sl_pad_row_due(int menu, unsigned long long row_first, long row_race, long at, uint64_t key)
+ * a race row by race batch; else by the menu key (sl_pad_menu_key). Keyed by reads or ms, a race row waits for the
+ * race and a menu row for the race's end; keyed by ms, one menu row per read (`advanced`: a row was already taken in
+ * this read), so each recorded press is seen. Keyed by GUI frame, as before. */
+static inline int sl_pad_row_due(int menu, unsigned long long row_first, long row_race, long at, uint64_t key,
+                                 int advanced)
 {
     if (row_race >= 0 && at >= 0)
         return row_race <= at;
-    if (menu == SL_MENU_BY_MS)
-        return row_race < 0 && key >= row_first;
+    if (menu == SL_MENU_BY_FRAME)
+        return row_first <= key;
+    if (row_race >= 0 || at >= 0)
+        return 0;
+    if (menu == SL_MENU_BY_MS && advanced)
+        return 0;
     return row_first <= key;
 }
 
