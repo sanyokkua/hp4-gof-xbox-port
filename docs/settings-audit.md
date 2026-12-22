@@ -1,0 +1,73 @@
+# Settings audit (Harry Potter and the Goblet of Fire, Xbox, Mac port)
+
+One line per row of the settings menu (`games/hpgof/options.cpp`; the kit's core adds the Controls table and test, the
+folders, About and Reset). The rule: a setting may only make the game better, never worse; what cannot be proven is
+off by default, hidden or not offered; the original stays; choices rise from left to right, the original or off first
+(checked for every row by `game_table_test`). Status words: `proven`, `partly` (what is missing is named), `hidden`.
+Audit of 2026-12-22 on an Apple M1-series MacBook Pro, macOS 27, branch `migrate/kit-0.2`.
+
+## 1. Method
+
+- **Throwaway HOME** and an APFS clone of the game files for every run; `RECOMP_NO_DIALOG=1`; a timer closes the
+  window.
+- **The seeded route on the step lock:** the pad script runs on the game's own clock (`HPGOF_PAD_STEPS` with
+  `HPGOF_PAD_MS=1`: milliseconds of the lock's time since the last level start), so the menus take the same game
+  time in every run. Start presses into a new game, character select, then the campsite with the intro movie left
+  out (`HPGOF_SKIP_CUTSCENES=2`), `HPGOF_SEED=1234`. The script's A presses also act in the campsite (the same in
+  every run).
+- **Step log** (`HPGOF_STEP_LOG`): one line per Havok world step (20 a second): game tick, RNG A, RNG D, the 100 Hz
+  counters, island and body counts, a hash over every body's position and velocities, and three bodies' addresses and
+  positions. Runs are compared over the campsite (the last level start) with RNG D and the 100 Hz counters left out:
+  - RNG D (the audio LCG) is drawn by the audio thread at host-timed moments; in the campsite its value differs
+    between two runs from step 241 on while every body stays identical;
+  - the 100 Hz counters follow the lock (5 a step) from a start the front end leaves 1-3 apart; seeded runs move them
+    to a round count at each level load.
+- **Pictures at fixed steps:** `HPGOF_SHOT_STEPS=300,400,800` with `RECOMP_SHOT_PRESENTED=1` (the window's drawable
+  as the player sees it). The campsite's fire, smoke and their flicker on the scene are drawn with randomness of their
+  own that does not follow the lock: two runs at the same settings differ in 30-50% of the pixels there, while the
+  characters and bodies are in the same places. Each row's effect is therefore judged on crops and side-by-side
+  shots, not by a pixel count.
+
+## 2. Replay results (logic unchanged)
+
+Each row at a non-default value against the default run (Resolution Scale 2x, every other row at its default), the
+campsite segment, step logs as above:
+
+| Row changed (value) | Compared steps | Result |
+|---|---|---|
+| Effects (Bloom) | 847 | identical |
+| Gamma (Modern) | 847 | identical |
+| Gamma (Warm) | 847 | identical |
+| Anti-Aliasing (Off) | 847 | identical |
+| Anisotropic Filtering (1x) | 847 | identical |
+| Resolution Scale (1x) | 847 | identical |
+| Resolution Scale (4x) | 847 | identical |
+| Picture (16:9: 3D widened, HUD to the edges, menus in the middle) | 847 | identical |
+| Master Volume (0%) and Vibration (Off) | 847 | identical |
+
+## 3. Rows
+
+| Row | Default | Status | Evidence |
+|---|---|---|---|
+| Display mode | Full Screen | proven (shared) | the kit's host |
+| Resolution Scale | the display's best step | partly | 1x surface measured 640x480 (pitch 2560); steps sharpen the picture; the smooth cap is not measured yet |
+| Picture | 4:3 | partly | 16:9: the projection's aspect (0xAF460, render camera only) and the culling aspect (0x2C6D5C) widened, the game-side camera manager stock; HUD portraits and bars at the edges, menus, the pause panel and character select 4:3 in the middle (shots at 16:9); logic identical over 847 steps. Missing: Screen at 16:10, other levels' HUD, the default (stays 4:3 until the owner's play test) |
+| Show FPS, FPS Corner, FPS Size | Off | proven (shared) | the kit's counter |
+| Anti-Aliasing | On | proven | logic identical; edges smoother at 2x |
+| Anisotropic Filtering | 16x | proven | logic identical; the ground further away sharper |
+| Gamma | Original | proven | logic identical; the title's own ramp applied at present (r/g/b at 128: 127/130/134) |
+| Effects | Off | hidden | bloom needs 40 depth-tested draws (21 warm) to find GoF's scene. Logic identical. Character select: a soft glow on the goblet and windows, the 2D frame crisp; pause: the panel unchanged; loading picture and movies unchanged. Hidden because during the campsite's opening explosion (world steps 1-120) it reports running while the picture is identical to Off (it picks a surface that is not shown), so a switch to the real scene could pop in at full strength; settling it needs a per-frame log in the shared post code |
+| Master Volume | 100% | proven (shared) | logic identical at 0% |
+| Vibration | On | proven (shared) | logic identical Off |
+| Skip Logo Movies | Off | proven | phase 3 (P1 movies) |
+| Skip Cutscenes | Off | proven | phase 3 (P1 movies) |
+| Keyboard | On | proven (shared) | the kit's map |
+
+## 4. Other checks
+
+- **Streaming while walking** (2026-12-22, run `wk`, S2c stick steps): the load queue `[0x422634]` was busy only during
+  the level load (102 untimed passes, 1 timed at the first frame of play) and never in 65 s of walking, turning and
+  taking fire damage in the campsite. Stick up (`ly=32767`) walks Harry forward.
+- **Run-to-run noise:** 2 of about 14 seeded runs took another branch at campsite step 2 (two Havok bodies), a
+  host-timed race at the level load; the load sync of phase 6 is for it. All variant comparisons above are within
+  the common branch.
