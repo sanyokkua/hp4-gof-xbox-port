@@ -11,6 +11,7 @@
 #include "common/steplock.h"
 #include "clock.h"
 #include "pause.h"
+#include "tweaks.h"
 
 /* ---- XDK library (bodies in engine/src/xdk) ----------------------------------------------------------------------
  * The title is built with XDK 5849, the version the bodies were written for. Each address was found with
@@ -131,6 +132,35 @@ void sub_002BACA9(void)
         logged |= 1u << port;
         fprintf(stderr, "[pad] XInputGetState: port %u, state buffer %08X\n", port, state);
     }
-    if (hpgof_pause_pad(port, state))   /* pad 1's port */
-        sl_pad_state(state);
+    if (hpgof_pause_pad(port, state)) {   /* pad 1's port */
+        sl_pad_state(state);            /* a replay puts the recorded pad here */
+        hpgof_tweaks_pad(state);        /* the movie skip sees the pad the game sees */
+    }
+}
+
+/* ---- movies (tweaks.c) ---------------------------------------------------------------------------------------------
+ * The opener 0x68080 (ecx = manager, name at [esp+4], ret 0xC): left out, it returns with no player, the game's "no
+ * movie". The update 0x6BEF0 (player in ecx, plain ret): a skip ends it as the game's own no-frame branch does. */
+extern void sub_00068080_gen(void);
+void sub_00068080(void)
+{
+    if (hpgof_movie_omit(ecx, MEM32(esp + 4))) {
+        eax = 0;
+        esp += 16;   /* the return address and 12 bytes of arguments */
+        return;
+    }
+    sub_00068080_gen();
+}
+
+extern void sub_0006BEF0_gen(void);
+void sub_0006BEF0(void)
+{
+    uint32_t player = ecx;
+    if (hpgof_movie_skip_now(player)) {
+        SET_LO8(eax, 1);
+        esp += 4;
+        return;
+    }
+    sub_0006BEF0_gen();
+    hpgof_movie_updated(player);
 }

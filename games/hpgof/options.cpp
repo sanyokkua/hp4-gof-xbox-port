@@ -23,6 +23,13 @@ void xbox_pad_set_vibration(int on);   // common/xbox_pad.cpp
 #include "../common/engine_rows.inc"
 
 static void vibration_apply(int choice, int) { xbox_pad_set_vibration(choice); }
+extern "C" {
+volatile int hpgof_skip_logos = 0, hpgof_skip_cutscenes = 0;   // read by tweaks.c at each decision; the rows' defaults
+}
+static void logos_apply(int choice, int) { hpgof_skip_logos = choice; }
+static void cutscenes_apply(int choice, int) { hpgof_skip_cutscenes = choice; }
+static const char *const k_cutscenes[] = {"Off", "Start or Back", "Start or Back + No level movies"};
+static const char *const k_012[] = {"0", "1", "2"};
 
 static OverlayRow g_rows[] = {
   ROW_DISPLAY
@@ -40,6 +47,16 @@ static OverlayRow g_rows[] = {
    "You feel the pad shake when the game asks for it, as on the Xbox.",
    "None. Off keeps the motors still; the game does not notice. Pads without motors never shake.",
    k_off_on, COUNT(k_off_on), 1, 0, 0, "RECOMP_VIBRATION", k_01, vibration_apply, 0, 0, 0, 0, 0},
+  {OV_TWEAKS, 0, "Skip Logo Movies",
+   "Leaves out the EA, Warner Bros. and Goblet of Fire logo movies when the game starts.",
+   "The game goes straight on to its title screen.",
+   "Changes the game: the logos are not shown.",
+   k_off_on, COUNT(k_off_on), 0, 0, 1, "HPGOF_SKIP_LOGOS", k_01, logos_apply, 0, 0, 0, 0, 0},
+  {OV_TWEAKS, 0, "Skip Cutscenes",
+   "Lets Start or Back end a movie that is playing. The last choice also leaves out the story movies before and after a level.",
+   "A fresh press of Start or Back on controller 1 ends the movie and the game goes on. A press held when the movie begins does not.",
+   "Changes the game. The menu's Back + Start chord never skips. The attract, character and reward movies are only skipped by a press.",
+   k_cutscenes, COUNT(k_cutscenes), 0, 0, 1, "HPGOF_SKIP_CUTSCENES", k_012, cutscenes_apply, 0, 0, 0, 0, 0},
   ROW_KEYBOARD("Arrows or WASD move and steer the menus; Enter selects, Esc goes back, P pauses. The full list is under Controls.")
 };
 
