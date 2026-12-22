@@ -21,6 +21,9 @@
  *   mesh+0x24, index count word mesh+0x22, ring overflow byte [0x3F5355]). The return address of the submit (for text:
  *   of the print 0xC7C50 that made it) names the drawer: HUD meters go to the picture's edges, menus, the pause screen,
  *   popups and text boxes to the 4:3 middle; everything else (bloom and light quads, smaller targets) is left alone.
+ *   The menus' gold frame is made of tiles at fixed places: frame_logic.h sends its corners and ornaments to the edges
+ *   and lets the straight parts span the width. Text on the tilted save cards (0xA9A90) is local to a matrix and is moved
+ *   so that the matrix puts it in the middle too.
  *   Only the ring's copy moves: the game's own layout values stay stock. While a movie plays the renderer shows the
  *   picture 4:3 already (nv2a_mtl_movie_frame), so nothing moves then.
  *   The full-target composites at the frame end (0xA2EC0's matrix c8..c11, 0xA6980) are not touched. */
@@ -31,6 +34,7 @@
 #include "recomp_funcs.h"
 #include "view.h"
 #include "common/wideview.h"
+#include "frame_logic.h"
 
 #define VIEW_ASPECT      0x002C6D5Cu
 #define RING_CURSOR      0x003F5348u
@@ -38,6 +42,7 @@
 #define TARGET_W         0x003B3078u   /* + 0x88 * current view */
 #define CUR_VIEW         0x00382004u
 #define GAME_MGR         0x00338A60u
+#define STATE_BOOT       2u            /* [GAME_MGR]+8: logos, title, autosave question; 3 = the menus */
 #define MOVIE_MGR        0x0037AD14u
 #define RET_TEXT_PLAIN   0x000C7C37u   /* the print's submits */
 #define RET_TEXT_MATRIX  0x000C7C08u
@@ -78,6 +83,40 @@ static int hud_edges(void)
     return st == 6 || st == 4;
 }
 
+/* A piece of the menus' gold frame (frame_logic.h), placed for the picture's whole width. 0 when it is not one. */
+static int frame_piece(uint32_t first, uint32_t n, uint32_t stride)
+{
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, wide = wv_wide();
+    uint32_t i, mgr = MEM32(GAME_MGR);
+    FramePart part;
+    int side;
+    /* only in the menus and the pause: the title and the autosave question keep their black sides and 4:3 frame */
+    if (n != 6 || stride != 0x14 || !mgr || MEM32(mgr + 8) == STATE_BOOT)
+        return 0;
+    for (i = 0; i < n; i++) {
+        float x = MEMF(first + stride * i), y = MEMF(first + stride * i + 4);
+        x0 = x < x0 ? x : x0;
+        x1 = x > x1 ? x : x1;
+        y0 = y < y0 ? y : y0;
+        y1 = y > y1 ? y : y1;
+    }
+    part = frame_part(x0, x1, y0, y1, &side);
+    if (part == FRAME_NONE)
+        return 0;
+    for (i = 0; part != FRAME_BEAM && i < n; i++) {
+        uint32_t v = first + stride * i;
+        float x = MEMF(v);
+        if (part == FRAME_ROD) {
+            int right = x > (x0 + x1) / 2;
+            MEMF(v) = frame_x(x + (right ? -FRAME_ROD_INSET : FRAME_ROD_INSET), right == (side > 0) ? side : 0, wide);
+            MEM16(v + 0x10) = (uint16_t)(4096.0f * (right ? FRAME_ROD_U1 : FRAME_ROD_U0));   /* 4096 = the whole picture */
+        } else {
+            MEMF(v) = frame_x(x, side, wide);
+        }
+    }
+    return 1;
+}
+
 static const uint32_t k_no_frustum[] = { 0 };
 const WideViewAddrs game_wideview_addrs = { k_no_frustum, 0, 0, 640.0f, hud_edges, 0.0f };
 
@@ -102,8 +141,6 @@ void hpgof_view_submit(uint32_t ret, uint32_t mesh)
         || MEM32(TARGET_W + 0x88u * MEM32(CUR_VIEW)) != 640u)
         return;
     key = ret == RET_TEXT_PLAIN || ret == RET_TEXT_MATRIX ? s_text_owner : ret;
-    if (ret == RET_TEXT_MATRIX)                     /* local vertices: left as drawn */
-        return;
     stride = MEM8(mesh + 0x24);
     if (stride < 8)
         return;
@@ -113,8 +150,21 @@ void hpgof_view_submit(uint32_t ret, uint32_t mesh)
         fprintf(stderr, "[view] first 2D mesh: from %08X, %u vertices of %u bytes, %u indices\n", key, n, stride,
                 MEM16(mesh + 0x22));
     }
-    if (in_list(k_hud, key)) {
+    if (ret == RET_TEXT_MATRIX) {                   /* vertices local to the matrix, 0xA9A90's third argument */
+        uint32_t i, k, at = MEM32(esp + 0xC);
+        float m[16];
+        for (k = 0; k < 16; k++)
+            m[k] = MEMF(at + 4 * k);
+        for (i = 0; in_list(k_middle, key) && i < n; i++) {
+            float x = MEMF(first + stride * i), y = MEMF(first + stride * i + 4);
+            frame_middle_local(m, wv_wide(), &x, &y);
+            MEMF(first + stride * i) = x;
+            MEMF(first + stride * i + 4) = y;
+        }
+    } else if (in_list(k_hud, key)) {
         wv_flush_verts(first, n, stride, 4);
+    } else if (in_list(k_apt, key) && frame_piece(first, n, stride)) {
+        return;
     } else if (in_list(k_apt, key) || in_list(k_middle, key)) {
         wv_middle(1);
         wv_flush_verts(first, n, stride, in_list(k_apt, key) ? 3 : 4);

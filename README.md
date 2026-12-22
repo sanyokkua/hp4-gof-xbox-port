@@ -146,7 +146,8 @@ To remove the game, delete **Harry Potter Goblet of Fire** from Applications and
 - **Wide pictures (16:9, Screen) show places the 4:3 game never did:** in a few spots the ground ends inside the picture or a light effect
   stops before the edge. 4:3 shows the original view.
 - **The main menu is the heaviest scene:** at a high Resolution Scale it can run below 60 fps while play stays at 60.
-- **Menus keep their 4:3 frame** in a wide picture; the 3D scene behind them fills the screen.
+- **The title, the autosave question and the movies stay 4:3** with black sides in a wide picture. In the menus the gold
+  frame goes the full width; text, panels and faces stay unstretched in the middle.
 
 ## Screenshots
 
