@@ -19,6 +19,7 @@ Options:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -82,6 +83,32 @@ def _load_addrs(path):
     for e in entries:
         if isinstance(e, dict):
             e = e.get("start") or e.get("address")
+        out.add(int(e, 16) if isinstance(e, str) else int(e))
+    return out
+
+
+def _load_caller_pop_sites(path, xbe_path):
+    """Load --icall-caller-pop: {"xbe_sha1": ..., "sites": [addr, ...]}.
+
+    Every site was checked by hand against one binary, so the file names that
+    binary by SHA-1; a list for another build (other addresses) is refused, as
+    is a list that names none."""
+    if not path:
+        return set()
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or "xbe_sha1" not in data or "sites" not in data:
+        raise SystemExit(f"{path}: want {{\"xbe_sha1\": <sha1 of the XBE the sites were "
+                         f"checked against>, \"sites\": [...]}}")
+    with open(xbe_path, "rb") as fh:
+        have = hashlib.sha1(fh.read()).hexdigest()
+    if data["xbe_sha1"].lower() != have:
+        raise SystemExit(f"{path}: xbe_sha1 {data['xbe_sha1']} is not {os.path.basename(xbe_path)} "
+                         f"({have}); check the sites against this XBE")
+    out = set()
+    for e in data["sites"]:
+        if isinstance(e, dict):
+            e = e.get("address") or e.get("start")
         out.add(int(e, 16) if isinstance(e, str) else int(e))
     return out
 
@@ -230,10 +257,11 @@ def main():
                              "with ldmxcsr (lift.env SSE_FZ=1). Off: those ops "
                              "lift unchanged and a set FZ is logged once")
     parser.add_argument("--icall-caller-pop", metavar="FILE", default=None,
-                        help="JSON list of indirect call sites (the call "
-                             "instruction's address) verified to have the caller "
-                             "pop the arguments: a skipped (unresolved) call "
-                             "there pops only its return address")
+                        help="JSON {\"xbe_sha1\": ..., \"sites\": [...]}: indirect "
+                             "call sites (the call instruction's address) verified "
+                             "against that XBE to have the caller pop the "
+                             "arguments: a skipped (unresolved) call there pops "
+                             "only its return address. Refused for another XBE")
     parser.add_argument("--manual-functions", metavar="FILE",
                         help="JSON list of addresses the project implements by "
                              "hand. Their bodies are not generated, so the "
@@ -343,7 +371,7 @@ def main():
     )
 
     translator.translator.lifter.icall_caller_pop_sites = frozenset(
-        _load_addrs(args.icall_caller_pop))
+        _load_caller_pop_sites(args.icall_caller_pop, args.xbe_path))
     translator.translator.lifter.sse_fz = args.sse_fz
 
     t_load = time.time() - t0

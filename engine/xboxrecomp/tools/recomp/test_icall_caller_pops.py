@@ -16,7 +16,11 @@ import shutil
 import subprocess
 import tempfile
 
-from tools.recomp.__main__ import _load_addrs
+import hashlib
+
+import pytest
+
+from tools.recomp.__main__ import _load_caller_pop_sites
 from tools.recomp.disasm import Instruction, Operand
 from tools.recomp.lifter import Lifter
 from tools.recomp.test_flag_sse_compare import translate
@@ -55,12 +59,46 @@ def test_nothing_is_inferred_from_the_code():
         assert _site_saved_esp(translate(bytes.fromhex(code))) == "_icall_esp"
 
 
-def test_site_list_file_takes_hex_strings_and_notes():
+def _pop_file(d, body):
+    path = os.path.join(d, "icall_caller_pop.json")
+    with open(path, "w") as f:
+        json.dump(body, f)
+    return path
+
+
+def _xbe(d, data=b"XBEH fake image"):
+    path = os.path.join(d, "default.xbe")
+    with open(path, "wb") as f:
+        f.write(data)
+    return path, hashlib.sha1(data).hexdigest()
+
+
+def test_site_list_carries_the_xbe_it_was_verified_against():
+    # Each site was checked by hand against one binary; the file names it by SHA-1, so another build of the game
+    # (other addresses) cannot pick the list up.
     with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "icall_caller_pop.json")
-        with open(path, "w") as f:
-            json.dump([{"address": "0x001D4DDB", "note": "movie player timer; pop ecx; pop ecx"}, "0x00010000"], f)
-        assert _load_addrs(path) == {0x001D4DDB, 0x00010000}
+        xbe, sha1 = _xbe(d)
+        path = _pop_file(d, {"xbe_sha1": sha1, "sites": [
+            {"address": "0x001D4DDB", "note": "movie player timer; pop ecx; pop ecx"}, "0x00010000"]})
+        assert _load_caller_pop_sites(path, xbe) == {0x001D4DDB, 0x00010000}
+        assert _load_caller_pop_sites(None, xbe) == set()
+
+
+def test_site_list_for_another_xbe_is_refused():
+    with tempfile.TemporaryDirectory() as d:
+        xbe, _sha1 = _xbe(d)
+        path = _pop_file(d, {"xbe_sha1": "0" * 40, "sites": ["0x001D4DDB"]})
+        with pytest.raises(SystemExit) as e:
+            _load_caller_pop_sites(path, xbe)
+        assert "xbe_sha1" in str(e.value)
+
+
+def test_site_list_without_a_digest_is_refused():
+    with tempfile.TemporaryDirectory() as d:
+        xbe, _sha1 = _xbe(d)
+        with pytest.raises(SystemExit) as e:
+            _load_caller_pop_sites(_pop_file(d, ["0x001D4DDB"]), xbe)
+        assert "xbe_sha1" in str(e.value)
 
 
 HARNESS = r"""

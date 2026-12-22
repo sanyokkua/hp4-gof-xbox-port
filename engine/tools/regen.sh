@@ -7,7 +7,8 @@
 # Inputs (games/<id>/): seed_functions.json (entry points the static pass cannot see), hooks.c (the one file of
 # overrides the lifter scans), lift.env (GAME_NAME, MMIO_SECTIONS, optional SSE_FZ=1: apply MXCSR.FZ to the SSE
 # add/sub/mul/div, for a title that sets it; the run log says so), and optionally icall_caller_pop.json (indirect
-# call sites verified to have the caller pop the arguments: a skipped call there pops only its return address).
+# call sites verified to have the caller pop the arguments: a skipped call there pops only its return address;
+# {"xbe_sha1": <sha1 of the XBE they were checked against>, "sites": [...]}, refused for another XBE).
 # Environment:
 #   XBOXRECOMP_DIR  toolkit            (default: the vendored xboxrecomp/)
 #   PYTHON          python with capstone<6 (default: python3)
