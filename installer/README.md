@@ -67,6 +67,10 @@ work). The app shows the screens, keeps the manifest, and rolls back exactly wha
    `keep` is optional: paths relative to the data folder where the game keeps its own saves (older Xbox ports:
    `UDATA`, `TDATA`). Remove (legacy or not) and rollback never delete them unless the player ticks "delete saves";
    the data folder stays if one is inside it. Paths that are empty, absolute or have `..` are ignored. The example `installer.json` does not set it.
+   The files themselves move in the game's own `games/<id>/installer/migrate.sh` (shipped as `kit/games/<id>/installer/`):
+   this repo's `install_steps.sh` runs it after the app swap with the replaced app's version, behind a pending mark
+   (`<player folder>/migrate.pending`) written before the swap and removed only after the script exits 0, so a failed
+   or cut-short migration is retried by the next install. The shared script holds no game's layout.
 - Remove (any install) deletes what the record lists, and the player folder's `cache/`. With "delete saves" ticked it
   also deletes the saves folder and `player/` (settings). Both are written by the game after the install, so they are
   never in the record; their names are fixed. Logs and any other file in the player folder stay.

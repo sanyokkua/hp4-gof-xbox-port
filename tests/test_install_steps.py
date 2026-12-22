@@ -203,14 +203,15 @@ class BuildSteps(Base):
 
 
 class OldLayout(Base):
-    """0.1.x's saves in the data folder, its settings.ini and its build/ folder, moved once after the swap."""
+    """HP1 0.1.x's saves in the data folder, its settings.ini and its build/ folder, moved once after the swap
+    (games/hp1/installer/migrate.sh, run by the shared migrate_old_layout)."""
 
     def setUp(self):
         super().setUp()
         kit = os.path.join(self.t, "kit")
         write(os.path.join(kit, "games", "hp1", "game.json"), '{"title": "Harry Potter Sorcerer\'s Stone"}')
-        os.makedirs(os.path.join(kit, "mac"))
-        shutil.copy2(os.path.join(os.path.dirname(SCRIPT), "..", "mac", "migrate_settings.py"), os.path.join(kit, "mac"))
+        shutil.copytree(os.path.join(os.path.dirname(SCRIPT), "..", "games", "hp1", "installer"),
+                        os.path.join(kit, "games", "hp1", "installer"))   # HP1's own migration (make_dmg.sh ships it)
         self.env = dict(self.env, PORT_KIT=kit, PORT_GAME="hp1")
         self.root = os.path.join(self.env["HOME"], "Library", "Application Support", "Harry Potter Sorcerer's Stone")
 
@@ -241,6 +242,24 @@ class OldLayout(Base):
         self.assertEqual(rc, 0)
         self.assertTrue(all("Kept" in l for l in out), out)
 
+    def test_saves_that_cannot_be_moved_stay_pending_and_the_next_install_moves_them(self):
+        data, saves = self.env["PORT_DATA"], self.env["PORT_SAVES"]
+        write(os.path.join(data, "UDATA", "45410037", "SAVE1", "SaveMeta.xbx"), "save one")
+        write(os.path.join(saves, "xboxrecomp"), "a file where the save folder goes")
+        write(os.path.join(self.root, "player", "keep.txt"))
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "new.txt"), "n")
+        os.makedirs(os.path.dirname(self.env["PORT_APP"]))
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(data, "UDATA", "45410037", "SAVE1", "SaveMeta.xbx")))   # stayed
+        self.assertTrue(os.path.exists(os.path.join(self.root, "migrate.pending")))
+        os.remove(os.path.join(saves, "xboxrecomp"))
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "new.txt"), "n")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read(os.path.join(saves, "xboxrecomp", "UDATA", "45410037", "SAVE1", "SaveMeta.xbx")), "save one")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "migrate.pending")))
+
     def test_a_target_inside_the_old_build_folder_keeps_it(self):
         build = os.path.join(self.root, "build")
         write(os.path.join(build, "saves", "s.sav"), "s")
@@ -261,6 +280,84 @@ class OldLayout(Base):
         self.assertEqual(rc, 0, out)
         self.assertEqual(out[0], "CREATED " + self.env["PORT_APP"])
         self.assertTrue(os.path.exists(os.path.join(self.env["PORT_SAVES"], "xboxrecomp", "UDATA", "s.sav")))
+
+
+PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>
+"""
+
+
+class Migration(Base):
+    """A game's own upgrade of an earlier version's files (kit games/<id>/installer/migrate.sh) runs after the swap
+    with the replaced app's version. A pending mark with that version is written before the swap and removed only after
+    the migration succeeded: a failed or cut-short run is retried by the next install, with the version first marked."""
+
+    def setUp(self):
+        super().setUp()
+        self.kit = os.path.join(self.t, "kit")
+        write(os.path.join(self.kit, "games", "gx", "game.json"), '{"title": "Some Game"}')
+        self.env = dict(self.env, PORT_KIT=self.kit, PORT_GAME="gx")
+        self.root = os.path.join(self.env["HOME"], "Library", "Application Support", "Some Game")
+        self.mark = os.path.join(self.root, "migrate.pending")
+        os.makedirs(os.path.dirname(self.env["PORT_APP"]))   # the installer makes the app's folder
+
+    def hook(self, body):
+        write(os.path.join(self.kit, "games", "gx", "installer", "migrate.sh"), body)
+
+    def app(self, path, version):
+        write(os.path.join(path, "Contents", "Info.plist"), PLIST % version)
+
+    def new_app(self, version):
+        self.app(os.path.join(self.env["PORT_WORK"], "app.new"), version)
+
+    def test_a_game_without_a_migration_gets_no_mark(self):
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual((rc, out), (0, ["CREATED " + self.env["PORT_APP"]]))
+        self.assertFalse(os.path.exists(self.mark))
+
+    def test_the_mark_is_written_before_the_swap_with_the_old_version(self):
+        self.hook('echo "LOG migrated from $1"\n')
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        rc, out = bash('swap_app() { echo "LOG mark $(cat "%s")"; }; step_finish' % self.mark, self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out, ["LOG mark 0.1.5", "LOG migrated from 0.1.5"])
+        self.assertFalse(os.path.exists(self.mark))
+
+    def test_a_failed_migration_is_not_marked_done_and_the_next_install_retries_it(self):
+        ok = os.path.join(self.t, "ok")
+        self.hook('echo "LOG migrating from $1 in $PLAYER_ROOT"\n[ -e "%s" ]\n' % ok)
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)                                    # the install itself is done
+        self.assertIn("LOG migrating from 0.1.5 in %s" % self.root, out)
+        self.assertTrue(any(l.startswith("LOG ") and "next install" in l for l in out), out)
+        self.assertEqual(read(self.mark).strip(), "0.1.5")              # still pending
+        # the next install (a rebuild of 0.2.1 over the 0.2.1 app the swap put in place) tries again, from 0.1.5
+        write(ok)
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("LOG migrating from 0.1.5 in %s" % self.root, out)
+        self.assertFalse(os.path.exists(self.mark))                     # done
+        self.new_app("0.2.2")
+        rc, out = bash("step_finish", self.env)
+        self.assertIn("LOG migrating from 0.2.1 in %s" % self.root, out)   # done: the replaced app's own version
+
+    def test_a_run_cut_short_after_the_swap_is_retried_with_the_marked_version(self):
+        self.hook('echo "LOG migrating from $1"\n')
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        rc, out = bash("mark_migration 0.1.5; swap_app", self.env)    # the run ends before the migration
+        self.assertEqual(rc, 0, out)
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("LOG migrating from 0.1.5", out)
+        self.assertFalse(os.path.exists(self.mark))
 
 
 class GameRunning(Base):

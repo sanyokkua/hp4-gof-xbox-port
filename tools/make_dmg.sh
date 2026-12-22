@@ -39,12 +39,17 @@ for f in games/*/game.json; do
   mkdir -p "$KIT/games/$(basename "$(dirname "$f")")"
   cp "$f" "$KIT/games/$(basename "$(dirname "$f")")/game.json"
 done
+# each ready game's own install files (games/<id>/installer/: its upgrade of an earlier version's files, run by the
+# install steps when present)
+for id in "${READY[@]}"; do
+  [ ! -d "games/$id/installer" ] || cp -R "games/$id/installer" "$KIT/games/$id/installer"
+done
 # what the installer app runs: the probe and the install steps (installer.json names them under kit/bin/)
 cp installer/probe.py "$KIT/bin/probe"
 cp installer/install_steps.sh "$KIT/bin/install_steps.sh"
 chmod 755 "$KIT/bin/probe" "$KIT/bin/install_steps.sh"
 # the scripts they call
-cp mac/xdvdfs.py mac/xbe_check.py mac/copy_disc.py mac/migrate_settings.py mac/build_game.sh mac/assemble_app.sh mac/make_icon.sh "$KIT/mac/"
+cp mac/xdvdfs.py mac/xbe_check.py mac/copy_disc.py mac/build_game.sh mac/assemble_app.sh mac/make_icon.sh "$KIT/mac/"
 cp mac/icon/xbe_title_image.py mac/icon/squircle.swift "$KIT/mac/icon/"
 swiftc -O -o "$KIT/mac/icon/squircle" mac/icon/squircle.swift -target arm64-apple-macos15.0 2>/dev/null ||
   echo "note: no swiftc here, so the icon shape is compiled on the player's Mac"

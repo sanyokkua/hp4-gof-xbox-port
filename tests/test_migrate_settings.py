@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 sanyokkua and contributors
-"""Tests of mac/migrate_settings.py: 0.1.x settings.ini to the 0.2 settings menu's keys, once, with a backup.
+"""Tests of games/hp1/installer/migrate_settings.py: 0.1.x settings.ini to the 0.2 settings menu's keys, once, with a backup.
 
 Run: /usr/bin/python3 -IB -m unittest discover -s tests -p 'test_*.py'
 """
@@ -12,10 +12,10 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "mac"))
+sys.path.insert(0, os.path.join(HERE, "..", "games", "hp1", "installer"))
 import migrate_settings as ms  # noqa: E402
 
-TOOL = os.path.join(HERE, "..", "mac", "migrate_settings.py")
+TOOL = os.path.join(HERE, "..", "games", "hp1", "installer", "migrate_settings.py")
 OPTIONS = os.path.join(HERE, "..", "games", "hp1", "options.cpp")
 ENGINE_ROWS = os.path.join(HERE, "..", "games", "common", "engine_rows.inc")
 

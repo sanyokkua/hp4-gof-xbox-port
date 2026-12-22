@@ -163,8 +163,11 @@ step_finish() {
   # the build work goes; the new app waits in PORT_WORK/app.new for the swap
   find "$PORT_WORK" -mindepth 1 -maxdepth 1 ! -name app.new -exec rm -rf {} +
   [ -d "$PORT_WORK/app.new" ] || fail "The new app was not built."
+  local old_version
+  old_version="$(app_version "$PORT_APP")"
+  mark_migration "$old_version"   # before the swap: a migration that fails or is cut short after it is tried again
   swap_app
-  migrate_old_layout
+  migrate_old_layout "$old_version"
   # the signals stay ignored to the end of the script: Finish is the last step, and a Stop sent just before it began
   # may still arrive; ending after the swap but before DONE would make the installer roll back the record only
 }
@@ -176,55 +179,44 @@ player_root() {
   printf '%s\n' "$HOME/Library/Application Support/$title"
 }
 
-# 0.1.x (the bash installer) kept the game's own saves in the data folder (UDATA, TDATA), the build in the player
-# folder's build/, and settings.ini with other keys. This version reads the saves from <saves>/xboxrecomp (the
-# runtime's save folder). Done once, after the new app is in place: until the swap the old app may still be the one
-# that runs, and it reads them where they were. Nothing here is announced: saves and settings are kept on Remove.
-# A failure is only logged; the old files stay where they are.
-# Moves what is in $1 into $2, folder by folder; a file that $2 already has stays where it was (never overwritten).
-merge_saves() {
-  local child name
-  while IFS= read -r -d '' child; do
-    name="${child##*/}"
-    if [ ! -e "$2/$name" ] && [ ! -L "$2/$name" ]; then
-      if mv "$child" "$2/$name"; then echo "LOG Moved the earlier version's saves $child to $2/$name."
-      else echo "LOG Could not move $child to $2."; fi
-    elif [ -d "$child" ] && [ ! -L "$child" ] && [ -d "$2/$name" ] && [ ! -L "$2/$name" ]; then
-      merge_saves "$child" "$2/$name"
-    else
-      echo "LOG Kept $child where it was: $2 already has $name."
-    fi
-  done < <(find "$1" -mindepth 1 -maxdepth 1 -print0)
-  rmdir "$1" 2>/dev/null || true
+# A game's own upgrade of an earlier version's files (saves in another folder, renamed settings): the kit's
+# games/<id>/installer/migrate.sh, when the game has one. It runs after the swap (until then the old app may still be
+# the one that runs, and it reads them where they were) as
+#   bash migrate.sh <version of the app it replaced ("" when none)>
+# with the PORT_* variables and PLAYER_ROOT (the player folder, "" when unknown) set, prints LOG lines, and exits 0
+# once everything is moved. Before the swap a pending mark (<player folder>/migrate.pending: that version) is written,
+# and it is removed only after the migration succeeded: a run that fails, or that ends between the swap and the
+# migration, is retried by the next install with the version it first marked (the swap has put the new app in place
+# by then). A failure is only logged; nothing here is announced (saves and settings are kept on Remove).
+MIGRATE_MARK="migrate.pending"
+migration_script() { printf '%s\n' "$PORT_KIT/games/$GAME/installer/migrate.sh"; }
+
+# The version of an installed app ("" when there is none or it has no version).
+app_version() {
+  [ -f "$1/Contents/Info.plist" ] || return 0
+  /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
-# True when one of the paths after the first is the first or inside it.
-inside() {
-  local dir="${1%/}" p
-  shift
-  for p in "$@"; do
-    [ -n "$p" ] || continue
-    case "${p%/}/" in "$dir"/*) return 0 ;; esac
-  done
-  return 1
+mark_migration() {     # <old version>; an earlier run's mark is kept, with its version
+  local root
+  [ -f "$(migration_script)" ] || return 0
+  root="$(player_root)" || return 0
+  [ -e "$root/$MIGRATE_MARK" ] && return 0
+  { mkdir -p "$root" && printf '%s\n' "$1" > "$root/$MIGRATE_MARK.tmp" && mv "$root/$MIGRATE_MARK.tmp" "$root/$MIGRATE_MARK"; } ||
+    echo "LOG Could not write $root/$MIGRATE_MARK; a failed move of the earlier version's files is not tried again."
+  return 0
 }
 
-migrate_old_layout() {
-  local name src dst root
-  for name in UDATA TDATA; do
-    src="$PORT_DATA/$name"; dst="$PORT_SAVES/xboxrecomp/$name"
-    [ -d "$src" ] && [ ! -L "$src" ] || continue
-    mkdir -p "$dst" || { echo "LOG Could not make $dst; the saves stay in $src."; continue; }
-    merge_saves "$src" "$dst"
-  done
-  root="$(player_root)" || { echo "LOG The player folder is unknown; the earlier settings were not looked at."; return 0; }
-  if [ -d "$root/player" ]; then
-    /usr/bin/python3 -IB "$PORT_KIT/mac/migrate_settings.py" "$root/player" ||
-      echo "LOG The earlier settings could not be moved; the game starts with its defaults."
-  fi
-  # the old build folder goes, unless the player chose a target inside it
-  if [ -d "$root/build" ] && [ ! -L "$root/build" ] && ! inside "$root/build" "$PORT_APP" "$PORT_DATA" "$PORT_SAVES" "${PORT_LOGS:-}"; then
-    rm -rf "$root/build" && echo "LOG Removed the earlier installer's build folder $root/build."
+migrate_old_layout() {     # <old version>
+  local script root="" version="${1:-}"
+  script="$(migration_script)"
+  [ -f "$script" ] || return 0
+  root="$(player_root)" || root=""
+  [ -n "$root" ] && [ -f "$root/$MIGRATE_MARK" ] && version="$(cat "$root/$MIGRATE_MARK")"
+  if PLAYER_ROOT="$root" PORT_DATA="$PORT_DATA" PORT_SAVES="$PORT_SAVES" PORT_APP="$PORT_APP" PORT_LOGS="${PORT_LOGS:-}"        PORT_KIT="$PORT_KIT" bash "$script" "$version"; then
+    [ -z "$root" ] || rm -f "$root/$MIGRATE_MARK"
+  else
+    echo "LOG Some files of the earlier version were not moved; the next install or rebuild tries again."
   fi
   return 0
 }
