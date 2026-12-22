@@ -5,6 +5,7 @@
  * file to the lifter: a `void sub_XXXXXXXX(void)` here replaces the lifted function, `extern void
  * sub_XXXXXXXX_gen(void);` keeps the lifted body under that name so a wrapper can call it. */
 #define RECOMP_GENERATED_CODE 1   /* the register names (eax, esp, ...) */
+#include <stdio.h>
 #include "recomp_funcs.h"
 #include "xdk/xdk_hooks.h"
 
@@ -55,4 +56,20 @@ recomp_func_t recomp_lookup_manual(uint32_t va)
 {
     (void)va;
     return (recomp_func_t)0;
+}
+
+/* ---- XAPI 0xFA9F0 (stdcall, 2 args; from 0xF7291 and 0xFA9E6) ------------------------------------------------------
+ * Writes a code-segment descriptor into the GDT (sgdt; cli; two xchg at [gdt+8], [gdt+0xC]; sti) and reloads CS with
+ * a far jump. The host has no GDT and the lifter leaves sgdt out, so the two writes would land at the second
+ * argument's value. Nothing on the host needs the descriptor: say once that it was called, return 0 (no old
+ * descriptor) and pop the return address and both arguments (ret 8). Not reached in the 0.1.0 runs. */
+void sub_000FA9F0(void)
+{
+    static int said;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "[hpgof] XAPI GDT descriptor write 0xFA9F0 called from 0x%08X: skipped\n", MEM32(esp));
+    }
+    eax = 0;
+    esp += 12;
 }
