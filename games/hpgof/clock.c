@@ -316,7 +316,8 @@ static void havok_fields(FILE *log)
 static void hpgof_step_fields(FILE *log)
 {
     uint32_t a = MEM32(RNG_A);
-    fprintf(log, "T%u rngA%08x,%08x rngD%08x", MEM32(TICKS), a ? MEM32(a) : 0, a ? MEM32(a + 4) : 0, MEM32(RNG_D));
+    fprintf(log, "T%u rngA%08x,%08x rngD%08x c100 %u,%u", MEM32(TICKS), a ? MEM32(a) : 0, a ? MEM32(a + 4) : 0,
+            MEM32(RNG_D), MEM32(0x00438BA8u), MEM32(0x00438BACu));
     havok_fields(log);
 }
 
