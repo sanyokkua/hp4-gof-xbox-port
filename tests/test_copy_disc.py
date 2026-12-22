@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 sanyokkua and contributors
 import os
+from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -170,54 +172,84 @@ class FolderCopyTests(Base):
 
 
 class GameListTests(Base):
-    """--game <id>: only the game's `copy` list from games/<id>/game.json, matched without case."""
+    """--game <id>: only the game's `copy` list from games/<id>/game.json, matched without case.
+
+    The game here is a made-up one in a temporary repo that holds a copy of the tool. A game's own tests subclass
+    this with its real list and the repo's tool (games/<id>/tests/)."""
+    GAME = "gx"
+    COPY_LIST = ["default.xbe", "info.txt", "art", "films", "levels"]
     DISC = {
         "default.xbe": b"XBEH" + b"\x01" * 100,
-        "disk.txt": b"1",
-        "cut": {"hpm04a.hog": b"C" * 3000},
-        "movies": {"splashwb.xmv": b"m"},
-        "resource": {"x.hog": b"x", "sub": {"y.hog": b"y"}},
+        "info.txt": b"1",
+        "art": {"a01.pak": b"C" * 3000},
+        "films": {"intro.xmv": b"m"},
+        "levels": {"x.pak": b"x", "sub": {"y.pak": b"y"}},
         "update.xbe": b"XBEH-update",
         "dashupdate.xbe": b"XBEH-dash",
         "$SystemUpdate": {"u.bin": b"u"},
-        "loose.dat": b"not in hp1's list",
+        "loose.dat": b"not in the game's list",
     }
+    COPIED = ["art/a01.pak", "default.xbe", "films/intro.xmv", "info.txt", "levels/sub/y.pak", "levels/x.pak"]
+    FOLDER = (("default.xbe", b"X"), ("INFO.TXT", b"1"), ("Art/a.pak", b"c"), ("films/m.xmv", b"m"),
+              ("levels/r.pak", b"r"), ("update.xbe", b"U"))
+    FOLDER_COPIED = ["Art/a.pak", "INFO.TXT", "default.xbe", "films/m.xmv", "levels/r.pak"]
+    REQUIRED = "info.txt"
+
+    def tool(self):
+        """The copy_disc.py to run: a copy beside a games/ folder that holds only this class's game."""
+        repo = Path(self.path("repo"))
+        if not repo.exists():
+            (repo / "mac").mkdir(parents=True)
+            for name in ("copy_disc.py", "xbe_check.py", "xdvdfs.py"):
+                shutil.copy2(os.path.join(ROOT, "mac", name), repo / "mac" / name)
+            B.write_game(repo / "games", {"id": self.GAME, "title": "Test Game", "copy": self.COPY_LIST}, 1, [])
+        return str(repo / "mac" / "copy_disc.py")
 
     def run_game(self, src, game):
-        p = subprocess.run(["/usr/bin/python3", "-I", COPY, "--game", game, src, self.dest], capture_output=True,
-                           text=True, timeout=120)
+        p = subprocess.run(["/usr/bin/python3", "-I", self.tool(), "--game", game, src, self.dest],
+                           capture_output=True, text=True, timeout=120)
         return p.returncode, p.stdout.splitlines()
 
     def test_copies_only_the_game_list(self):
-        rc, out = self.run_game(self.image(self.DISC), "hp1")
+        rc, out = self.run_game(self.image(self.DISC), self.GAME)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(tree_files(self.dest)),
-                         ["cut/hpm04a.hog", "default.xbe", "disk.txt", "movies/splashwb.xmv", "resource/sub/y.hog",
-                          "resource/x.hog"])
+        self.assertEqual(sorted(tree_files(self.dest)), self.COPIED)
         self.assertEqual(out[-1], "PROGRESS 100 Done")
 
     def test_a_folder_source_too(self):
         src = self.path("src")
-        for rel, data in (("default.xbe", b"X"), ("DISK.TXT", b"1"), ("Cut/a.hog", b"c"), ("movies/m.xmv", b"m"),
-                          ("resource/r.hog", b"r"), ("update.xbe", b"U")):
+        for rel, data in self.FOLDER:
             os.makedirs(os.path.dirname(os.path.join(src, rel)), exist_ok=True)
             with open(os.path.join(src, rel), "wb") as f:
                 f.write(data)
-        rc, out = self.run_game(src, "hp1")
+        rc, out = self.run_game(src, self.GAME)
         self.assertEqual(rc, 0, out)
-        self.assertEqual(sorted(tree_files(self.dest)),
-                         ["Cut/a.hog", "DISK.TXT", "default.xbe", "movies/m.xmv", "resource/r.hog"])
+        self.assertEqual(sorted(tree_files(self.dest)), self.FOLDER_COPIED)
 
     def test_a_missing_listed_item_fails_and_writes_nothing(self):
         disc = dict(self.DISC)
-        del disc["disk.txt"]
-        rc, out = self.run_game(self.image(disc), "hp1")
+        del disc[self.REQUIRED]
+        rc, out = self.run_game(self.image(disc), self.GAME)
         self.assertEqual(rc, 1)
-        self.assertTrue(out[-1].startswith("ERROR ") and "disk.txt" in out[-1], out)
+        self.assertTrue(out[-1].startswith("ERROR ") and self.REQUIRED in out[-1], out)
         self.assertFalse(os.path.exists(self.dest) or os.path.exists(self.dest + ".part"))
 
+    def test_a_game_that_does_not_set_copy_rest_has_it_off(self):
+        code = "import sys; sys.path.insert(0, sys.argv[1]); import copy_disc; print(copy_disc.game_copy_list(sys.argv[2])[1])"
+        p = subprocess.run(["/usr/bin/python3", "-I", "-c", code, os.path.dirname(self.tool()), self.GAME],
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.stdout, "False\n", p.stderr)
+
+    def test_an_unknown_game_fails(self):
+        rc, out = self.run_game(self.image(self.DISC), "nope")
+        self.assertEqual(rc, 1)
+        self.assertTrue(out[-1].startswith("ERROR "), out)
+        self.assertFalse(os.path.exists(self.dest))
+
+
+class CopyRestTests(unittest.TestCase):
     def test_copy_rest_keeps_the_root_but_the_xbox_update_files(self):
-        # HP1 does not set copy_rest; a game that keeps loose files at the disc root does (game.json "copy_rest": true)
+        # a game that keeps loose files at the disc root sets game.json "copy_rest": true
         sys.path.insert(0, os.path.dirname(COPY))
         import copy_disc
         dirs = ["cut", "$SystemUpdate", "Extra"]
@@ -228,13 +260,6 @@ class GameListTests(Base):
         self.assertEqual([n for n, _ in f], ["default.xbe", "loose.dat", "Extra/e.bin", "cut/a.hog"])
         d, f = copy_disc._only(dirs, files, ["default.xbe", "cut"])
         self.assertEqual((d, [n for n, _ in f]), (["cut"], ["default.xbe", "cut/a.hog"]))
-        self.assertEqual(copy_disc.game_copy_list("hp1")[1], False)
-
-    def test_an_unknown_game_fails(self):
-        rc, out = self.run_game(self.image(self.DISC), "nope")
-        self.assertEqual(rc, 1)
-        self.assertTrue(out[-1].startswith("ERROR "), out)
-        self.assertFalse(os.path.exists(self.dest))
 
 
 class MergeTests(Base):
