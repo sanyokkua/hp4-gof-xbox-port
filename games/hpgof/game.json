@@ -5,8 +5,8 @@
   "disc": "Harry Potter and the Goblet of Fire (USA)",
   "prefix": "HPGOF",
   "bundle_id": "io.github.sanyokkua.hpgof",
-  "ready": false,
-  "not_ready_message": "The Goblet of Fire 0.2 build is not finished yet.",
+  "ready": true,
+  "not_ready_message": "",
   "xbe": {
     "title_id": "0x45410077",
     "sections": [
