@@ -173,7 +173,7 @@ def test_a_target_called_only_from_data_is_still_dropped():
 GOF_XBE = os.environ.get("GOF_XBE", "")
 
 
-@pytest.mark.skipif(not os.path.isfile(GOF_XBE), reason="set GOF_XBE to Harry Potter GoF (Xbox, USA) default.xbe")
+@pytest.mark.skipif(not os.path.isfile(GOF_XBE), reason="set GOF_XBE to the GoF (Xbox, USA) default.xbe")
 @pytest.mark.parametrize("seed", [False, True])          # the port seeds it (observed)
 def test_gof_0x1b2f0(tmp_path, seed):
     import subprocess
