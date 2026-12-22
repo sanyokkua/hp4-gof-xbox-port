@@ -744,18 +744,50 @@ void (*w32_test_timer_wake_hook)(void);
  * Wait on a single object. The object lock must NOT be held.
  * Returns WAIT_OBJECT_0 / WAIT_TIMEOUT.
  */
+/* A timer wait's state for its cancellation handler. */
+struct timer_wait_cancel {
+    w32_object          *o;
+    struct timer_waiter *me;
+    int                  linked;     /* me is on o->waitable_list */
+    int                  unlocked;   /* o->lock is not held (the test hook runs) */
+};
+
+static void timer_waiter_unlink(w32_object *o, struct timer_waiter *me)
+{
+    struct timer_waiter **pp = &o->waitable_list;
+    while (*pp && *pp != me) pp = &(*pp)->next;
+    if (*pp) *pp = me->next;
+}
+
+/* TerminateThread cancels the thread (pthread_cancel) at its condvar wait, which returns holding o->lock: take the
+ * waiter's record (it lives on the dying stack) off the timer and let the lock go, or the next set or wait on that
+ * timer would block for ever. Other kinds keep their old behaviour (a known gap, outside the timer package). */
+static void timer_wait_cancelled(void *arg)
+{
+    struct timer_wait_cancel *c = arg;
+    if (c->o->kind != K_WAITABLE_TIMER)
+        return;
+    if (c->unlocked)
+        pthread_mutex_lock(&c->o->lock);
+    if (c->linked)
+        timer_waiter_unlink(c->o, c->me);
+    pthread_mutex_unlock(&c->o->lock);
+}
+
 static DWORD wait_single(w32_object *o, DWORD ms)
 {
     struct timespec ts;
     int timed = (ms != INFINITE);
+    DWORD result = WAIT_OBJECT_0;
+    unsigned seq0, set0 = 0;        /* pulses after seq0 may satisfy the wait; the event's set count when it blocked */
+    struct timer_waiter me = { NULL, 0 };   /* on the timer's list while this wait is blocked */
+    struct timer_wait_cancel cancel = { o, &me, 0, 0 };
+    int counted = 0, pulsed = 0;
     if (timed) deadline_from_ms(ms, &ts);
 
     pthread_mutex_lock(&o->lock);
-    DWORD result = WAIT_OBJECT_0;
-    unsigned seq0 = o->pulse_seq;   /* pulses after this point may satisfy the wait */
-    unsigned set0 = 0;              /* the event's set count when this wait blocked */
-    struct timer_waiter me = { NULL, 0 };   /* on the timer's list while this wait is blocked */
-    int counted = 0, pulsed = 0;
+    pthread_cleanup_push(timer_wait_cancelled, &cancel);
+    seq0 = o->pulse_seq;
 
     for (;;) {
         int ready = 0;
@@ -773,9 +805,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
             ready = (o->mtx_owner == 0 || o->mtx_owner == GetCurrentThreadId());
             break;
         case K_WAITABLE_TIMER:
-            ready = waitable_due(o);
-            if (!ready && me.released)      /* the expiration a set re-armed over */
+            if (me.released)                /* the expiration a set re-armed over: only that, never the new signal */
                 ready = pulsed = 1;
+            else
+                ready = waitable_due(o);
             break;
         default:       ready = 1; break;
         }
@@ -790,7 +823,7 @@ static DWORD wait_single(w32_object *o, DWORD ms)
             struct timer_waiter **pp = &o->waitable_list;
             while (*pp) pp = &(*pp)->next;
             *pp = &me;                      /* oldest first */
-            counted = 1;
+            counted = cancel.linked = 1;
         }
 
         /* An armed timer has its own deadline (monotonic). Waiting on the
@@ -822,22 +855,25 @@ static DWORD wait_single(w32_object *o, DWORD ms)
                        : pthread_cond_wait(&o->cond, &o->lock);
         }
         if (o->kind == K_WAITABLE_TIMER && w32_test_timer_wake_hook) {
+            cancel.unlocked = 1;
             pthread_mutex_unlock(&o->lock);
             w32_test_timer_wake_hook();
             pthread_mutex_lock(&o->lock);
+            cancel.unlocked = 0;
         }
         if (rc == ETIMEDOUT && timed) {
+            if (o->kind == K_WAITABLE_TIMER && me.released) {   /* a release made before it left wins */
+                pulsed = 1;
+                break;
+            }
             result = WAIT_TIMEOUT; break;
         }
     }
 
     if (counted && o->kind == K_EVENT)
         o->event_waiters--;
-    if (counted && o->kind == K_WAITABLE_TIMER) {
-        struct timer_waiter **pp = &o->waitable_list;
-        while (*pp != &me) pp = &(*pp)->next;
-        *pp = me.next;
-    }
+    if (counted && o->kind == K_WAITABLE_TIMER)
+        timer_waiter_unlink(o, &me);
     if (result == WAIT_OBJECT_0) {
         switch (o->kind) {
         /* A pulse leaves the event unsignaled; only a set state is consumed. */
@@ -854,6 +890,7 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         default: break;
         }
     }
+    pthread_cleanup_pop(0);
     pthread_mutex_unlock(&o->lock);
     return result;
 }
@@ -1443,7 +1480,7 @@ static w32_object *timer_get(HANDLE h)
 
 /* Arms a waitable timer (NtSetTimerEx / KeSetTimerEx semantics). due100ns in NT form: negative is relative to now,
  * positive absolute against system_time() (100 ns since 1601: the guest's KeQuerySystemTime, or the host FILETIME).
- * The source clock is read once, with the monotonic one, back to back under the timer's lock, and the deadline kept
+ * The source clock is read once, then the monotonic one, back to back under the timer's lock, and the deadline kept
  * on the monotonic clock. A due time in the past fires at once, and a period's grid counts on from it exactly. period
  * is in ms, 0 for one-shot. Setting replaces any pending due time and resets the signal; *prevSignaled (if given) gets
  * the signal state before the call. An expiration of the old arming that blocked threads have not taken yet still
@@ -1468,11 +1505,13 @@ BOOL w32_waitable_timer_set_ex(HANDLE h, LONGLONG due100ns, LONGLONG (*system_ti
                 if (!o->waitable_manual_reset) break;
             }
     }
-    now = mono_ns();
+    /* The source clock first, then the monotonic one: a pause between the two reads (preemption) can only move the
+     * deadline later, which NT allows, never earlier. */
     if (due100ns > 0)
         delay = due100ns - system_time();           /* both 100 ns since 1601: no overflow */
     else
         delay = due100ns == INT64_MIN ? INT64_MAX : -due100ns;
+    now = mono_ns();
     if (delay >= 0) {
         due = sat_add(now, sat_mul(delay, 100));
     } else if (p > 0) {

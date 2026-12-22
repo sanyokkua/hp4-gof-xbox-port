@@ -777,6 +777,132 @@ static void test_timer_rearm_releases_waiter(void)
     rearm_case(FALSE, 2, 2);     /* synchronization: two expirations, two waiters, both before either resumes */
 }
 
+/* A waiter released by a re-arm takes only its release: the new arming's signal, expired by the time the waiter
+ * resumes, stays for the next wait. */
+static atomic_int s_one_result;
+static DWORD s_one_ms;
+static DWORD WINAPI one_waiter(LPVOID p)
+{
+    (void)p;
+    atomic_fetch_add(&s_rearm_ready, 1);
+    atomic_store(&s_one_result, (int)WaitForSingleObject(s_rearm_timer, s_one_ms));
+    return 0;
+}
+
+static HANDLE one_waiter_start(BOOL manual, DWORD ms)
+{
+    HANDLE th;
+    s_rearm_timer = CreateWaitableTimerW(NULL, manual, NULL);
+    atomic_store(&s_rearm_ready, 0);
+    atomic_store(&s_rearm_held, 0);
+    atomic_store(&s_rearm_go, 0);
+    atomic_store(&s_rearm_hold_from, 0);
+    atomic_store(&s_one_result, -1);
+    s_one_ms = ms;
+    w32_test_timer_wake_hook = rearm_hook;
+    th = CreateThread(NULL, 0, one_waiter, NULL, 0, NULL);
+    CHECK(wait_until(&s_rearm_ready, 1));
+    usleep(20000);                                       /* blocked in the wait */
+    return th;
+}
+
+static void one_waiter_finish(HANDLE th)
+{
+    atomic_store(&s_rearm_go, 1);
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    w32_test_timer_wake_hook = NULL;
+}
+
+static void test_timer_release_keeps_new_signal(void)
+{
+    LARGE_INTEGER d = rel_ms(50);
+    int prev = -1;
+    HANDLE th = one_waiter_start(FALSE, 3000);
+    atomic_store(&s_rearm_hold_from, now_ms() + 50);
+    CHECK(SetWaitableTimer(s_rearm_timer, &d, 0, NULL, NULL, FALSE));
+    CHECK(wait_until(&s_rearm_held, 1));
+    d = rel_ms(30);
+    CHECK(w32_waitable_timer_set(s_rearm_timer, &d, 0, &prev));   /* releases the held waiter */
+    CHECK(prev == 1);
+    usleep(80000);                                       /* the new arming has expired too */
+    one_waiter_finish(th);
+    CHECK(atomic_load(&s_one_result) == (int)WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(s_rearm_timer, 0) == WAIT_OBJECT_0);  /* the new arming's signal is still there */
+    CHECK(WaitForSingleObject(s_rearm_timer, 0) == WAIT_TIMEOUT);
+    CloseHandle(s_rearm_timer);
+}
+
+/* A release wins over the waiter's own timeout: the waiter wakes at its 100 ms timeout and is held; meanwhile an
+ * expiration is re-armed over, which releases it. */
+static void test_timer_release_beats_timeout(void)
+{
+    LARGE_INTEGER d = rel_ms(5000);
+    int prev = -1;
+    HANDLE th;
+    LONGLONG t0 = now_ms();
+    th = one_waiter_start(FALSE, 100);
+    CHECK(SetWaitableTimer(s_rearm_timer, &d, 0, NULL, NULL, FALSE));   /* far: the wait is bound by its timeout */
+    atomic_store(&s_rearm_hold_from, t0 + 100);
+    CHECK(wait_until(&s_rearm_held, 1));                 /* woke by its timeout, held */
+    d = rel_ms(10);
+    CHECK(w32_waitable_timer_set(s_rearm_timer, &d, 0, NULL));
+    usleep(40000);
+    d = rel_ms(5000);
+    CHECK(w32_waitable_timer_set(s_rearm_timer, &d, 0, &prev));   /* re-arm over the expiration: releases it */
+    CHECK(prev == 1);
+    one_waiter_finish(th);
+    CHECK(atomic_load(&s_one_result) == (int)WAIT_OBJECT_0);
+    CloseHandle(s_rearm_timer);
+}
+
+/* TerminateThread cancels a thread blocked on a timer: its waiter record goes and the timer's lock is let go, so
+ * another thread can still set the timer and wait on it. */
+static HANDLE     s_term_timer;
+static atomic_int s_term_ok;
+static DWORD WINAPI term_victim(LPVOID p)
+{
+    (void)p;
+    atomic_fetch_add(&s_rearm_ready, 1);
+    WaitForSingleObject(s_term_timer, INFINITE);         /* unarmed: blocks until cancelled */
+    return 0;
+}
+
+static DWORD WINAPI term_user(LPVOID p)
+{
+    LARGE_INTEGER d = rel_ms(10);
+    (void)p;
+    if (SetWaitableTimer(s_term_timer, &d, 0, NULL, NULL, FALSE) &&
+        WaitForSingleObject(s_term_timer, 1000) == WAIT_OBJECT_0)
+        atomic_store(&s_term_ok, 1);
+    else
+        atomic_store(&s_term_ok, -1);
+    return 0;
+}
+
+static void test_timer_terminated_waiter(void)
+{
+    HANDLE v, u;
+    s_term_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    atomic_store(&s_rearm_ready, 0);
+    atomic_store(&s_term_ok, 0);
+    v = CreateThread(NULL, 0, term_victim, NULL, 0, NULL);
+    CHECK(wait_until(&s_rearm_ready, 1));
+    usleep(30000);                                       /* blocked in the wait */
+    CHECK(TerminateThread(v, 1));
+    usleep(50000);                                       /* the cancellation has run */
+    u = CreateThread(NULL, 0, term_user, NULL, 0, NULL);
+    if (WaitForSingleObject(u, 3000) != WAIT_OBJECT_0) {
+        fprintf(stderr, "FAIL: a timer whose waiter was terminated is stuck\n");
+        failures++;
+        return;                                          /* the stuck thread cannot be cleaned up */
+    }
+    CHECK(atomic_load(&s_term_ok) == 1);
+    CloseHandle(u);
+    CloseHandle(v);
+    CloseHandle(s_term_timer);
+}
+
 /* A source clock that stands still, so a due time against it is exact. */
 static LONGLONG fixed_clock(void) { return 300000000000000000LL; }
 
@@ -843,6 +969,9 @@ int main(void)
     test_timer_past_absolute_period();
     test_timer_never();
     test_timer_far_past_grid();
+    test_timer_release_keeps_new_signal();
+    test_timer_release_beats_timeout();
+    test_timer_terminated_waiter();
     test_registry();
     test_held_fd();
     test_delete_on_close();
