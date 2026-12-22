@@ -39,6 +39,7 @@ class Disassembler:
                  force: bool = False,
                  extra_sections: Optional[list] = None,
                  seed_functions: Optional[list] = None,
+                 forced_seeds: Optional[set] = None,
                  observed_seeds: Optional[set] = None):
         self.xbe_path = xbe_path
         self.analysis_json = analysis_json
@@ -49,9 +50,10 @@ class Disassembler:
         self.force = force
         self.extra_sections = extra_sections or []
         self.seed_functions = seed_functions or []
-        # Seeds a run actually reached (see _load_seed_functions). They are
-        # not guesses, so the mid-instruction guard does not apply to them.
-        self.observed_seeds = observed_seeds or set()
+        # Seeds the seed files vouch for, reviewed by hand or reached by a run:
+        # taken even inside a decoded instruction (_place_seed).
+        self.forced_seeds = set(forced_seeds or ())
+        self.observed_seeds = set(observed_seeds or ())
 
         # Components (initialized during run)
         self.image: Optional[BinaryImage] = None
@@ -61,86 +63,44 @@ class Disassembler:
         self.func_detector: Optional[FunctionDetector] = None
         self.strings: List[dict] = []
 
-    def _trust_mid_instruction_seed(self, addr: int) -> bool:
-        """A seed inside an instruction the sweep decoded: keep it anyway?
+    def _seed_key(self) -> list:
+        """The seeds as the cache sees them: the vouched ones change the result
+        too, so they go in as well (negated, which keeps them apart when sorted)."""
+        return list(self.seed_functions) + [
+            -a for a in sorted(self.forced_seeds | self.observed_seeds)]
 
-        Yes when a run reached it (observed_seeds), or when it decodes as a
-        prologue, which means the sweep is the one out of phase. See
-        _apply_seed for the cases behind each.
+    def _place_seed(self, addr: int) -> str:
+        """Make one seed a function candidate, with instructions decoded at it.
+
+        Answers "listed" (the sweep already starts an instruction there),
+        "decoded" (this call had to decode it) or "refused".
+
+        Nothing in the image has to reference a seed, so a seed with no
+        instructions would vanish without a word when the bodies are built:
+        decode at it. Refused is a seed that splits a decoded instruction,
+        because the split also cuts off the real function around it. Two
+        things show that the covering instruction is the wrong one, a data
+        table or padding read as code: the bytes at the seed are a function
+        prologue, or the seed file vouches for the address: reviewed by hand
+        (forced_seeds) or called in a run (observed_seeds). The test for a
+        split comes first, whatever is decoded at the address: a chain from an
+        earlier seed can run through a bad one. For the same reason decode_at
+        may find a good seed decoded already and add nothing; such a seed is
+        placed too. It is still asked: an earlier chain can have stopped right
+        behind that first instruction.
         """
-        return (addr in self.observed_seeds
-                or self.engine.probes_as_prologue(addr))
-
-    def _apply_seed(self, addr: int) -> str:
-        """Register one seed as a function candidate: "added", "realigned"
-        (decoded there first) or "rejected" (inside a decoded instruction).
-
-        Decode there first if the sweep stepped over it. A seed is an
-        explicit claim that a function starts at this address, and it is
-        usually the only evidence available -- seeds exist for entry points
-        that nothing in the image references. But _build_functions needs
-        instructions at the address to build a body from, and where the
-        sweep came out of phase there are none, so the seed was dropped
-        silently. Same treatment _pass_call_targets already gives a call
-        target it has to realign, and for the same reason.
-
-        A seed landing *inside* an instruction the sweep already decoded is
-        not a stream out of phase -- it is a bad seed. Accepting it
-        manufactures a boundary mid-instruction, and the new "function" then
-        clamps the end of the real one it sits in, which loses that function
-        its epilogue.
-
-        Checked before the realign test, not inside it: an earlier seed's
-        decode_at can already have laid a chain through this address, which
-        made the address look like a legitimate boundary and skipped the
-        guard entirely.
-
-        Half-Life 2 has two such slots out of 12,288, and one (0x00202C2E,
-        six bytes into a 9-byte mov) cut sub_00202BB9 short at 0x00202C31
-        instead of 0x00202D4F. That function has 250 callers, and every one
-        got back an unrestored ebx/esi/ebp/edi and a leaked frame -- which
-        drifts esp until some later `pop esi` lifts a float off the stack and
-        it gets used as a `this` pointer.
-        """
-        covering = self.engine.instruction_covering(addr)
-        if covering is not None:
-            # ...unless the seed decodes as a function prologue, in which
-            # case the sweep is the one out of phase. It drifts whenever it
-            # walks zero padding or a data table as instructions and runs off
-            # the end into real code: default.xbe's XPP section decodes
-            # 001C950600558D at 0x00069533, which swallows the `push ebp` at
-            # 0x00069538 that a tail jump targets. Rejecting that seed left
-            # the target stubbed, and the stub returned without the callee's
-            # `ret 8` -- which walked esp off by 4 and moved the loader's
-            # object pointer out from under its own vtable. A prologue is the
-            # evidence that separates the two cases: the bad HL2 seed at
-            # 0x00202C2E is six bytes into a mov and decodes as nothing of
-            # the kind.
-            #
-            # Or unless a run actually got there. A seed from
-            # tools.seed_from_log is an address the CPU called, or a thread
-            # the title started -- where execution went, not an inference
-            # from a table -- and seed_from_log only writes one that decodes
-            # as a function body. The guard exists for RTTI vtable slots,
-            # which are guesses. Halo's XPP has an init function at
-            # 0x001CF6AC that opens `cmp [flag], 0` right after a pointer
-            # table the sweep walked as code; rejecting its observed seed
-            # left the USB driver's indirect call to it unresolved.
-            if self._trust_mid_instruction_seed(addr):
-                # decode_at answers 0 when an earlier pass (the call target
-                # realign) already decoded this exact address: still a good
-                # seed (HP4 GoF 0x1B2F0, a function right after its
-                # neighbour's switch byte table).
-                if (self.engine.decode_at(addr)
-                        or addr in self.engine.instructions):
-                    self.func_detector._add_candidate(
-                        addr, 0.95, "seed_vtable_thunk")
-                    return "realigned"
-            return "rejected"
-        outcome = "added"
-        if addr not in self.engine.instructions:
-            if self.engine.decode_at(addr):
-                outcome = "realigned"
+        known = addr in self.engine.instructions
+        if self.engine.instruction_covering(addr) is not None:
+            if not (addr in self.forced_seeds or addr in self.observed_seeds
+                    or self.engine.probes_as_prologue(addr)):
+                return "refused"
+            if not self.engine.decode_at(addr) and not known:
+                return "refused"
+            outcome = "decoded"
+        elif known or not self.engine.decode_at(addr):
+            outcome = "listed"
+        else:
+            outcome = "decoded"
         self.func_detector._add_candidate(addr, 0.95, "seed_vtable_thunk")
         return outcome
 
@@ -159,7 +119,7 @@ class Disassembler:
             if json_path and cache.is_valid(self.xbe_path, json_path,
                                              self.text_only,
                                              self.extra_sections,
-                                             self.seed_functions):
+                                             self._seed_key()):
                 last_time = cache.get_last_run_time()
                 print(f"Cache hit - results unchanged (last run: "
                       f"{last_time:.1f}s)")
@@ -252,10 +212,10 @@ class Disassembler:
             realigned = 0
             mid_instruction = 0
             for addr in self.seed_functions:
-                outcome = self._apply_seed(addr)
-                if outcome == "realigned":
+                outcome = self._place_seed(addr)
+                if outcome == "decoded":
                     realigned += 1
-                elif outcome == "rejected":
+                elif outcome == "refused":
                     mid_instruction += 1
             if realigned:
                 print(f"  Realigned {realigned} seeded address(es) the sweep "
@@ -310,7 +270,7 @@ class Disassembler:
             json_path = self._find_analysis_json()
             if json_path:
                 cache.save(self.xbe_path, json_path, self.text_only, elapsed,
-                           self.extra_sections, self.seed_functions)
+                           self.extra_sections, self._seed_key())
 
             if self.verbose:
                 print(f"\n  Output written to {self.output_dir}/")

@@ -72,7 +72,9 @@ def main():
         default=None,
         metavar="JSON",
         help="JSON file with additional function entry points to seed the detector. "
-             "Format: array of objects with 'start' field (hex address string). "
+             "Format: array of objects with 'start' field (hex address string); "
+             "'force': true marks a reviewed start that is taken even inside a "
+             "decoded instruction, 'observed': true one that a run called. "
              "Use icall_targets.json from tools.recomp.icall_feedback, which holds "
              "indirect-branch targets the title was measured reaching. "
              "NOT identified_functions.json from func_id: that is inference, not "
@@ -95,10 +97,13 @@ def main():
 
         extra = [s.strip() for s in args.extra_sections.split(",")] if args.extra_sections else []
         seed_funcs = []
+        forced = set()
         observed = set()
         for _seed_path in (args.seed_functions or []):
-            _got = _load_seed_functions(_seed_path, observed)
+            _got = _load_seed_functions(_seed_path)
             seed_funcs.extend(_got)
+            forced |= _load_forced_seeds(_seed_path)
+            observed |= _load_observed_seeds(_seed_path)
             if args.verbose:
                 print(f"  Seed file {_seed_path}: {len(_got)} addresses")
         seed_funcs = sorted(set(seed_funcs))
@@ -112,6 +117,7 @@ def main():
             force=args.force,
             extra_sections=extra,
             seed_functions=seed_funcs,
+            forced_seeds=forced,
             observed_seeds=observed,
         )
         success = disassembler.run()
@@ -133,29 +139,41 @@ def main():
         sys.exit(2)
 
 
-def _load_seed_functions(path, observed=None):
-    """Load seed function addresses from a JSON file.
-
-    Entries marked "observed" (tools.seed_from_log writes them: a run
-    actually called or started a thread there) are also added to `observed`.
-    Entries written by seed_from_log before it set the field say so in their
-    note, and count too.
-    """
+def _load_seed_functions(path):
+    """Load seed function addresses from a JSON file."""
     import json
     with open(path) as f:
         data = json.load(f)
     addrs = []
     for entry in data:
         if isinstance(entry, dict) and "start" in entry:
-            addr = int(entry["start"], 16)
-            addrs.append(addr)
-            if observed is not None and (
-                    entry.get("observed")
-                    or "observed at runtime" in entry.get("note", "")):
-                observed.add(addr)
+            addrs.append(int(entry["start"], 16))
         elif isinstance(entry, int):
             addrs.append(entry)
     return addrs
+
+
+def _load_forced_seeds(path):
+    """Seeds marked "force": true -- reviewed starts the sweep's misdecode of
+    the bytes before them covers (a data table run into code), taken even
+    though they land inside an already-decoded instruction."""
+    import json
+    with open(path) as f:
+        data = json.load(f)
+    return {int(e["start"], 16) for e in data
+            if isinstance(e, dict) and "start" in e and e.get("force") is True}
+
+
+def _load_observed_seeds(path):
+    """Seeds a run called or started a thread at: "observed": true, or, in
+    entries tools.seed_from_log wrote before that field existed, a note that
+    says "observed at runtime"."""
+    import json
+    with open(path) as f:
+        data = json.load(f)
+    return {int(e["start"], 16) for e in data
+            if isinstance(e, dict) and "start" in e
+            and (e.get("observed") or "observed at runtime" in e.get("note", ""))}
 
 
 if __name__ == "__main__":
