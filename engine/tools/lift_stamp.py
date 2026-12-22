@@ -9,7 +9,8 @@
 Line 1, "inputs <sha256>": the game's seed_functions.json, lift.env and icall_caller_pop.json if any (games/<id>/), the hook declarations of its
 hooks.c as the lifter reads them (tools/recomp/manual_scan.py: the functions it defines, wraps and names; not the
 bodies), and every file of the toolkit's tools/ (Python and the data files it reads, not tests, docs or output) and
-templates/runtime/ (the register model). The toolkit is XBOXRECOMP_DIR's, as engine/tools/regen.sh uses it, else
+templates/runtime/ (the register model), the lifter's switches (SWITCHES, from the environment) and the feedback
+files it reads by default (FEEDBACK, in its output folder). The toolkit is XBOXRECOMP_DIR's, as engine/tools/regen.sh uses it, else
 engine/xboxrecomp. Line 2, "xbe <sha256>" of the program lifted ("xbe -" when not given); --check compares it only
 when --xbe is given. engine/tools/regen.sh writes the stamp after a full lift; tools/build_release.sh and
 tools/make_dmg.sh check it. Python 3.9 standard library only.
@@ -22,6 +23,10 @@ import sys
 ENGINE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 REPO = os.path.dirname(ENGINE)
 SKIP_DIRS = {"output", "__pycache__", "tests", "conformance", ".pytest_cache"}
+# The lifter's switches (tools/recomp/translator.py: registers, x87 and leaf values kept in C locals; on unless "0").
+SWITCHES = ("RECOMP_LEAF_LOCALS", "RECOMP_X87_LOCALS", "RECOMP_REG_LOCALS")
+# Feedback files tools.recomp reads by default from its own output folder (__main__.py --icall-sites).
+FEEDBACK = (os.path.join("tools", "recomp", "output", "icall_sites.json"),)
 
 
 def _toolkit():
@@ -66,6 +71,11 @@ def stamp(game, xbe=None):
     if os.path.exists(pops):
         h.update(b"icall_caller_pop.json\0" + _sha_file(pops).encode() + b"\n")
     h.update(b"hooks\0" + _hooks(tk, os.path.join(game_dir, "hooks.c")) + b"\n")
+    for name in SWITCHES:
+        h.update(("%s=%d\n" % (name, os.environ.get(name, "1") != "0")).encode())
+    for rel in FEEDBACK:
+        path = os.path.join(tk, rel)
+        h.update(rel.encode() + b"\0" + (_sha_file(path).encode() if os.path.exists(path) else b"none") + b"\n")
     for top in (os.path.join(tk, "tools"), os.path.join(tk, "templates", "runtime")):
         for path in _files(top):
             h.update(os.path.relpath(path, tk).encode() + b"\0" + _sha_file(path).encode() + b"\n")

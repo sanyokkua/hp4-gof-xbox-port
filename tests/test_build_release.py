@@ -100,6 +100,20 @@ class Relift(unittest.TestCase):
             self.assertEqual(self.build()[:2], (0, True), rel)
             self.assertEqual(self.build()[:2], (0, False), rel)
 
+    def test_the_lifters_switches_and_its_default_feedback_file_are_lift_inputs(self):
+        self.assertEqual(self.build()[:2], (0, True))
+        for name in ("RECOMP_LEAF_LOCALS", "RECOMP_X87_LOCALS", "RECOMP_REG_LOCALS"):
+            self.assertEqual(self.build(**{name: "1"})[:2], (0, False), name)     # its default
+            self.assertEqual(self.build(**{name: "0"})[:2], (0, True), name)
+            self.assertEqual(self.build(**{name: "0"})[:2], (0, False), name)
+            self.assertEqual(self.build()[:2], (0, True), name)
+        self.write("engine/xboxrecomp/tools/recomp/output/summary.json", "{}")    # the lift's own output: not an input
+        self.assertEqual(self.build()[:2], (0, False))
+        self.write("engine/xboxrecomp/tools/recomp/output/icall_sites.json", "{}")   # recomp reads it by default
+        self.assertEqual(self.build()[:2], (0, True))
+        self.append("engine/xboxrecomp/tools/recomp/output/icall_sites.json")
+        self.assertEqual(self.build()[:2], (0, True))
+
     def test_a_hook_body_docs_or_lifter_test_edit_needs_no_lift(self):
         self.build()
         self.write("games/g1/hooks.c", HOOKS.replace("    sub_00012000();\n", "    sub_00012000();  /* x */\n    eax = 1;\n"))
