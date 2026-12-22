@@ -120,7 +120,55 @@ class DiscStepOnRebuild(Base):
         env = dict(self.env, PORT_KIT=os.path.join(self.t, "kit"))
         rc, out = bash("step_disc", env)
         self.assertEqual(rc, 1)
-        self.assertTrue(out[0].startswith("ERROR ") and "Reinstall" in out[0])
+        self.assertTrue(out[-1].startswith("ERROR ") and "Remove" in out[-1], out)     # a step the player can take
+        self.assertNotIn("Reinstall", out[-1])                                       # it has no disc picker
+
+
+class ReinstallWithoutTheDisc(Base):
+    """The Reinstall button never asks for a disc: it uses the image of the first install. When that is gone (moved,
+    deleted, or never known: an install made by the 0.1.x installer), the installed game files are used, as a rebuild."""
+
+    def kit(self, check_exit=0):
+        kit, self.calls = os.path.join(self.t, "kit"), os.path.join(self.t, "calls")
+        write(self.calls)
+        for rel, code, answer in (("bin/probe", 0, '{"verdict": "ok", "game_id": "gx", "message": ""}'),
+                                  ("mac/xbe_check.py", check_exit, ""), ("mac/copy_disc.py", 0, "")):
+            write(os.path.join(kit, rel), "import sys\nopen(%r, 'a').write(%r)\nprint(%r)\nsys.exit(%d)\n"
+                  % (self.calls, os.path.basename(rel) + "\n", answer, code))
+        write(os.path.join(self.env["PORT_DATA"], "default.xbe"), "X")
+        return dict(self.env, PORT_KIT=kit, PORT_GAME="gx", PORT_MODE="reinstall")
+
+    def test_an_unknown_or_missing_disc_uses_the_installed_files(self):
+        for source in ("", os.path.join(self.t, "moved.iso"), None):
+            with self.subTest(source=source):
+                env = self.kit()
+                if source is not None:
+                    env["PORT_SOURCE"] = source
+                rc, out = bash("run_step disc; run_step copy", env)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(read(self.calls).split(), ["xbe_check.py"])      # no probe, nothing copied
+                self.assertTrue(any(l.startswith("LOG ") and "installed game files" in l for l in out), out)
+
+    def test_a_disc_that_is_still_there_is_probed_and_copied(self):
+        disc = os.path.join(self.t, "disc.iso")
+        write(disc, "d")
+        rc, out = bash("run_step disc; run_step copy", dict(self.kit(), PORT_SOURCE=disc))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(read(self.calls).split(), ["probe", "copy_disc.py"])
+
+    def test_bad_installed_files_name_a_step_the_player_can_take(self):
+        rc, out = bash("run_step disc; run_step copy", dict(self.kit(check_exit=1), PORT_SOURCE=""))
+        self.assertEqual(rc, 1)
+        self.assertTrue(out[-1].startswith("ERROR ") and "Remove" in out[-1], out)
+
+    def test_a_first_install_without_its_disc_still_fails(self):
+        env = dict(self.kit(), PORT_MODE="install", PORT_SOURCE=os.path.join(self.t, "moved.iso"))
+        write(os.path.join(env["PORT_KIT"], "bin", "probe"),
+              "print('{\"verdict\": \"unreadable\", \"message\": \"not found\"}')\n")
+        rc, out = bash("run_step disc; run_step copy", env)
+        self.assertEqual(rc, 1)
+        self.assertEqual(out[-1], "ERROR not found")
+        self.assertEqual(read(self.calls), "")
 
 
 class GameChoice(Base):

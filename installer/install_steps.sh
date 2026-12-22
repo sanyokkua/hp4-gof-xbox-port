@@ -93,10 +93,16 @@ wait_for_game() {
 
 step_disc() {
   game_running && fail "$(quit_message)"
+  # Reinstall uses the disc image of the first install and never asks for one. When it is gone (or was never known: an
+  # install the 0.1.x installer made), the installed game files do; step_copy then has nothing to copy either.
+  if [ "$PORT_MODE" = reinstall ] && [ ! -e "${PORT_SOURCE:-}" ]; then
+    echo "LOG The disc image of the first install was not found; using the installed game files."
+    PORT_MODE=rebuild
+  fi
   if [ "$PORT_MODE" = rebuild ]; then
     # the game's files are already in place: check the program the build starts from
     /usr/bin/python3 -IB "$PORT_KIT/mac/xbe_check.py" ${GAME_ARGS[@]+"${GAME_ARGS[@]}"} "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
-      fail "The game files in $PORT_DATA are missing or are not the supported disc. Choose Reinstall and pick your disc image again."
+      fail "The game files in $PORT_DATA are missing or damaged. Choose Remove (your saves are kept), then install again from your disc image."
     return 0
   fi
   # the probe already said ok when the disc was chosen; the player may have swapped the file since
