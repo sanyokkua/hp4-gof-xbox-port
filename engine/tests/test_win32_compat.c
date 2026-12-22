@@ -531,6 +531,16 @@ static void test_timer_due_times(void)
     CHECK(rem > 20 && rem <= 40);
     CHECK(WaitForSingleObject(h, 1000) == WAIT_OBJECT_0);
     CHECK(now_ms() - t0 >= 39);
+    /* due times at the ends of the range neither wrap nor fire */
+    d.QuadPart = INT64_MIN + 1;
+    CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+    d.QuadPart = INT64_MAX;
+    CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(h, 20) == WAIT_TIMEOUT);
+    d.QuadPart = 1;                                        /* 1601: long past, fires at once */
+    CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
     /* an absolute time in the past fires at once */
     d.QuadPart = (LONGLONG)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 10000000;
     CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));

@@ -1371,6 +1371,9 @@ HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, LPCWSTR 
  * now, positive an absolute FILETIME (1601 epoch). period is in ms, 0 for one-shot. Setting replaces any pending due
  * time and resets the signal; *prevSignaled (if given) gets the signal state before the call. FALSE for a handle that
  * is not a waitable timer. */
+/* Due times are kept in ns since 1970: 100 ns values are clamped to about 146 years so the ns stay in range. */
+#define WAITABLE_MAX_100NS (INT64_MAX / 200)
+
 BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled)
 {
     w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
@@ -1380,10 +1383,14 @@ BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
     if (prevSignaled) *prevSignaled = waitable_due(o);
     if (dueTime->QuadPart <= 0) {
         struct timespec now;
+        LONGLONG rel = dueTime->QuadPart < -WAITABLE_MAX_100NS ? WAITABLE_MAX_100NS : -dueTime->QuadPart;
         clock_gettime(CLOCK_REALTIME, &now);
-        due = timespec_ns(&now) - dueTime->QuadPart * 100LL;
+        due = timespec_ns(&now) + rel * 100LL;
     } else {
-        due = (dueTime->QuadPart - (LONGLONG)FILETIME_EPOCH_DIFF) * 100LL;
+        LONGLONG unix100ns = dueTime->QuadPart - (LONGLONG)FILETIME_EPOCH_DIFF;
+        if (unix100ns < 0) unix100ns = 0;                    /* before 1970: long past */
+        if (unix100ns > WAITABLE_MAX_100NS) unix100ns = WAITABLE_MAX_100NS;
+        due = unix100ns * 100LL;
     }
     o->waitable_due_time  = ns_timespec(due);
     o->waitable_period_ns = period > 0 ? (LONGLONG)period * 1000000LL : 0;
