@@ -17,7 +17,7 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools",
 
 
 class SeedIcalls(unittest.TestCase):
-    def _run(self, seeds, *logs, check="exit 0", args=()):
+    def _run(self, seeds, *logs, check="exit 0", args=(), extra_logs=()):
         with tempfile.TemporaryDirectory() as d:
             seeds_path, paths = os.path.join(d, "seed_functions.json"), []
             with open(seeds_path, "w") as f:
@@ -31,7 +31,8 @@ class SeedIcalls(unittest.TestCase):
                 f.write(f"#!/bin/bash\n{check}\n")
             os.chmod(fake, 0o755)
             env = dict(os.environ, SEEDS=seeds_path, SEEDCHECK=fake, PYTHON=sys.executable)
-            r = subprocess.run(["bash", SCRIPT, *args, "hp1", *paths], capture_output=True, text=True, env=env)
+            r = subprocess.run(["bash", SCRIPT, *args, "hp1", *paths, *extra_logs], capture_output=True, text=True,
+                               env=env)
             with open(seeds_path) as f:
                 return r, json.load(f)
 
@@ -83,6 +84,18 @@ class SeedIcalls(unittest.TestCase):
         r, seeds = self._run([dict(entry)], "[ICALL] Failed to resolve VA 0x001EE939\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(seeds, [entry])
+
+    def test_unreadable_log_fails_the_whole_run(self):
+        good = "[ICALL] Failed to resolve VA 0x001EE939\n"
+        r, seeds = self._run([], good, args=(), extra_logs=("/nonexistent/run9.log",))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("run9.log", r.stderr)
+        self.assertEqual(seeds, [])
+
+    def test_the_checker_is_told_the_targets_were_observed(self):
+        r, seeds = self._run([], self.LOG, check='[ "$1" = "--observed" ] || exit 9; exit 0')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(seeds), 2)
 
 
 if __name__ == "__main__":
