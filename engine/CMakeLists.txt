@@ -62,6 +62,10 @@ if(GAME)
 
     add_executable(${PROJECT_NAME} ${GAME_SOURCES} ${RECOMP_GEN_SOURCES})
 
+    # The guest fibers' C stacks: linked in every game, since xdk_hooks.c refers to them; used only by a game that hooks
+    # XAPI's SwitchToFiber and DeleteFiber (src/xdk/xdk_hooks.h).
+    target_sources(${PROJECT_NAME} PRIVATE src/xdk/host_fiber.c)
+
     target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
     # The Mac host. Run lifted game code on a worker so the macOS main thread can service SDL.
@@ -165,6 +169,10 @@ add_test(NAME xapi_devices COMMAND test_xapi_devices)
 add_executable(test_win32_compat tests/test_win32_compat.c)
 target_link_libraries(test_win32_compat PRIVATE platform)
 add_test(NAME win32_compat COMMAND test_win32_compat)
+# host_fiber: each guest fiber on its own C stack (XAPI SwitchToFiber).
+add_executable(test_host_fiber tests/test_host_fiber.c src/xdk/host_fiber.c)
+target_include_directories(test_host_fiber PRIVATE src)
+add_test(NAME host_fiber COMMAND test_host_fiber)
 # Guest kernel (own code): the guest ticket lock, dispatch lock, kernel depth, thread table, deferred start;
 # and the timer table, vblank hold, contiguous arena and device bus.
 add_executable(test_guest_sched tests/test_guest_sched.c ${XBOXRECOMP_DIR}/src/kernel/guest_sched.c)

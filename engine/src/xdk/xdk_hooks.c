@@ -5,6 +5,7 @@
  * same here; what changed is that the addresses come from the game. */
 #define RECOMP_GENERATED_CODE 1   /* the register names (eax, esp, ...) as in a game's hooks.c */
 #include "xdk/xdk_hooks.h"
+#include "xdk/host_fiber.h"
 #include "xdk/xapi_devices.h"
 
 #include <stdio.h>
@@ -234,6 +235,42 @@ void xdk_d3d_dac_palette(void (*gen)(void))
         fprintf(stderr, "[xdk] DAC palette: r %u/%u/%u g %u/%u/%u b %u/%u/%u (in 0/128/255)\n",
                 rgb[0], rgb[128], rgb[255], rgb[256], rgb[384], rgb[511], rgb[512], rgb[640], rgb[767]);
     }
+    gen();
+}
+
+/* ---- XAPI fibers (xdk_hooks.h) ---- */
+static void fiber_start(uint32_t va)
+{
+    recomp_func_t fn = recomp_lookup(va);
+    if (!fn) {
+        fprintf(stderr, "[fiber] start address 0x%08X is not lifted code\n", va);
+        abort();
+    }
+    fn();   /* XAPI's thunk: calls the fiber routine, then ends the thread; never comes back here */
+    fprintf(stderr, "[fiber] start thunk 0x%08X returned\n", va);
+    abort();
+}
+
+void xdk_fiber_switch(const XdkAddrs *a, void (*gen)(void))
+{
+    uint32_t to = MEM32(esp + 4);
+    uint32_t slots = MEM32(XBOX_FS_BASE + 4), from;
+
+    from = MEM32(MEM32(slots + MEM32(a->fiber_tls_index) * 4) + 0xC);
+    gen();
+    /* The lifted body popped the target's ebp into its own local; it is the word under the return address. */
+    g_ebp = g_seh_ebp = MEM32(esp - 12);
+    /* The guest now runs `to`: its registers and stack are restored and its `ret 4` popped the address it resumes
+     * at, 8 bytes below esp. For a fiber that ran before, that is the instruction after its own SwitchToFiber call,
+     * whose C frame waits in host_fiber_switch; a new one starts there. */
+    if (host_fiber_switch(from, to, fiber_start, MEM32(esp - 8)) != 0)
+        abort();
+}
+
+void xdk_fiber_delete(void (*gen)(void))
+{
+    uint32_t fiber = MEM32(esp + 4);
+    host_fiber_forget(fiber);   /* first: once the guest has freed it, another thread's new fiber can get its address */
     gen();
 }
 
