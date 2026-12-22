@@ -65,17 +65,16 @@ def build(with_data_pointer=True):
     code += struct.pack("<III", s + 22, s + 28, s + 34)          # s+40 JT
     code += b"\x00\x01\x01"                                      # s+52 IDX
     t = TEXT + len(code)                                         # s+55
-    jt_t = t + 34
+    jt_t = t + 32
     code += b"\x83\xc0\xfe"                                      # add eax, -2
-    code += b"\x83\xf8\x02"                                      # cmp eax, 2
-    code += b"\x77\x17"                                          # ja default (t+31)
-    code += b"\x0f\xb6\xc0"                                      # t+8  movzx eax, al
-    code += b"\x90"                                              # t+11 nop
-    code += b"\xff\x24\x85" + struct.pack("<I", jt_t)            # t+12 jmp dword ptr [eax*4 + JT_T]
-    code += b"\xb8\x05\x00\x00\x00\xc3"                          # t+19 arm0
-    code += b"\xb8\x00\x06\x00\x00\xc3"                          # t+25 arm1
-    code += b"\x33\xc0\xc3"                                      # t+31 default
-    code += struct.pack("<III", t + 19, t + 25, t + 31)          # t+34 JT_T
+    code += b"\x83\xf8\x05"                                      # cmp eax, 5   (the sweep: 05 = add eax, imm32)
+    code += b"\x77\x13"                                          # ja default (t+27)
+    code += b"\xff\x24\x85" + struct.pack("<I", jt_t)            # t+8  jmp dword ptr [eax*4 + JT_T]
+    code += b"\xb8\x05\x00\x00\x00\xc3"                          # t+15 arm0
+    code += b"\xb8\x00\x06\x00\x00\xc3"                          # t+21 arm1
+    code += b"\x33\xc0\xc3"                                      # t+27 default
+    code += b"\x8b\xff"                                          # t+30 mov edi, edi (aligns the table)
+    code += struct.pack("<6I", *([t + 15, t + 21] * 3))          # t+32 JT_T
     code += b"\xcc" * 2
     a = TEXT + len(code)
     code += b"\x56" + b"\xe8" + rel32(a + 1, t) + b"\x5e\xc3"    # A
@@ -86,7 +85,7 @@ def build(with_data_pointer=True):
     code += b"\xc3"
     code += b"\xcc" * (SIZE - len(code))
     data = struct.pack("<I", b if with_data_pointer else 0) + bytes(SIZE - 4)
-    return bytes(code), data, dict(s=s, t=t, a=a, b=b, arms=(t + 19, t + 25, t + 31), jt_t=jt_t)
+    return bytes(code), data, dict(s=s, t=t, a=a, b=b, arms=(t + 15, t + 21, t + 27), jt_t=jt_t)
 
 
 def image(code, data):
@@ -98,7 +97,7 @@ def image(code, data):
     return BinaryImage("synthetic", raw, BASE, 0x2000 + SIZE, TEXT, 0, sections)
 
 
-def detect(with_data_pointer=True):
+def detect(with_data_pointer=True, seed=False):
     code, data, at = build(with_data_pointer)
     img = image(code, data)
     engine = DisasmEngine(img)
@@ -106,6 +105,9 @@ def detect(with_data_pointer=True):
     engine.linear_sweep(text)
     engine.resync_jump_tables()
     det = FunctionDetector(engine, img, XRefTracker(), LabelManager())
+    if seed:                                              # as disasm.py applies an observed seed
+        engine.decode_at(at["t"])
+        det._add_candidate(at["t"], 0.95, "seed_vtable_thunk")
     det.detect_all([text])
     return det, engine, at
 
@@ -139,6 +141,18 @@ def test_a_function_reached_by_calls_from_real_code_is_kept():
     assert det.functions[at["s"]].end == at["s"] + 37
 
 
+def test_a_seeded_start_gets_its_arms_too():
+    # GoF's port seeds 0x1B2F0. The seed kept the start, but its arms stayed under the bad decode and the jump to
+    # its default arm made an alias running over its table (bytes decoded as code): the body ended at its dispatch.
+    det, engine, at = detect(seed=True)
+    t = at["t"]
+    assert t in det.functions
+    assert det.functions[t].end >= at["arms"][-1] + 3, hex(det.functions[t].end)
+    for arm in at["arms"]:
+        assert arm not in det.functions, hex(arm)
+    assert at["jt_t"] in engine.jump_tables
+
+
 def test_a_target_called_only_from_data_is_still_dropped():
     # Without the data pointer B is never a function: A's only caller is outside every function, so A is a body
     # decoded out of data, and T's callers are all data. T stays dropped and the sweep's decode stays.
@@ -152,7 +166,8 @@ GOF_XBE = os.environ.get("GOF_XBE", "")
 
 
 @pytest.mark.skipif(not os.path.isfile(GOF_XBE), reason="set GOF_XBE to Harry Potter GoF (Xbox, USA) default.xbe")
-def test_gof_0x1b2f0(tmp_path):
+@pytest.mark.parametrize("seed", [False, True])          # the port seeds it (observed)
+def test_gof_0x1b2f0(tmp_path, seed):
     import subprocess
     from tools.disasm.loader import load_image
     analysis = tmp_path / "analysis.json"
@@ -165,6 +180,9 @@ def test_gof_0x1b2f0(tmp_path):
         engine.linear_sweep(sec)
     engine.resync_jump_tables()
     det = FunctionDetector(engine, img, XRefTracker(), LabelManager())
+    if seed:
+        engine.decode_at(0x1B2F0)
+        det._add_candidate(0x1B2F0, 0.95, "seed_vtable_thunk")
     det.detect_all(sections)
     f = det.functions.get(0x1B2F0)
     assert f is not None

@@ -388,8 +388,9 @@ class DisasmEngine:
 
         For a function start the evidence proves (a rel32 call from real code) where the sweep decoded data before it
         and ran into its first bytes. From `entry`, following fall-through, branches forward within `span` and the
-        arms of each switch table (measured as resync_jump_tables does, and registered), each instruction replaces
-        the decoded instructions it overlaps -- where may_discard(insn) allows; a path stops at one it does not.
+        arms of each switch table (measured and registered as resync_jump_tables does, see _claim_table), each
+        instruction replaces the decoded instructions it overlaps -- where may_discard(insn) allows; a path stops at
+        one it does not.
         Returns the claimed instruction starts, or None (nothing changed) when `entry` itself conflicts with an
         instruction that may not be discarded.
         """
@@ -425,23 +426,22 @@ class DisasmEngine:
                 if insn.is_branch and insn.jump_target is not None:
                     work.append(insn.jump_target)
                 if insn.jump_table is not None:
-                    work.extend(self._claim_table(insn.jump_table, may_discard))
+                    work.extend(self._claim_table(insn.jump_table))
                 if insn.is_terminator:
                     break
         return claimed
 
-    def _claim_table(self, tbl: int, may_discard) -> List[int]:
-        """The arms of the jump table at `tbl`, registering it (and dropping what was decoded over it) if new."""
+    def _claim_table(self, tbl: int) -> List[int]:
+        """The arms of the jump table at `tbl`, registering it if new. What was decoded over it goes, as in
+        resync_jump_tables: a measured table read by a claimed dispatch is data, whatever covered it (GoF's 0x1B328
+        lay under an alias that a jump to the switch's default arm made while the switch had no body)."""
         end = self.jump_tables.get(tbl) or self._measure_table(tbl)
         if not end:
             return []
         if tbl not in self.jump_tables:
-            over = [i for i in self._overlapping(tbl, end - tbl)] + (
-                [self.instructions[tbl]] if tbl in self.instructions else [])
-            if not all(may_discard(i) for i in over):
-                return []
-            for i in over:
-                del self.instructions[i.address]
+            for insn in self._overlapping(tbl, end - tbl):
+                del self.instructions[insn.address]
+            self.instructions.pop(tbl, None)
             self._sorted_addrs = None
             self.jump_tables[tbl] = end
         return self.jump_table_entries(tbl)
