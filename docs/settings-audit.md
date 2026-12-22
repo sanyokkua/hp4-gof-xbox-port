@@ -50,7 +50,7 @@ campsite segment, step logs as above:
 | Row | Default | Status | Evidence |
 |---|---|---|---|
 | Display mode | Full Screen | proven (shared) | the kit's host |
-| Resolution Scale | the display's best step | partly | 1x surface measured 640x480 (pitch 2560); steps sharpen the picture; the smooth cap is not measured yet |
+| Resolution Scale | the display's best step, at most 3x | partly | 1x surface measured 640x480 (pitch 2560); logic identical at 1x and 4x. Smooth cap under the game lock (2026-12-22, campsite in play by the fire, 4:3, seeded route): 1x/2x 60.0 fps (worst frame 17 ms), 3x 59.9 (min 59, worst 33 ms), 4x 50.0 (min 42), 5x 29.6, 6x 21.1; 7x and 8x did not reach play in 110 s. **Mac not quiet**: load 6-11 with no other game running (an HP3 tool at 121% CPU, a Futurama python at 100%). Missing: a quiet repeat with walking |
 | Picture | 4:3 | partly | 16:9: the projection's aspect (0xAF460, render camera only) and the culling aspect (0x2C6D5C) widened, the game-side camera manager stock; HUD portraits and bars at the edges, menus, the pause panel and character select 4:3 in the middle (shots at 16:9); logic identical over 847 steps. Missing: Screen at 16:10, other levels' HUD, the default (stays 4:3 until the owner's play test) |
 | Show FPS, FPS Corner, FPS Size | Off | proven (shared) | the kit's counter |
 | Anti-Aliasing | On | proven | logic identical; edges smoother at 2x |
