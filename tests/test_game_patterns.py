@@ -74,6 +74,14 @@ class GamePatterns(unittest.TestCase):
             self.skipTest("running as root")
         self.assert_refused("games/gx/game.json")
 
+    def test_a_game_folder_that_cannot_be_listed_or_searched(self):
+        self.game("gy", {"copy": ["x"], "data_files": []})
+        folder = os.path.join(self.repo, "games", "gy")
+        self.addCleanup(os.chmod, folder, 0o755)
+        for mode in (0, 0o644, 0o311):           # nothing, list but not enter, enter but not list
+            os.chmod(folder, mode)
+            self.assert_refused("games/gy")
+
     def test_no_games_folder_or_no_game(self):
         games = os.path.join(self.repo, "games")
         os.chmod(games, 0)

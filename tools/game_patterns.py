@@ -7,7 +7,7 @@ scripts hold no game's names.
 
     /usr/bin/python3 -IB tools/game_patterns.py [repo]   ->  "top <name>" lines, then "data <pattern>" lines
 
-Fails closed (exit 1, the reason on stderr): no readable games/ folder, no game, a games/<id>/ with a build target
+Fails closed (exit 1, the reason on stderr): no readable games/ folder or games/<id>/ folder, no game, a games/<id>/ with a build target
 (game.cmake) but no game.json, a game.json that cannot be read or parsed, or one without both keys as lists of
 non-empty strings. Python 3.9 standard library only.
 """
@@ -37,12 +37,18 @@ def load(repo):
     top, data, found = set(), set(), 0
     for gid in ids:
         folder = os.path.join(games, gid)
-        if not os.path.isdir(folder):
-            continue
+        if not os.path.isdir(folder) and not os.path.islink(folder) and os.path.exists(folder):
+            continue                                    # a file next to the game folders
+        try:
+            names = os.listdir(folder)                  # a folder that cannot be listed may hide a game.json
+            if not os.access(folder, os.X_OK):
+                raise PermissionError(13, "cannot be entered")
+        except OSError as e:
+            raise PatternError("games/%s: cannot be read (%s)" % (gid, e.strerror))
         rel = "games/%s/game.json" % gid
         path = os.path.join(folder, "game.json")
-        if not os.path.exists(path):
-            if os.path.exists(os.path.join(folder, "game.cmake")):
+        if "game.json" not in names:
+            if "game.cmake" in names:
                 raise PatternError("%s: missing (games/%s has a build target)" % (rel, gid))
             continue
         try:

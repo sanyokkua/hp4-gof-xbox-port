@@ -82,6 +82,42 @@ class PublishCheck(unittest.TestCase):
                            text=True)
         return r.returncode, r.stdout + r.stderr
 
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.root] + list(args), check=True, capture_output=True)
+
+    def test_what_is_staged_is_checked_not_the_working_copy(self):
+        self.write("games/gx/game.json", json.dumps({"copy": ["art"], "data_files": ["*.pak"]}))
+        home = os.path.expanduser("~")
+        self.write("notes.txt", "see " + home + "/x\n")
+        self.git("add", "notes.txt")
+        self.write("notes.txt", "clean\n")                  # the working copy is clean, the index is not
+        code, fails = self.check()
+        self.assertEqual(code, 1)
+        self.assertTrue(any("notes.txt" in l and "home path" in l for l in fails), fails)
+        self.git("add", "notes.txt")
+        self.write("notes.txt", "see " + home + "/y\n")     # not staged: not what git would publish
+        self.assertEqual(self.check(), (0, []))
+        self.write("notes.txt", "see " + home + "/z\n")
+        self.git("add", "notes.txt")
+        os.remove(os.path.join(self.root, "notes.txt"))      # gone from the working copy, still staged: still checked
+        self.assertEqual(self.check()[0], 1)
+        self.git("rm", "-q", "--cached", "notes.txt")
+        self.write("big.txt", "a" * 10)
+        self.git("add", "big.txt")
+        with open(os.path.join(self.root, "big.txt"), "w") as f:
+            f.write("a" * 2_000_001)                         # large in the working copy only
+        self.assertEqual(self.check(), (0, []))
+
+    def test_a_file_that_cannot_be_read_fails_the_check(self):
+        self.write("games/gx/game.json", json.dumps({"copy": ["art"], "data_files": ["*.pak"]}))
+        self.write("new.txt", "x")                           # not yet added: its working copy is checked
+        path = os.path.join(self.root, "new.txt")
+        os.chmod(path, 0)
+        self.addCleanup(lambda: os.path.exists(path) and os.chmod(path, 0o644))
+        code, out = self.check_all()
+        self.assertEqual(code, 1)
+        self.assertIn("new.txt", out)
+
     def test_the_shared_script_names_no_game_folder(self):
         with open(os.path.join(REPO, "tools", "publish_check.sh")) as f:
             text = f.read()
