@@ -459,6 +459,9 @@ extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
 extern BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns);
 /* Test hook: called with no lock held each time a wait on a timer wakes from its sleep, before it re-tests. */
 extern void (*w32_test_timer_wake_hook)(void);
+/* Due time in NT form (negative relative, positive absolute against system_time(), both in 100 ns). */
+extern BOOL w32_waitable_timer_set_ex(HANDLE h, LONGLONG due100ns, LONGLONG (*system_time)(void), LONG period,
+                                      int *prevSignaled);
 
 static LONGLONG now_ms(void)
 {
@@ -660,14 +663,14 @@ static void test_timer_set_cancel_state(void)
 
 /* A thread blocked on a periodic synchronization timer wakes once per period at most (the guest tick-thread
  * pattern): ~20 wakes in 205 ms at 100 Hz, never more. */
-static HANDLE        s_tick_timer;
-static volatile LONG s_ticks, s_tick_stop;
+static HANDLE     s_tick_timer;
+static atomic_int s_ticks, s_tick_stop;
 static DWORD WINAPI ticker(LPVOID p)
 {
     (void)p;
-    while (!s_tick_stop)
+    while (!atomic_load(&s_tick_stop))
         if (WaitForSingleObject(s_tick_timer, 200) == WAIT_OBJECT_0)
-            InterlockedIncrement(&s_ticks);
+            atomic_fetch_add(&s_ticks, 1);
     return 0;
 }
 
@@ -677,71 +680,125 @@ static void test_timer_tick_thread(void)
     HANDLE th;
     LONG n;
     s_tick_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
-    s_ticks = 0; s_tick_stop = 0;
+    atomic_store(&s_ticks, 0);
+    atomic_store(&s_tick_stop, 0);
     CHECK(SetWaitableTimer(s_tick_timer, &d, 10, NULL, NULL, FALSE));
     th = CreateThread(NULL, 0, ticker, NULL, 0, NULL);
     usleep(205000);
-    n = s_ticks;
-    s_tick_stop = 1;
+    n = atomic_load(&s_ticks);
+    atomic_store(&s_tick_stop, 1);
     WaitForSingleObject(th, INFINITE);
     CloseHandle(th);
     CloseHandle(s_tick_timer);
     CHECK(n >= 10 && n <= 21);
 }
 
-/* A set that comes after the old due time passed, but before a waiter blocked on that due time has re-tested: the
- * expiration belongs to the old arming, so it releases the waiter (NT), and PreviousState reports it. The hook holds
- * the woken waiter outside the lock until the set is done, which forces that order. */
+/* A set that comes after the old due time passed, but before the waiters blocked on that due time have re-tested:
+ * the expiration belongs to the old arming, so it releases them (NT): one waiter per expiration for a synchronization
+ * timer, every waiter blocked then for a notification timer. PreviousState reports it. The hook holds each waiter
+ * woken at or after the hold time outside the lock until the test lets go, which forces that order; an earlier wake
+ * (spurious, or the broadcast of the first set) passes through. */
+#define REARM_MAX 2
 static HANDLE     s_rearm_timer;
-static atomic_int s_rearm_in_hook, s_rearm_set_done, s_rearm_result;
+static atomic_int s_rearm_ready, s_rearm_held, s_rearm_go, s_rearm_result[REARM_MAX];
+static _Atomic LONGLONG s_rearm_hold_from;               /* now_ms() from which wakes are held; 0 = none */
 
 static void rearm_hook(void)
 {
-    int expect = 0;
-    if (!atomic_compare_exchange_strong(&s_rearm_in_hook, &expect, 1))
-        return;                                            /* only the first wake is held */
-    while (!atomic_load(&s_rearm_set_done))
+    LONGLONG from = atomic_load(&s_rearm_hold_from);
+    if (!from || now_ms() < from || atomic_load(&s_rearm_go))
+        return;
+    atomic_fetch_add(&s_rearm_held, 1);
+    while (!atomic_load(&s_rearm_go))
         usleep(1000);
 }
 
 static DWORD WINAPI rearm_waiter(LPVOID p)
 {
-    (void)p;
-    atomic_store(&s_rearm_result, (int)WaitForSingleObject(s_rearm_timer, 1500));
+    int i = (int)(intptr_t)p;
+    atomic_fetch_add(&s_rearm_ready, 1);
+    atomic_store(&s_rearm_result[i], (int)WaitForSingleObject(s_rearm_timer, 3000));
     return 0;
 }
 
-static void rearm_case(BOOL manual)
+static int wait_until(atomic_int *v, int n)
 {
-    LARGE_INTEGER d = rel_ms(50);
-    HANDLE th;
-    int prev = -1, i;
+    int i;
+    for (i = 0; i < 3000 && atomic_load(v) < n; i++)
+        usleep(1000);
+    return atomic_load(v) >= n;
+}
+
+/* waiters threads blocked; cycles expire+set rounds before any of them resumes */
+static void rearm_case(BOOL manual, int waiters, int cycles)
+{
+    LARGE_INTEGER d;
+    HANDLE th[REARM_MAX];
+    int prev, i, c;
     s_rearm_timer = CreateWaitableTimerW(NULL, manual, NULL);
-    atomic_store(&s_rearm_in_hook, 0);
-    atomic_store(&s_rearm_set_done, 0);
-    atomic_store(&s_rearm_result, -1);
+    atomic_store(&s_rearm_ready, 0);
+    atomic_store(&s_rearm_held, 0);
+    atomic_store(&s_rearm_go, 0);
+    atomic_store(&s_rearm_hold_from, 0);
+    for (i = 0; i < waiters; i++)
+        atomic_store(&s_rearm_result[i], -1);
     w32_test_timer_wake_hook = rearm_hook;
+    for (i = 0; i < waiters; i++)
+        th[i] = CreateThread(NULL, 0, rearm_waiter, (LPVOID)(intptr_t)i, 0, NULL);
+    CHECK(wait_until(&s_rearm_ready, waiters));         /* the workers run before the timer is armed */
+    usleep(20000);                                       /* and are blocked in the wait */
+    atomic_store(&s_rearm_hold_from, now_ms() + 50);
+    d = rel_ms(50);
     CHECK(SetWaitableTimer(s_rearm_timer, &d, 0, NULL, NULL, FALSE));
-    th = CreateThread(NULL, 0, rearm_waiter, NULL, 0, NULL);
-    for (i = 0; i < 2000 && !atomic_load(&s_rearm_in_hook); i++)
-        usleep(1000);                                      /* the waiter woke at the due time and is held */
-    CHECK(atomic_load(&s_rearm_in_hook));
-    d = rel_ms(5000);
-    CHECK(w32_waitable_timer_set(s_rearm_timer, &d, 0, &prev));
-    CHECK(prev == 1);                                      /* the old arming had expired */
-    atomic_store(&s_rearm_set_done, 1);
-    WaitForSingleObject(th, INFINITE);
-    CloseHandle(th);
+    CHECK(wait_until(&s_rearm_held, waiters));          /* every waiter woke at the due time and is held */
+    for (c = 0; c < cycles; c++) {
+        if (c > 0) usleep(80000);                        /* the 30 ms arming below has expired */
+        d = rel_ms(c + 1 < cycles ? 30 : 5000);
+        prev = -1;
+        CHECK(w32_waitable_timer_set(s_rearm_timer, &d, 0, &prev));
+        CHECK(prev == 1);                                /* the old arming had expired */
+    }
+    atomic_store(&s_rearm_go, 1);
+    for (i = 0; i < waiters; i++) {
+        WaitForSingleObject(th[i], INFINITE);
+        CloseHandle(th[i]);
+        CHECK(atomic_load(&s_rearm_result[i]) == (int)WAIT_OBJECT_0);   /* released by an old expiration */
+    }
     w32_test_timer_wake_hook = NULL;
-    CHECK(atomic_load(&s_rearm_result) == (int)WAIT_OBJECT_0);   /* released by the old expiration */
-    CHECK(WaitForSingleObject(s_rearm_timer, 0) == WAIT_TIMEOUT);  /* the new arming is not due */
+    CHECK(WaitForSingleObject(s_rearm_timer, 0) == WAIT_TIMEOUT);       /* the last arming is not due */
     CloseHandle(s_rearm_timer);
 }
 
 static void test_timer_rearm_releases_waiter(void)
 {
-    rearm_case(TRUE);
-    rearm_case(FALSE);
+    rearm_case(TRUE, 1, 1);
+    rearm_case(FALSE, 1, 1);
+    rearm_case(TRUE, 2, 1);      /* notification: one expiration releases every waiter blocked then */
+    rearm_case(FALSE, 2, 2);     /* synchronization: two expirations, two waiters, both before either resumes */
+}
+
+/* A source clock that stands still, so a due time against it is exact. */
+static LONGLONG fixed_clock(void) { return 300000000000000000LL; }
+
+/* 200 years and 37 ms before the source clock's now, 100 ms period: fires at once, and the grid of that due time
+ * puts the next deadline 63 ms from now (exact modular arithmetic; a clamped due time would lose the phase). */
+static void test_timer_far_past_grid(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, FALSE, NULL);
+    LONGLONG due = fixed_clock() - 63115200000000000LL - 37 * 10000, rem;
+    CHECK(w32_waitable_timer_set_ex(h, due, fixed_clock, 100, NULL));
+    rem = timer_remaining_ms(h);
+    CHECK(rem >= 58 && rem <= 63);
+    CHECK(WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(h, 0) == WAIT_TIMEOUT);
+    /* relative and absolute through the same entry: -30 ms relative; an absolute 30 ms ahead of the source clock */
+    CHECK(w32_waitable_timer_set_ex(h, -30 * 10000, fixed_clock, 0, NULL));
+    rem = timer_remaining_ms(h);
+    CHECK(rem >= 25 && rem <= 30);
+    CHECK(w32_waitable_timer_set_ex(h, fixed_clock() + 30 * 10000, fixed_clock, 0, NULL));
+    rem = timer_remaining_ms(h);
+    CHECK(rem >= 25 && rem <= 30);
+    CloseHandle(h);
 }
 
 /* An absolute due time in the past fires at once; its period grid starts from that due time: 250 ms ago with a
@@ -785,6 +842,7 @@ int main(void)
     test_timer_rearm_releases_waiter();
     test_timer_past_absolute_period();
     test_timer_never();
+    test_timer_far_past_grid();
     test_registry();
     test_held_fd();
     test_delete_on_close();

@@ -257,6 +257,12 @@ typedef enum { K_EVENT, K_SEM, K_MUTEX, K_THREAD, K_TIMER, K_HEAP,
 
 #define W32_MAX_APC 16
 
+/* A thread blocked on a waitable timer; a set that re-arms over an expiration it has not seen yet releases it. */
+struct timer_waiter {
+    struct timer_waiter *next;
+    int                  released;
+};
+
 typedef struct w32_object {
     w32_kind        kind;
     LONG            refcount;       /* open handles + references in use (obj_get) */
@@ -311,9 +317,7 @@ typedef struct w32_object {
     LONGLONG        waitable_period_ns;  /* 0 = one-shot */
     int             waitable_triggered;  /* the signal state */
     int             waitable_armed;      /* a due time is pending */
-    int             waitable_waiters;    /* threads blocked in a single-object wait on it now */
-    unsigned        waitable_fire_seq;   /* bumped when a set re-arms over an expiration blocked waiters had not taken */
-    int             waitable_fire_left;  /* waits that expiration may still release */
+    struct timer_waiter *waitable_list;  /* threads blocked in a single-object wait on it now, oldest first */
 
     /* file mapping / fd-backed file handle */
     int             fd;
@@ -675,12 +679,34 @@ static int drain_apcs(void)
 
 #define WAITABLE_NEVER INT64_MAX
 
+/* Saturating int64 arithmetic for the timer math: a deadline past the range is WAITABLE_NEVER. */
+static LONGLONG sat_add(LONGLONG a, LONGLONG b)
+{
+    LONGLONG r;
+    return __builtin_add_overflow(a, b, &r) ? (b > 0 ? INT64_MAX : INT64_MIN) : r;
+}
+
+static LONGLONG sat_mul(LONGLONG a, LONGLONG b)
+{
+    LONGLONG r;
+    return __builtin_mul_overflow(a, b, &r) ? ((a < 0) != (b < 0) ? INT64_MIN : INT64_MAX) : r;
+}
+
 /* Timers run on the monotonic clock: a step of the host's wall clock moves no armed timer. */
 static LONGLONG mono_ns(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (LONGLONG)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+/* The first point of the grid due + k * period that lies after t, for due <= t, without forming t - due (which can
+ * overflow): (t - due) mod period from the two remainders. */
+static LONGLONG grid_after(LONGLONG due, LONGLONG t, LONGLONG period)
+{
+    LONGLONG r = (t % period - due % period) % period;
+    if (r < 0) r += period;
+    return sat_add(t, period - r);
 }
 
 /* Brings a waitable timer up to now and returns its signal state. Once the due time passes the timer is signalled;
@@ -690,17 +716,15 @@ static LONGLONG mono_ns(void)
  * signalled timer that expires again stays signalled once, as in the NT kernel. Caller holds o->lock. */
 static int waitable_due(w32_object *o)
 {
-    LONGLONG t, k, p = o->waitable_period_ns;
+    LONGLONG t;
     if (!o->waitable_armed || o->waitable_due_ns == WAITABLE_NEVER) return o->waitable_triggered;
     t = mono_ns();
     if (t < o->waitable_due_ns) return o->waitable_triggered;
     o->waitable_triggered = 1;
-    if (p <= 0) {
+    if (o->waitable_period_ns <= 0)
         o->waitable_armed = 0;
-        return 1;
-    }
-    k = (t - o->waitable_due_ns) / p + 1;
-    o->waitable_due_ns = k > (WAITABLE_NEVER - o->waitable_due_ns) / p ? WAITABLE_NEVER : o->waitable_due_ns + k * p;
+    else
+        o->waitable_due_ns = grid_after(o->waitable_due_ns, t, o->waitable_period_ns);
     return 1;
 }
 
@@ -730,7 +754,7 @@ static DWORD wait_single(w32_object *o, DWORD ms)
     DWORD result = WAIT_OBJECT_0;
     unsigned seq0 = o->pulse_seq;   /* pulses after this point may satisfy the wait */
     unsigned set0 = 0;              /* the event's set count when this wait blocked */
-    unsigned fire0 = o->waitable_fire_seq;   /* a re-arm after this point may release the wait */
+    struct timer_waiter me = { NULL, 0 };   /* on the timer's list while this wait is blocked */
     int counted = 0, pulsed = 0;
 
     for (;;) {
@@ -750,10 +774,8 @@ static DWORD wait_single(w32_object *o, DWORD ms)
             break;
         case K_WAITABLE_TIMER:
             ready = waitable_due(o);
-            if (!ready && o->waitable_fire_seq != fire0 && o->waitable_fire_left > 0) {
-                o->waitable_fire_left--;    /* the expiration a set re-armed over */
+            if (!ready && me.released)      /* the expiration a set re-armed over */
                 ready = pulsed = 1;
-            }
             break;
         default:       ready = 1; break;
         }
@@ -765,7 +787,9 @@ static DWORD wait_single(w32_object *o, DWORD ms)
             counted = 1;
         }
         if (o->kind == K_WAITABLE_TIMER && !counted) {
-            o->waitable_waiters++;
+            struct timer_waiter **pp = &o->waitable_list;
+            while (*pp) pp = &(*pp)->next;
+            *pp = &me;                      /* oldest first */
             counted = 1;
         }
 
@@ -809,8 +833,11 @@ static DWORD wait_single(w32_object *o, DWORD ms)
 
     if (counted && o->kind == K_EVENT)
         o->event_waiters--;
-    if (counted && o->kind == K_WAITABLE_TIMER)
-        o->waitable_waiters--;
+    if (counted && o->kind == K_WAITABLE_TIMER) {
+        struct timer_waiter **pp = &o->waitable_list;
+        while (*pp != &me) pp = &(*pp)->next;
+        *pp = me.next;
+    }
     if (result == WAIT_OBJECT_0) {
         switch (o->kind) {
         /* A pulse leaves the event unsignaled; only a set state is consumed. */
@@ -1414,55 +1441,69 @@ static w32_object *timer_get(HANDLE h)
     return o;
 }
 
-/* Delays past this many 100 ns (about 146 years) either way are clamped, so the ns arithmetic stays in range. */
-#define WAITABLE_MAX_100NS (INT64_MAX / 200)
-
-/* Arms a waitable timer (NtSetTimerEx / KeSetTimerEx semantics) to fire delay100ns from now (negative: that long ago,
- * so it fires at once and a period's grid starts from that time). period is in ms, 0 for one-shot. Setting replaces
- * any pending due time and resets the signal; *prevSignaled (if given) gets the signal state before the call. An
- * expiration of the old arming that threads already blocked on the timer have not taken yet still releases them (one
- * for a synchronization timer, all for a notification timer): it came before the set. FALSE for a handle that is not a
- * waitable timer. */
-BOOL w32_waitable_timer_set_in(HANDLE h, LONGLONG delay100ns, LONG period, int *prevSignaled)
+/* Arms a waitable timer (NtSetTimerEx / KeSetTimerEx semantics). due100ns in NT form: negative is relative to now,
+ * positive absolute against system_time() (100 ns since 1601: the guest's KeQuerySystemTime, or the host FILETIME).
+ * The source clock is read once, with the monotonic one, back to back under the timer's lock, and the deadline kept
+ * on the monotonic clock. A due time in the past fires at once, and a period's grid counts on from it exactly. period
+ * is in ms, 0 for one-shot. Setting replaces any pending due time and resets the signal; *prevSignaled (if given) gets
+ * the signal state before the call. An expiration of the old arming that blocked threads have not taken yet still
+ * releases them, as it came before the set: the oldest blocked waiter not yet released for a synchronization timer,
+ * every blocked waiter for a notification timer; a release stays with its waiter across later sets. FALSE for a
+ * handle that is not a waitable timer. */
+BOOL w32_waitable_timer_set_ex(HANDLE h, LONGLONG due100ns, LONGLONG (*system_time)(void), LONG period,
+                               int *prevSignaled)
 {
     w32_object *o = timer_get(h);
-    LONGLONG now, due;
+    LONGLONG now, delay, p = period > 0 ? (LONGLONG)period * 1000000LL : 0, due;
     int s;
     if (!o) return FALSE;
-    if (delay100ns < -WAITABLE_MAX_100NS) delay100ns = -WAITABLE_MAX_100NS;
     pthread_mutex_lock(&o->lock);
     s = waitable_due(o);
     if (prevSignaled) *prevSignaled = s;
-    if (s && o->waitable_waiters > 0) {
-        o->waitable_fire_seq++;
-        o->waitable_fire_left = o->waitable_manual_reset ? o->waitable_waiters : 1;
+    if (s) {
+        struct timer_waiter *w;
+        for (w = o->waitable_list; w; w = w->next)
+            if (!w->released) {
+                w->released = 1;
+                if (!o->waitable_manual_reset) break;
+            }
     }
     now = mono_ns();
-    due = delay100ns > (WAITABLE_NEVER - now) / 100 ? WAITABLE_NEVER : now + delay100ns * 100;
+    if (due100ns > 0)
+        delay = due100ns - system_time();           /* both 100 ns since 1601: no overflow */
+    else
+        delay = due100ns == INT64_MIN ? INT64_MAX : -due100ns;
+    if (delay >= 0) {
+        due = sat_add(now, sat_mul(delay, 100));
+    } else if (p > 0) {
+        /* in the past: the last grid point at or before now, from (-delay) mod period in 100 ns */
+        LONGLONG p100 = p / 100, r = (-(delay + 1) % p100 + 1) % p100;
+        due = now - r * 100;
+    } else {
+        due = now;
+    }
     o->waitable_due_ns    = due;
-    o->waitable_period_ns = period > 0 ? (LONGLONG)period * 1000000LL : 0;
+    o->waitable_period_ns = p;
     o->waitable_armed     = 1;
     o->waitable_triggered = 0;
     pthread_mutex_unlock(&o->lock);
-    pthread_cond_broadcast(&o->cond);   /* waiters re-read the due time */
+    pthread_cond_broadcast(&o->cond);   /* waiters re-read the due time and their release */
     obj_release(o);
     return TRUE;
 }
 
-/* As w32_waitable_timer_set_in, with a Win32 due time in 100 ns units: negative is relative to now, positive an
- * absolute FILETIME (1601 epoch) against the host's wall clock, turned into a monotonic deadline once, here. */
+static LONGLONG host_filetime(void)
+{
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    return (LONGLONG)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
+}
+
+/* Win32 form: an absolute due time is a FILETIME against the host's wall clock. */
 BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled)
 {
-    LONGLONG delay;
     if (!dueTime) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (dueTime->QuadPart <= 0) {
-        delay = dueTime->QuadPart == INT64_MIN ? INT64_MAX : -dueTime->QuadPart;
-    } else {
-        FILETIME ft;
-        GetSystemTimeAsFileTime(&ft);
-        delay = dueTime->QuadPart - (LONGLONG)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
-    }
-    return w32_waitable_timer_set_in(h, delay, period, prevSignaled);
+    return w32_waitable_timer_set_ex(h, dueTime->QuadPart, host_filetime, period, prevSignaled);
 }
 
 /* Disarms a waitable timer; the signal state stays as it is (NtCancelTimer, CancelWaitableTimer). *prevSignaled (if

@@ -8260,7 +8260,15 @@ static void bridge_MmDbgWriteCheck(void)
  * (w32_waitable_timer_*); these bridges unpack the guest arguments. Timer
  * APCs are not delivered: no guest APC is queued on alertable waits here
  * (NtQueueApcThread, KeInsertQueueApc are stubs). */
-extern BOOL w32_waitable_timer_set_in(HANDLE h, LONGLONG delay100ns, LONG period, int *prevSignaled);
+extern BOOL w32_waitable_timer_set_ex(HANDLE h, LONGLONG due100ns, LONGLONG (*system_time)(void), LONG period,
+                                      int *prevSignaled);
+
+static LONGLONG guest_system_time(void)
+{
+    LARGE_INTEGER now;
+    xbox_KeQuerySystemTime(&now);
+    return now.QuadPart;
+}
 extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
 
 /* NTSTATUS NtCancelTimer(HANDLE TimerHandle, PBOOLEAN CurrentState OPTIONAL);
@@ -8481,7 +8489,7 @@ static void bridge_NtSetTimerEx(void)
     uint32_t apc     = STACK_ARG(2);
     int32_t  period  = (int32_t)STACK_ARG(6);
     uint32_t prev_va = STACK_ARG(7);
-    int64_t  due, delay;
+    int64_t  due;
     int prev = 0;
 
     (void)STACK_ARG(3); (void)STACK_ARG(4); (void)STACK_ARG(5);
@@ -8490,18 +8498,11 @@ static void bridge_NtSetTimerEx(void)
         return;
     }
     due = (int64_t)((uint64_t)BRIDGE_MEM32(due_va) | ((uint64_t)BRIDGE_MEM32(due_va + 4) << 32));
-    if (due > 0) {
-        /* Absolute: against the guest's own system time (KeQuerySystemTime
-         * runs on the performance counter from a wall-clock anchor and drifts
-         * from the host wall clock). A time in the past fires at once, and a
-         * period counts on from it. */
-        LARGE_INTEGER now;
-        xbox_KeQuerySystemTime(&now);
-        delay = due - now.QuadPart;
-    } else {
-        delay = due == INT64_MIN ? INT64_MAX : -due;
-    }
-    if (!w32_waitable_timer_set_in(h, delay, period, &prev)) {
+    /* An absolute due time counts against the guest's own system time
+     * (KeQuerySystemTime runs on the performance counter from a wall-clock
+     * anchor and drifts from the host wall clock), read under the timer's
+     * lock together with the monotonic clock. */
+    if (!w32_waitable_timer_set_ex(h, due, guest_system_time, period, &prev)) {
         g_eax = STATUS_INVALID_HANDLE;
         return;
     }
