@@ -556,10 +556,6 @@ class FunctionDetector:
         bounds = sorted((f.start, f.end) for f in self.functions.values())
         starts = [b[0] for b in bounds]
 
-        def inside_a_function(addr: int) -> bool:
-            i = bisect.bisect_right(starts, addr) - 1
-            return i >= 0 and addr < bounds[i][1]
-
         def function_at(addr: int):
             i = bisect.bisect_right(starts, addr) - 1
             return starts[i] if i >= 0 and addr < bounds[i][1] else None
@@ -577,9 +573,10 @@ class FunctionDetector:
         # got its block size as its address. Such functions are kept; only
         # their calls stop counting as a real caller.
         def from_data(start) -> bool:
+            # Its own call to itself is no caller either: data does not vouch for itself.
             cand = self._candidates.get(start)
             return (cand is not None and cand[1] == "call_target"
-                    and not any(inside_a_function(a) for a in callers.get(start, [])))
+                    and not any(function_at(a) not in (None, start) for a in callers.get(start, [])))
 
         def real_caller(addr: int) -> bool:
             f = function_at(addr)

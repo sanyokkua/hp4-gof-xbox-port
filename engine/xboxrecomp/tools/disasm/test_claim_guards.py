@@ -11,6 +11,7 @@
 """
 import os
 import signal
+import struct
 import sys
 
 import pytest
@@ -225,3 +226,42 @@ def test_a_claim_with_no_edit_is_no_claim():
     before = dict(engine.instructions)
     assert engine.claim_code(fx.TEXT, lambda insn: True) is None
     assert engine.instructions == before
+
+
+def test_the_prune_pass_does_not_let_a_data_body_vouch_for_itself():
+    # Pre-existing (before the claim pass): G, a call target whose only caller is its own call to itself, is a
+    # body decoded out of data; its call to T (which splits a decoded instruction) is no real caller of T.
+    g_at = fx.TEXT
+    t_at = fx.TEXT + 0x20
+    g = b"\xe8" + fx.rel32(g_at, g_at) + b"\xe8" + fx.rel32(g_at + 5, t_at) + b"\xc3"
+    pad = b"\x90" * (0x20 - len(g) - 1) + b"\x05"
+    t = b"\x33\xc0\xc3" + b"\x90\x90"
+    img, engine = swept(g + pad + t)
+    det = detector(img, engine, [Function(g_at, g_at + len(g), "g", detection_method="call_target"),
+                                 Function(t_at, t_at + 3, "t", detection_method="call_target")])
+    det._candidates = {g_at: (0.9, "call_target"), t_at: (0.9, "call_target")}
+    det._split_call_targets = {t_at}
+    assert det._prune_data_call_targets()
+    assert t_at not in det._candidates
+
+
+@pytest.mark.xfail(strict=True, reason="known limit, pre-existing: resync_jump_tables measures the sweep's tables "
+                   "before any function is known, so a table there still runs over a real start after it")
+def test_a_table_the_sweep_measured_stops_at_a_real_functions_start():
+    t_at = fx.TEXT
+    jt = t_at + 16
+    # T: cmp eax, 2; ja +12; jmp [eax*4 + JT]; arms; JT (3 entries); F straight after, its first dword in .text
+    t = (b"\x83\xf8\x02" + b"\x77\x0a" + b"\xff\x24\x85" + struct.pack("<I", jt)
+         + b"\x33\xc0\xc3" + b"\xc3")
+    assert len(t) == 16
+    t += struct.pack("<III", t_at + 12, t_at + 12, t_at + 15)
+    f_at = t_at + len(t)
+    fn = b"\x50\x10\x01\x00\xc0\x58\xc3"                    # push eax; adc [ecx], al; add al, al; pop eax; ret
+    assert struct.unpack("<I", fn[:4])[0] in range(fx.TEXT, fx.TEXT + fx.SIZE)
+    r_at = f_at + len(fn) + 1
+    r = b"\x55\x8b\xec" + b"\xe8" + fx.rel32(r_at + 3, f_at) + b"\xe8" + fx.rel32(r_at + 8, t_at) + b"\x5d\xc3"
+    img, engine = swept(t + fn + b"\xcc" + r)
+    det = FunctionDetector(engine, img, XRefTracker(), LabelManager())
+    det.detect_all([img.sections[0]])
+    assert engine.jump_tables.get(jt) == jt + 12
+    assert f_at in det.functions and engine.instructions.get(f_at) is not None
