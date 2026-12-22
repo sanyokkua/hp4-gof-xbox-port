@@ -121,6 +121,28 @@ class FunctionDetector:
         if sections is None:
             sections = self.image.get_code_sections()
 
+        # A rel32 call from real code can prove a function start that the passes below lost to a linear-sweep decode
+        # of data running into it (_claim_called_starts). That is only knowable once every function is, and the
+        # claim changes the instruction stream every pass reads, so the passes then run again from the start.
+        seeded = dict(self._candidates)
+        labels = self.labels.snapshot()
+        for _round in range(4):
+            count = self._detect_once(sections)
+            claimed = self._claim_called_starts(sections)
+            if not claimed:
+                break
+            print(f"  {len(claimed)} called function start(s) decoded over data: "
+                  + ", ".join(f"0x{a:08X}" for a in claimed) + "; detecting again")
+            self._candidates = dict(seeded)
+            self._split_call_targets = set()
+            self._alias_entries = {}
+            self._data_ptr_values = set()
+            self.functions.clear()
+            self.labels.restore(labels)
+        return count
+
+    def _detect_once(self, sections: List[SectionInfo]) -> int:
+        """One run of every detection pass (see detect_all)."""
         # Pass 1: Known addresses
         self._pass_known_addresses()
 
@@ -567,6 +589,74 @@ class FunctionDetector:
                   f" instruction and are only called from data ("
                   + ", ".join(f"0x{t:08X}" for t in dropped) + ")")
         return bool(dropped)
+
+    def _claim_called_starts(self, sections: List[SectionInfo]) -> List[int]:
+        """
+        Direct call targets that a rel32 call from real code proves, decoded over the data decode covering them.
+
+        The linear sweep decodes a byte table as instructions, and the last one can run into the function packed
+        right after it. A call to that function then splits a decoded instruction, and _prune_data_call_targets,
+        which runs before every function is known, can take its callers for data: Harry Potter GoF's 0x1B2F0 (a
+        switch after its neighbour's index table) has three callers, in 0x1B3C0 and in 0x1C270, and 0x1C270 is only
+        found later, through a vtable. The function was dropped and its callers called a stub.
+
+        Here every function is known. A rel32 call on the final decode of a function that is not itself a body
+        decoded out of data (a call target called only from outside every function) is evidence for a function start
+        at its target, and it wins over the decoded instruction covering the target where no such function holds that
+        instruction on its final decode: those bytes are not proven to be code. engine.claim_code discards it, decodes
+        from the target (its switch arms too) and the caller runs the passes again. A covering instruction that real
+        code does hold leaves everything as it was. Returns the targets claimed.
+        """
+        code = [(s.virtual_addr, s.virtual_addr + s.virtual_size) for s in sections]
+        callers: Dict[int, List[int]] = {}
+        for insn in self.engine.instructions.values():
+            t = insn.call_target
+            if insn.is_call and t is not None and any(lo <= t < hi for lo, hi in code):
+                callers.setdefault(t, []).append(insn.address)
+        covered = sorted(t for t in callers if self.engine.instruction_covering(t) is not None)
+        if not covered:
+            return []
+
+        funcs = sorted(self.functions.values(), key=lambda f: f.start)
+        starts = [f.start for f in funcs]
+        reach = []                                  # the furthest end of funcs[0..k]: aliases overlap their body
+        for f in funcs:
+            reach.append(max(f.end, reach[-1]) if reach else f.end)
+        decoded = sorted(self.engine.instructions)
+        streams: Dict[int, Set[int]] = {}
+
+        def holding(addr: int):
+            """The functions whose range holds addr."""
+            k = bisect.bisect_right(starts, addr) - 1
+            while k >= 0 and reach[k] > addr:
+                if funcs[k].end > addr:
+                    yield funcs[k]
+                k -= 1
+
+        def from_data(f) -> bool:
+            return (f.detection_method == "call_target"
+                    and not any(next(holding(a), None) for a in callers.get(f.start, [])))
+
+        def proven(addr: int) -> bool:
+            for f in holding(addr):
+                if f.start not in streams:
+                    streams[f.start] = self._final_decode(f.start, f.end, decoded)
+                if addr in streams[f.start] and not from_data(f):
+                    return True
+            return False
+
+        claimed = []
+        for target in covered:
+            if not any(proven(a) for a in callers[target]):
+                continue
+            if not self.engine.probes_as_function_body(target):
+                continue
+            if self.engine.claim_code(target, lambda insn: not proven(insn.address)) is None:
+                continue
+            claimed.append(target)
+            decoded = sorted(self.engine.instructions)    # the claim changed the stream: no stale final decodes
+            streams.clear()
+        return claimed
 
     def _pass_indirect_call_slots(self) -> None:
         """

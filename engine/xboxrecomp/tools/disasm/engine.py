@@ -360,6 +360,92 @@ class DisasmEngine:
             self._sorted_addrs = None
         return added
 
+    def _overlapping(self, addr: int, size: int) -> List[Instruction]:
+        """Decoded instructions that share a byte with [addr, addr+size) but do not start at addr."""
+        out = []
+        for a in range(addr - 15, addr + size):
+            insn = self.instructions.get(a)
+            if insn is not None and a != addr and insn.end_address > addr:
+                out.append(insn)
+        return out
+
+    def _measure_table(self, tbl: int, min_entries: int = 3, max_entries: int = 512) -> int:
+        """End of a jump table at `tbl` (entries pointing into its own section), or 0 when it is too short."""
+        home = self.image.get_section_at_va(tbl)
+        if home is None:
+            return 0
+        lo, hi = home.virtual_addr, home.virtual_addr + home.virtual_size
+        n = 0
+        while n < max_entries:
+            target = self.image.read_u32_at_va(tbl + n * 4)
+            if target is None or not (lo <= target < hi):
+                break
+            n += 1
+        return tbl + n * 4 if n >= min_entries else 0
+
+    def claim_code(self, entry: int, may_discard, span: int = 0x1000) -> Optional[Set[int]]:
+        """Decode the code reached from `entry` as the true stream, over a conflicting decode.
+
+        For a function start the evidence proves (a rel32 call from real code) where the sweep decoded data before it
+        and ran into its first bytes. From `entry`, following fall-through, branches forward within `span` and the
+        arms of each switch table (measured as resync_jump_tables does, and registered), each instruction replaces
+        the decoded instructions it overlaps -- where may_discard(insn) allows; a path stops at one it does not.
+        Returns the claimed instruction starts, or None (nothing changed) when `entry` itself conflicts with an
+        instruction that may not be discarded.
+        """
+        section = self.image.get_section_at_va(entry)
+        if section is None or not section.executable:
+            return None
+        data = self.image.get_section_data(section)
+        base = section.virtual_addr
+        hi = min(base + min(section.virtual_size, len(data)), entry + span)
+        claimed: Set[int] = set()
+        work = [entry]
+        while work:
+            start = work.pop()
+            if start in claimed or not (entry <= start < hi):
+                continue
+            for cs_insn in self._cs.disasm(data[start - base:hi - base], start):
+                a = cs_insn.address
+                if a in claimed:
+                    break
+                conflicts = self._overlapping(a, cs_insn.size)
+                if not all(may_discard(c) for c in conflicts):
+                    if a == entry:
+                        return None
+                    break
+                for c in conflicts:
+                    del self.instructions[c.address]
+                insn = self.instructions.get(a)
+                if insn is None:
+                    insn = self._classify_instruction(cs_insn)
+                    self.instructions[a] = insn
+                claimed.add(a)
+                self._sorted_addrs = None
+                if insn.is_branch and insn.jump_target is not None:
+                    work.append(insn.jump_target)
+                if insn.jump_table is not None:
+                    work.extend(self._claim_table(insn.jump_table, may_discard))
+                if insn.is_terminator:
+                    break
+        return claimed
+
+    def _claim_table(self, tbl: int, may_discard) -> List[int]:
+        """The arms of the jump table at `tbl`, registering it (and dropping what was decoded over it) if new."""
+        end = self.jump_tables.get(tbl) or self._measure_table(tbl)
+        if not end:
+            return []
+        if tbl not in self.jump_tables:
+            over = [i for i in self._overlapping(tbl, end - tbl)] + (
+                [self.instructions[tbl]] if tbl in self.instructions else [])
+            if not all(may_discard(i) for i in over):
+                return []
+            for i in over:
+                del self.instructions[i.address]
+            self._sorted_addrs = None
+            self.jump_tables[tbl] = end
+        return self.jump_table_entries(tbl)
+
     def block_tail_jump(self, addr: int, max_insns: int = 256):
         """
         Where the straight-line block at `addr` jumps, if it ends in an
