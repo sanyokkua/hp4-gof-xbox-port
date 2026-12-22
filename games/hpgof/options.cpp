@@ -23,6 +23,12 @@ void xbox_pad_set_vibration(int on);   // common/xbox_pad.cpp
 #include "../common/engine_rows.inc"
 
 static void vibration_apply(int choice, int) { xbox_pad_set_vibration(choice); }
+extern "C" void game_picture_set(const char *screen);   // apple/mac_main.c
+static const char *const k_screen[] = {"4:3", "16:9", "Screen"};
+static const char *const k_screen_v[] = {"4:3", "fit", "screen"};
+static void apply_picture(int choice, int at_start) {   // at start the host has set the shape already
+  if (!at_start) game_picture_set(k_screen_v[choice]);
+}
 extern "C" {
 volatile int hpgof_skip_logos = 0, hpgof_skip_cutscenes = 0;   // read by tweaks.c at each decision; the rows' defaults
 }
@@ -34,6 +40,11 @@ static const char *const k_012[] = {"0", "1", "2"};
 static OverlayRow g_rows[] = {
   ROW_DISPLAY
   ROW_SCALE("HPGOF")
+  {OV_GRAPHICS, 0, "Picture",
+   "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more of the world at the sides.",
+   "16:9 and Screen widen the 3D view (the height stays as on the Xbox). Screen matches your display, up to 16:9.",
+   "The game's own choices and what it does are the same at every shape: only the drawing is wider.",
+   k_screen, COUNT(k_screen), 0, 0, 0, "RECOMP_SCREEN", k_screen_v, apply_picture, 0, 0, 0, 0, 0},
   ROW_SHOW_FPS
   ROW_FPS_CORNER
   ROW_FPS_SIZE

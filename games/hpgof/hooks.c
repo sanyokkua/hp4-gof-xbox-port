@@ -11,6 +11,7 @@
 #include "common/steplock.h"
 #include "clock.h"
 #include "pause.h"
+#include "view.h"
 #include "tweaks.h"
 
 /* ---- XDK library (bodies in engine/src/xdk) ----------------------------------------------------------------------
@@ -172,4 +173,28 @@ void sub_00217D90(void)
 {
     sub_00217D90_gen();
     sl_race_batch(0);
+}
+
+/* ---- the picture (view.c) ---------------------------------------------------------------------------------------- */
+extern void sub_000AF460_gen(void);   /* the projection builder */
+void sub_000AF460(void)
+{
+    hpgof_view_projection(MEM32(esp));
+    sub_000AF460_gen();
+}
+
+extern void sub_000B7B80_gen(void);   /* the render camera's per-frame update */
+void sub_000B7B80(void)
+{
+    hpgof_view_cull();
+    sub_000B7B80_gen();
+}
+
+extern void sub_0029C370_gen(void);   /* vertex shader constant upload */
+void sub_0029C370(void)
+{
+    int restore = hpgof_view_2d_begin(MEM32(esp));
+    sub_0029C370_gen();
+    if (restore)
+        hpgof_view_2d_end();
 }
