@@ -116,6 +116,15 @@ void sub_00048C80(void) { sl_lock_tsc_call(sub_00048C80_gen); }
 void sub_00048FF0(void) { sl_lock_tsc_call(sub_00048FF0_gen); }
 void sub_00049060(void) { sl_lock_tsc_call(sub_00049060_gen); }
 
+/* XGetDevices (stdcall: device type). The pad manager's call (return 0x1D9E01) stores the result at 0x439C64,
+ * which nothing reads: a pad enumerated before it was never opened (xdk/xapi_devices.h). The other caller uses its result. */
+extern void sub_002B409D_gen(void);
+void sub_002B409D(void)
+{
+    if (MEM32(esp) == 0x001D9E01u) xdk_xapi_get_devices(sub_002B409D_gen);
+    else sub_002B409D_gen();
+}
+
 /* XInputGetState (stdcall: handle, XINPUT_STATE*): called only from the pad update 0x1DA324 (return 0x1DA416), once per
  * pad object, its port at [esi+0x10] (esi is the object there and kept across the call). Every port goes to the
  * settings menu's pause (it presses only on pad 1's); pad 1's port then feeds the step lock's pad tools, so record and

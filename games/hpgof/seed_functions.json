@@ -158,5 +158,95 @@
   "start": "0x0006A250",
   "observed": true,
   "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x0006B100",
+  "note": "script function Set3DSceneEnabled: pushed to the registrar at 0x6B637; called at the end of the campsite level (ICALL miss)",
+  "ref": "0x0006B637"
+ },
+ {
+  "start": "0x0001CBB0",
+  "note": "entry of a handler table built on the stack (mov at 0x1C124); starts after a jump table",
+  "ref": "0x0001C124"
+ },
+ {
+  "start": "0x00102800",
+  "note": "pushed as an argument at 0x102E00; starts after a switch's byte table",
+  "ref": "0x00102E00"
+ },
+ {
+  "start": "0x00117DB0",
+  "note": "script function pushed to the registrar at 0x1187A5; starts after a tail jump",
+  "ref": "0x001187A5"
+ },
+ {
+  "start": "0x001717E0",
+  "note": "vtable entry (pointer at 0x2E3528, neighbours lifted); starts after a tail jump",
+  "ref": "0x002E3528"
+ },
+ {
+  "start": "0x001FEE00",
+  "note": "vtable entry (pointer at 0x2F9EDC, neighbours lifted)",
+  "ref": "0x002F9EDC"
+ },
+ {
+  "start": "0x001DA67E",
+  "note": "destructor thunk pushed at 0x1DA767; starts after a ret",
+  "ref": "0x001DA767"
+ },
+ {
+  "start": "0x001E1088",
+  "note": "function pointer stored in a global table (0x43A4BC, written at 0x1DC11E)",
+  "ref": "0x001DC11E"
+ },
+ {
+  "start": "0x001E133B",
+  "note": "function pointer stored in a global table (0x43A4B8, written at 0x1DC114)",
+  "ref": "0x001DC114"
+ },
+ {
+  "start": "0x001E1644",
+  "note": "function pointer stored in a global table (0x43A4B4, written at 0x1DC10A)",
+  "ref": "0x001DC10A"
+ },
+ {
+  "start": "0x001EB027",
+  "note": "function pointer loaded at 0x1E5DA8 next to 0x1EAF3C and 0x1EACF8",
+  "ref": "0x001E5DA8"
+ },
+ {
+  "start": "0x00271CDF",
+  "note": "routine stored in the table at 0x4426C0 (written at 0x26F93D)",
+  "ref": "0x0026F93D"
+ },
+ {
+  "start": "0x00272625",
+  "note": "routine stored in the table at 0x4426C0 (written at 0x26F931)",
+  "ref": "0x0026F931"
+ },
+ {
+  "start": "0x002A23D0",
+  "note": "D3D callback stored at 0x29D89E; starts after a ret",
+  "ref": "0x0029D89E"
+ },
+ {
+  "start": "0x002B42F1",
+  "note": "XPP USB driver table entry (pointer at 0x2B3134), reached only through the table",
+  "ref": "0x002B3134"
+ },
+ {
+  "start": "0x002B7385",
+  "note": "XPP USB driver table entry (pointer at 0x2B3238), reached only through the table",
+  "ref": "0x002B3238"
+ },
+ {
+  "start": "0x002B7768",
+  "note": "XPP USB driver table entry (pointer at 0x2B3270, 0x2B3288), reached only through the table",
+  "ref": "0x002B3270"
+ },
+ {
+  "start": "0x002B90CA",
+  "note": "XPP USB driver table entry (pointer at 0x2B32B0), reached only through the table",
+  "ref": "0x002B32B0"
  }
 ]
