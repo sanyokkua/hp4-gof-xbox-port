@@ -11,14 +11,16 @@
 #       default game/<id>), with the step lock's proof tools: seed 1234 (which also turns on the load sync), a step log
 #       and pad 1 recorded from New Game's first level on (the title's intro cut does not count). Settings and Tweaks
 #       stay at their defaults. Press through the title menu to New Game and play: watch the cuts or skip them with the
-#       game's own button, cross levels as you like. Change settings (Tweaks) only before New Game, if at all: the
-#       replay starts with the settings the recording ended with (settings.ini in the folder). Quit with Exit
-#       Game in the settings menu (or Cmd+Q). The folder then holds pad.rec, steps.log (one line per world tick, from
+#       game's own button, cross levels as you like. Change settings (Tweaks) only before New Game, if at all: a
+#       replay starts with the settings of the first level start (settings-start.ini in the folder; settings.ini
+#       holds those at the end), and a change made in play is not repeated. Quit with Exit Game in the settings
+#       menu (or Cmd+Q). The folder then holds pad.rec, steps.log (one line per world tick, from
 #       the first level start), log.txt and record.txt (the build used).
 #   tools/record_play.sh --replay <game id> <folder> [binary] [VAR=value ...]
 #       Replays it with the same build (or another binary): the front end is driven by Start presses until the first
 #       level starts (the recording's menu path does not matter: New Game leads to the same first level), then pad 1
-#       plays back read by read. VAR=value pairs run the replay at other settings (<P>_SCALE=400: Resolution Scale 4x;
+#       plays back read by read. A game whose menus need more than Start keeps its own presses in
+#       games/<id>/replay_menu.txt (one RECOMP_PAD_SCRIPT line). VAR=value pairs run the replay at other settings (<P>_SCALE=400: Resolution Scale 4x;
 #       RECOMP_SCREEN=4:3: Picture 4:3). The game is stopped once it played as many ticks as the recording, or after
 #       REPLAY_IDLE seconds (default 60) without a new tick. Writes replay.steps.log and replay.log.txt, and prints
 #       IDENTICAL or the first tick that differs (the state fields before '|' of each step line).
@@ -28,7 +30,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE=record
 [ "${1:-}" = --replay ] && { MODE=replay; shift; }
-[ $# -ge 2 ] || { sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 ID="$1"; OUT="$2"; shift 2
 BIN="$ROOT/build/release/$ID/${ID}_recomp"
 if [ $# -gt 0 ] && [[ "$1" != *=* ]]; then [ -n "$1" ] && BIN="$1"; shift; fi   # "" keeps the default build
@@ -59,6 +61,7 @@ else
     # Start pressed for 150 ms every 1.5 s from the first pad read: through the logos and menus into New Game. From
     # the first level start the replayed pad overrides it, so presses after the menus change nothing.
     S=""; for i in $(seq 0 399); do S="$S${S:+,}$((2000 + i * 1500)):start:150"; done
+    if [ -f "$ROOT/games/$ID/replay_menu.txt" ]; then S="$(cat "$ROOT/games/$ID/replay_menu.txt")"; fi
     PAD=("${PREFIX}_PAD_REPLAY=$OUT/pad.rec" "RECOMP_PAD_SCRIPT=$S" RECOMP_FULLSCREEN=0); STEPS="$OUT/replay.steps.log"; LOG="$OUT/replay.log.txt"
 fi
 RUN="$(mktemp -d "$OUT/run.XXXXXX")"
@@ -67,10 +70,15 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 mkdir "$RUN/home"
 cp -c -R "$GAME" "$RUN/game"        # an APFS clone: the game cannot change the original files
-# The settings the recording ended with (Tweaks change the game) go back in place for a replay; VAR=value overrides them.
-if [ $MODE = replay ] && [ -f "$OUT/settings.ini" ] && [ -f "$OUT/settings.path" ]; then
-    mkdir -p "$RUN/home/$(dirname "$(cat "$OUT/settings.path")")"
-    cp "$OUT/settings.ini" "$RUN/home/$(cat "$OUT/settings.path")"
+# The settings of the recording's first level start (Tweaks change the game) go back in place for a replay; VAR=value
+# overrides them. An empty file: the game had written none by then, so the replay starts without one too.
+if [ $MODE = replay ] && [ -f "$OUT/settings.path" ]; then
+    INI="$OUT/settings-start.ini"
+    [ -f "$INI" ] || { INI="$OUT/settings.ini"; echo "an older recording: the replay starts with the settings it ended with"; }
+    if [ -s "$INI" ]; then
+        mkdir -p "$RUN/home/$(dirname "$(cat "$OUT/settings.path")")"
+        cp "$INI" "$RUN/home/$(cat "$OUT/settings.path")"
+    fi
 fi
 # Saves: the run keeps them in its own folder (XDG_DATA_HOME, as the installed app's player folder does), so they can
 # be kept after the run and given to the next one.
@@ -88,10 +96,19 @@ env HOME="$RUN/home" XDG_DATA_HOME="$SAVES" RECOMP_GAME_DIR="$RUN/game" RECOMP_N
 PID=$!
 
 lines() { [ -f "$1" ] && wc -l < "$1" | tr -d ' ' || echo 0; }
+settings_file() { (cd "$RUN/home" && find . -path '*/player/settings.ini' -print -quit); }
 if [ $MODE = record ]; then
+    while kill -0 "$PID" 2>/dev/null && [ ! -s "$STEPS" ]; do sleep 0.5; done      # until the first level starts
+    SET="$(settings_file)"
+    if [ -n "$SET" ]; then cp "$RUN/home/$SET" "$OUT/settings-start.ini"; else : > "$OUT/settings-start.ini"; fi
     wait "$PID" || true; PID=""
-    SET="$(cd "$RUN/home" && find . -path '*/player/settings.ini' -print -quit)"
-    if [ -n "$SET" ]; then cp "$RUN/home/$SET" "$OUT/settings.ini"; printf '%s' "${SET#./}" > "$OUT/settings.path"; fi
+    SET="$(settings_file)"
+    if [ -n "$SET" ]; then
+        cp "$RUN/home/$SET" "$OUT/settings.ini"; printf '%s' "${SET#./}" > "$OUT/settings.path"
+        cmp -s "$OUT/settings-start.ini" "$OUT/settings.ini" || {
+            echo "settings changed in play (a replay does not repeat this and may differ from there on):"
+            diff "$OUT/settings-start.ini" "$OUT/settings.ini" | grep '^[<>]' || true; }
+    fi
     keep_saves saves-end
     [ -s "$STEPS" ] || { echo "no level was played; the end of $LOG:"; tail -5 "$LOG"; exit 1; }
     echo "recorded: $OUT ($(lines "$STEPS") world ticks, $(lines "$OUT/pad.rec") pad changes)"
