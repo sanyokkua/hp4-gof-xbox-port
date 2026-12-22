@@ -56,7 +56,7 @@ struct MultiGameConfigTests {
     @Test func thePortsConfigMatchesTheGameFiles() throws {
         let installer = Fixtures.dir.deletingLastPathComponent().deletingLastPathComponent()
         let c = try PortConfig.load(from: installer.appendingPathComponent("installer.json"))
-        #expect(c.schema == 2 && c.prefix == "HP1")
+        #expect(c.schema == 2 && !c.prefix.isEmpty)
         let version = try String(contentsOf: installer.deletingLastPathComponent().appendingPathComponent("VERSION"), encoding: .utf8)
         #expect(c.version == version.trimmingCharacters(in: .whitespacesAndNewlines))
         // 0.1.x kept the game's own saves in game/UDATA and game/TDATA: Remove and rollback must never delete them
@@ -72,6 +72,8 @@ struct MultiGameConfigTests {
             return try JSONDecoder().decode(GameFile.self, from: data)
         }
         #expect(c.games.map(\.id) == files.map(\.id))
+        // a port of one game: the installer's own prefix is that game's
+        if files.count == 1 { #expect(c.prefix == files[0].prefix) }
         for (g, f) in zip(c.games, files) {
             #expect((g.title, g.prefix, g.bundleId, g.spaceNeededMB) == (f.title, f.prefix, f.bundle_id, f.space_needed_mb))
         }
