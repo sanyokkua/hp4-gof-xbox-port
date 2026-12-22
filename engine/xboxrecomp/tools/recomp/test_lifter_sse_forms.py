@@ -6,8 +6,9 @@ lifted C against answers taken from the Intel SDM (Vol. 2) definitions.
   alias spellings capstone prints (cmpnleps, cmpltss, ...) and the raw three-operand form. cmpss writes lane 0 only.
 - ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80); its FZ/DAZ/rounding bits are stored, not applied.
 - movdqa/movdqu, paddw/psubw/pmulhuw/psraw on xmm (word lanes), pxor/pand/pandn/por on xmm (were a bare comment).
-- sqrtps/rsqrtps/rcpps on all four lanes (the lane-0-only form left lanes 1-3 stale). The exact value is used: the
-  Pentium III's 12-bit rsqrt/rcp estimate precision is not modelled.
+- sqrtps/rsqrtps/rcpps on all four lanes (the lane-0-only form left lanes 1-3 stale). rsqrtps/rcpps follow the SDM's
+  special cases (denormal source as 0.0, +-0 -> +-inf, rcp's tiny results flushed to 0.0); otherwise the exact value is
+  used: the Pentium III's 12-bit estimate precision is not modelled.
 - MMX pmulhuw.
 
 No answer here comes from running x86 code: each is computed from the SDM's description of the operation.
@@ -307,7 +308,11 @@ class XmmBitwiseAndMovesTest(unittest.TestCase):
 
 
 ROOT_INPUTS = [f2u(4.0), f2u(2.0), f2u(0.25), 0x00000000, 0x80000000, f2u(-1.0), INF, NINF, NAN, 0x00000001,
-               0x7F7FFFFF, f2u(3.0)]
+               0x7F7FFFFF, f2u(3.0), 0x807FFFFF, f2u(2.0 ** 126), f2u(-(2.0 ** 126)), f2u(1.5 * 2.0 ** 125)]
+
+
+def _is_zero_or_subnormal(u):
+    return (u & 0x7F800000) == 0
 
 
 def _sqrt(u):
@@ -318,17 +323,33 @@ def _sqrt(u):
 
 
 def _rcp(u):
+    """SDM RCPPS: a denormal source is treated as 0.0 of its sign; 1/+-0 = +-inf; tiny results are flushed to 0.0 of
+    the operand's sign (here |x| >= 2^126, which takes in FLT_MAX); otherwise the exact quotient (the console's
+    12-bit estimate is not modelled)."""
     x = u2f(u)
+    sign = u >> 31
     if math.isnan(x):
         return NAN
-    if x == 0:
-        return NINF if u >> 31 else INF
+    if _is_zero_or_subnormal(u):
+        return NINF if sign else INF
+    if abs(x) >= 2.0 ** 126:                # also +-inf -> +-0
+        return 0x80000000 if sign else 0
     return f2u(f32(1.0 / x))
 
 
 def _rsqrt(u):
-    s = _sqrt(u)
-    return NAN if is_nan_bits(s) else _rcp(s)
+    """SDM RSQRTPS: a denormal source is treated as 0.0 of its sign; +-0 -> +-inf; a negative source -> NaN;
+    +inf -> +0; otherwise the exact 1/sqrt (rounded twice, as 1.0f / sqrtf: the estimate is not modelled)."""
+    x = u2f(u)
+    if math.isnan(x):
+        return NAN
+    if _is_zero_or_subnormal(u):
+        return NINF if u >> 31 else INF
+    if x < 0:
+        return NAN
+    if math.isinf(x):
+        return 0
+    return f2u(f32(1.0 / f32(math.sqrt(x))))
 
 
 class PackedRootTest(unittest.TestCase):
