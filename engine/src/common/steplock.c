@@ -59,6 +59,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <errno.h>
 #include <pthread.h>
 #include "common/game_api.h"
 #include "xdk/xdk_hooks.h"
@@ -76,21 +77,24 @@ static int s_mode = -1, s_probe;
 static _Atomic uint64_t s_vblanks;          /* virtual vblanks since the lock started */
 static _Atomic uint64_t s_floor_u;          /* the advance's floor, lock units (steplock_logic.h); 0 = none */
 static uint64_t s_base_tsc;                  /* guarded by the game's timer calls (main thread) */
-/* The anchor (steplock_logic.h SlAnchor: the last lock event's host time and the lock's time then; an advance's host
- * time is its deadline) and the 2 s rule's last follow, one pair under one lock: the 2 s rule, the presents and the
- * advance publish and read them together. */
+/* The host clock (steplock_logic.h SlHostClock: the anchor {host ns, lock time}, the last lock event, the 2 s rule's
+ * last follow) under one lock: the 2 s rule, the presents and the advance publish and read it together. */
 static pthread_mutex_t s_tmu = PTHREAD_MUTEX_INITIALIZER;
-static SlAnchor s_anchor;
-static uint64_t s_follow_us;
+static SlHostClock s_clk;
 static _Atomic uint32_t s_hist[8], s_presents;
 static _Atomic uint32_t s_spin_waits;        /* vblanks the step spin waited (no present between reads) */
 static _Atomic uint64_t s_vbl_seen;          /* guest vblanks (game_steplock_vblank) */
 
-static uint64_t now_us(void)
+static uint64_t now_ns(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static uint64_t now_us(void)
+{
+    return now_ns() / 1000u;           /* as before: tv_sec x 10^6 + tv_nsec / 1000 */
 }
 
 static void init(void)
@@ -104,8 +108,7 @@ static void init(void)
     s_probe = e && *e == '1';
     if (s_mode) {
         pthread_mutex_lock(&s_tmu);
-        s_anchor.host_us = now_us();       /* the lock's start: lock time 0 (a first advance sleeps from here) */
-        s_anchor.units = 0;
+        sl_clock_init(&s_clk, now_ns());   /* the lock's start: lock time 0 (a first advance sleeps from here) */
         pthread_mutex_unlock(&s_tmu);
         fprintf(stderr, "[lock] step lock on: the game's timers follow its presents\n");
     }
@@ -188,16 +191,12 @@ static uint64_t units_now(void)
     return sl_units_now(atomic_load(&s_vblanks), atomic_load(&s_floor_u));
 }
 
-/* a lock event (a present, a wait): the anchor moves to now, the host sampled under the lock. A pending advance's
- * deadline (an anchor ahead of the host: another thread's present while the game thread sleeps) is kept. */
-static void lock_event(void)
+/* a lock event (a present, a wait, the first counter read) at host t_ns, sampled by the caller where the step lock
+ * always sampled it; a pending advance's deadline keeps its anchor (steplock_logic.h sl_clock_event) */
+static void lock_event(uint64_t t_ns)
 {
-    uint64_t t;
     pthread_mutex_lock(&s_tmu);
-    t = now_us();
-    if (t > s_anchor.host_us)
-        s_anchor.host_us = t;
-    s_anchor.units = units_now();
+    sl_clock_event(&s_clk, t_ns, units_now());
     pthread_mutex_unlock(&s_tmu);
 }
 
@@ -264,7 +263,7 @@ void sl_lock_swap(void)
     if (sl_lock_on()) {
         if (A->swap_frames)
             atomic_fetch_add(&s_vblanks, present_vblanks());   /* the pass's present is its frame */
-        lock_event();
+        lock_event(now_ns());
     }
 }
 
@@ -274,7 +273,7 @@ void sl_lock_swap_untimed(void)
 {
     s_swaps++;
     if (sl_lock_on())
-        lock_event();
+        lock_event(now_ns());
 }
 
 void sl_lock_add_vblanks(uint64_t n)
@@ -299,30 +298,30 @@ void sl_lock_wait_read(void)
     depth = xbox_gil_suspend();             /* the other guest threads run meanwhile, as beside a busy loop */
     nanosleep(&d, NULL);
     xbox_gil_resume(depth);
-    lock_event();
+    lock_event(now_ns());
 }
 
 /* 2 s without a lock event (a present, a wait, an advance's deadline): the lock's time follows real time, so no
  * wait can hang (a load's stall on the game thread, as always). While an advance sleeps its anchor is ahead of the
  * host, so nothing is added on top of the jump. */
-static void follow_real(void)
+static void follow_real(uint64_t t_ns)
 {
     static _Atomic uint32_t follows;
-    uint64_t t, last, n;
+    uint64_t last, n;
     pthread_mutex_lock(&s_tmu);
-    t = now_us();
-    last = s_anchor.host_us;
-    n = sl_follow(last, &s_follow_us, t);
+    last = s_clk.event_ns;
+    n = sl_clock_follow(&s_clk, t_ns);
     if (n)
         atomic_fetch_add(&s_vblanks, n);
     pthread_mutex_unlock(&s_tmu);
     if (n && atomic_fetch_add(&follows, 1) < 20)
         fprintf(stderr, "[lock] no present for %.1f s: the timers follow real time (+%llu vblanks)\n",
-                (t - last) / 1e6, (unsigned long long)n);
+                (t_ns / 1000u - last / 1000u) / 1e6, (unsigned long long)n);
 }
 
 int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out)
 {
+    uint64_t t;
     if (!sl_lock_on() || (ret != A->qpc_tick_ret && ret != A->qpc_start_ret && ret != A->qpc_reset_ret &&
                              (!A->qpc_extra_ret || ret != A->qpc_extra_ret)))
         return 0;
@@ -331,13 +330,14 @@ int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out)
         fps60_apply(timer_caller);
         atomic_fetch_add(&s_vblanks, present_vblanks());
         atomic_fetch_add(&s_spin_waits, 1);
-        lock_event();
+        lock_event(now_ns());
     }
+    t = now_ns();                            /* sampled once, before the TSC read, as always */
     if (!s_base_tsc) {
         s_base_tsc = xbox_ReadTimeStampCounter();
-        lock_event();
+        lock_event(t);
     }
-    follow_real();
+    follow_real(t);
     *out = virtual_tsc();
     return 1;
 }
@@ -348,7 +348,7 @@ int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out)
 static uint64_t read_units(void)
 {
     if (sl_lock_on())
-        follow_real();
+        follow_real(now_ns());
     return units_now();
 }
 
@@ -374,9 +374,10 @@ static void atomic_max(_Atomic uint64_t *a, uint64_t v)
         ;
 }
 
-/* The jump and its anchor are published together under the anchor's lock: the floor, then the anchor {deadline, the
- * lock's time}. The host then sleeps until the deadline (the guest lock released); the wake-up time is not the
- * anchor, so oversleep does not build up over a run of jumps (steplock_logic.h sl_advance_deadline). */
+/* The jump and its deadline are published together under the clock's lock: the floor, then the deadline as the lock
+ * event (steplock_logic.h sl_clock_advance: the anchor's host instant plus the lock time to the target, exact). The
+ * host then sleeps until the deadline (the guest lock released; an interrupted sleep resumes for the rest); the wake-up
+ * time is not the anchor, so oversleep does not build up over a run of jumps. */
 static int advance_units(uint64_t to_u)
 {
     static _Atomic int said;
@@ -392,19 +393,18 @@ static int advance_units(uint64_t to_u)
         pthread_mutex_unlock(&s_tmu);
         return 0;
     }
-    t = now_us();
-    d = sl_advance_deadline(s_anchor, t, from, to_u);
+    t = now_ns();
+    d = sl_clock_advance(&s_clk, t, from, to_u);
     atomic_max(&s_floor_u, fl);
     atomic_max(&s_vblanks, v);
-    s_anchor.host_us = d;
-    s_anchor.units = units_now();
     pthread_mutex_unlock(&s_tmu);
     if (!atomic_exchange(&said, 1))
         fprintf(stderr, "[lock] the game waits for its next deadline: the lock's time jumps to it\n");
     if (d > t) {
-        struct timespec ts = { (time_t)((d - t) / 1000000u), (long)((d - t) % 1000000u) * 1000L };
+        struct timespec ts = { (time_t)((d - t) / 1000000000u), (long)((d - t) % 1000000000u) }, rem;
         depth = xbox_gil_suspend();         /* the other guest threads run meanwhile, as beside a busy loop */
-        nanosleep(&ts, NULL);
+        while (nanosleep(&ts, &rem) != 0 && errno == EINTR)
+            ts = rem;
         xbox_gil_resume(depth);
     }
     return 1;

@@ -66,10 +66,10 @@ uint64_t sl_lock_tsc(void);           /* the console's 733,333,333 Hz counter on
 /* A title's scheduler found nothing due and waits for `ms` (absolute, sl_lock_ms's time): the lock's time jumps there.
  * Monotone: a time at or behind now, or out of range ("never"), changes nothing (0). The floor leads the vblank grid
  * by under two vblanks; a longer jump moves the vblank count too (steplock_logic.h sl_advance), so a later Swap still
- * ends its vblank on the grid. The jump and its anchor {host deadline, lock time} are published together; the host
- * sleeps until that deadline (the last anchor plus the jump's lock time: at most the jump, re-anchored when more than
- * 2 s late; the guest lock released). The deadline is the 2 s rule's lock event, so nothing follows real time while
- * it sleeps. Game thread. Returns 1 when time moved. */
+ * ends its vblank on the grid. The jump and its host deadline are published together; the host sleeps until that
+ * deadline: the anchor's host instant plus the lock time from it to `ms`, exact in ns (re-anchored at the host when
+ * more than 2 s late; the guest lock released; a present meanwhile leaves the anchor). The deadline is the 2 s rule's
+ * lock event, so nothing follows real time while it sleeps. Game thread. Returns 1 when time moved. */
 int sl_lock_advance_to_ms(uint64_t ms);
 /* The same, to the first time an hz count reaches n: a poll loop waiting on a counter (e.g. n = sl_lock_ticks(hz) + 1
  * at each poll) moves one count per poll at the console's pace. */
