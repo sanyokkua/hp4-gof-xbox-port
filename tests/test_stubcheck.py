@@ -21,6 +21,8 @@ void sub_0001B3C0(void)
 void sub_0001C270_gen(void)
 {
     PUSH32(esp, 0x0001C367u); RECOMP_ABI_CALL(0x0001B2F0u, sub_0001B2F0); /* call 0x0001B2F0 */
+    PUSH32(esp, 0x0001C36Cu); RECOMP_ABI_CALL(0x00099F00u, cseries__sub_00099F00); /* call 0x00099F00 */
+    PUSH32(esp, 0x0001C371u); RECOMP_ABI_CALL(0x000A1000u, xapi_Fn); /* call 0x000A1000 */
 }
 """
 
@@ -35,6 +37,17 @@ class LiftedRefs(unittest.TestCase):
         self.assertEqual(refs.get("sub_0001B2F0"), {"sub_0001B3C0", "sub_0001C270"})
         self.assertEqual(refs.get("sub_0001B360"), {"sub_0001B3C0"})
         self.assertNotIn("sub_0001C270", refs)       # a definition is not a reference
+
+    def test_a_call_names_its_target_by_address_whatever_the_identifier(self):
+        # the lifter names a call target by its function or label name (a naming pass may rename it): the address
+        # in RECOMP_ABI_CALL is what the stub list holds
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "recomp_0001.c")
+            with open(path, "w") as f:
+                f.write(GEN)
+            refs = stubcheck.lifted_refs([path])
+        self.assertEqual(refs.get("sub_00099F00"), {"sub_0001C270"})
+        self.assertEqual(refs.get("sub_000A1000"), {"sub_0001C270"})
 
 
 if __name__ == "__main__":

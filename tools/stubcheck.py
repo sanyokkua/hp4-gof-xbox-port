@@ -49,13 +49,15 @@ def read(secs, va, n):
 
 
 # What a lifted body reaches: a jump or tail call (`sub_X();`) and a direct call, which the lifter routes through
-# RECOMP_ABI_CALL(0x<target>u, sub_X) (the ABI check's hook; a plain call when it is off). Missing the second made a
-# stub that lifted code calls look "unref" (Harry Potter GoF's 0x1B2F0, called from 0x1B3C0 and 0x1C270).
-REF = re.compile(r"\b(sub_[0-9A-F]{8})\(\)|RECOMP_ABI_CALL\(0x[0-9A-Fa-f]+u, (sub_[0-9A-F]{8})\)")
+# RECOMP_ABI_CALL(0x<target>u, <name>) (the ABI check's hook; a plain call when it is off). The name is the function's
+# or a label's (a naming pass may rename it), so a call counts by its address. Missing calls made a stub that lifted
+# code calls look "unref" (Harry Potter GoF's 0x1B2F0, called from 0x1B3C0 and 0x1C270).
+JUMP = re.compile(r"\b(sub_[0-9A-F]{8})\(\)")
+CALL = re.compile(r"RECOMP_ABI_CALL\(0x([0-9A-Fa-f]+)u, [A-Za-z_]\w*\)")
 
 
 def lifted_refs(paths):
-    """{"sub_X": {the lifted functions (or "?") that call or jump to it}} over the generated C files."""
+    """{"sub_X": {the lifted functions (or "?") that call or jump to address X}} over the generated C files."""
     refs = {}
     for path in paths:
         cur = None
@@ -63,8 +65,9 @@ def lifted_refs(paths):
             m = re.match(r"^void (sub_[0-9A-F]{8})(_gen)?\(void\)", line)
             if m:
                 cur = m.group(1)
-            for jump, call in REF.findall(line):
-                refs.setdefault(jump or call, set()).add(cur or "?")
+            targets = JUMP.findall(line) + ["sub_%08X" % int(a, 16) for a in CALL.findall(line)]
+            for t in targets:
+                refs.setdefault(t, set()).add(cur or "?")
     return refs
 
 
