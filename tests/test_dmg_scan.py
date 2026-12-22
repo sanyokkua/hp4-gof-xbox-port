@@ -53,6 +53,31 @@ class Scan(unittest.TestCase):
             fn(list(scan.dmg_files(self.top)), *args)
         return scan.failed, out.getvalue()
 
+    def test_a_folder_that_cannot_be_read_fails_the_scan_of_the_dmg_or_the_disc(self):
+        self.kit()
+        for top in (os.path.join(self.top, APP, "games"), os.path.join(self._tmp.name, "disc", "sub")):
+            os.makedirs(top, exist_ok=True)
+            os.chmod(top, 0)
+            try:
+                if os.access(top, os.R_OK):
+                    self.skipTest("running as root")
+                with self.assertRaises(OSError):
+                    list(scan.dmg_files(self.top))
+                    scan.Disc(os.path.join(self._tmp.name, "disc"))
+            finally:
+                os.chmod(top, 0o755)
+
+    def test_main_reports_a_folder_it_cannot_read(self):
+        self.kit()
+        sub = os.path.join(self.top, APP, "games")
+        os.chmod(sub, 0)
+        self.addCleanup(os.chmod, sub, 0o755)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scan.main(["dmg_scan.py", self.top, os.path.join(self._tmp.name, "disc")])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL: cannot read", out.getvalue())
+
     def test_a_complete_kit_passes(self):
         self.kit()
         self.assertEqual(self.run_check(scan.check_kit_layout), (False, ""))

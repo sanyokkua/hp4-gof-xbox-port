@@ -45,9 +45,18 @@ def bad(text):
     print("FAIL: " + text)
 
 
+def _raise(error):
+    raise error
+
+
+def walk(top):
+    """os.walk that raises on a folder it cannot read: a folder left out would pass the scan unseen."""
+    return os.walk(top, onerror=_raise)
+
+
 def dmg_files(top):
     """Real files of the DMG as (absolute path, path inside the DMG); symbolic links (Applications) are not followed."""
-    for folder, dirs, names in os.walk(top):
+    for folder, dirs, names in walk(top):
         for n in names:
             p = os.path.join(folder, n)
             if os.path.isfile(p) and not os.path.islink(p):
@@ -62,7 +71,7 @@ class Disc:
         self._image = None if self._folder else xdvdfs.open_disc(source)
         if self._folder:
             self.files = []
-            for folder, _, names in os.walk(self._folder):
+            for folder, _, names in walk(self._folder):
                 for n in names:
                     p = os.path.join(folder, n)
                     self.files.append((os.path.relpath(p, self._folder).replace(os.sep, "/"), os.path.getsize(p)))
@@ -157,7 +166,7 @@ def check_kit_layout(files, repo=None):
         wants = list(READY_GAME_MUST_HAVE)
         own = os.path.join(repo, "games", folder.split("/")[-1], "installer") if repo else None
         if own and os.path.isdir(own):
-            for top, _, names in os.walk(own):
+            for top, _, names in walk(own):
                 wants += [os.path.relpath(os.path.join(top, n), os.path.dirname(own)).replace(os.sep, "/")
                           for n in names if n != ".DS_Store" and not n.endswith(".pyc")]
         for want in wants:
@@ -228,17 +237,25 @@ def check_content(files, discs):
 def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
-    top, discs = argv[1], [Disc(d) for d in argv[2:]]
-    files = list(dmg_files(top))
+    try:
+        top, discs = argv[1], [Disc(d) for d in argv[2:]]
+        files = list(dmg_files(top))
+    except OSError as e:
+        print("FAIL: cannot read %s (%s)" % (e.filename, e.strerror))
+        return 1
     try:
         layout = game_patterns.load(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
     except game_patterns.PatternError as e:
         print("FAIL: " + str(e))
         return 1
     check_names(files, discs, layout)
-    check_kit_layout(files, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
-    check_discs(files, discs)
-    check_content(files, discs)
+    try:
+        check_kit_layout(files, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+        check_discs(files, discs)
+        check_content(files, discs)
+    except OSError as e:
+        print("FAIL: cannot read %s (%s)" % (e.filename, e.strerror))
+        return 1
     return 1 if failed else 0
 
 
