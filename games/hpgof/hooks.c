@@ -10,6 +10,7 @@
 #include "xdk/xdk_hooks.h"
 #include "common/steplock.h"
 #include "clock.h"
+#include "pause.h"
 
 /* ---- XDK library (bodies in engine/src/xdk) ----------------------------------------------------------------------
  * The title is built with XDK 5849, the version the bodies were written for. Each address was found with
@@ -112,3 +113,24 @@ extern void sub_00049060_gen(void);
 void sub_00048C80(void) { sl_lock_tsc_call(sub_00048C80_gen); }
 void sub_00048FF0(void) { sl_lock_tsc_call(sub_00048FF0_gen); }
 void sub_00049060(void) { sl_lock_tsc_call(sub_00049060_gen); }
+
+/* XInputGetState (stdcall: handle, XINPUT_STATE*): called only from the pad update 0x1DA324 (return 0x1DA416), once per
+ * pad object, its port at [esi+0x10] (esi is the object there and kept across the call). Every port goes to the
+ * settings menu's pause (it presses only on pad 1's); pad 1's port then feeds the step lock's pad tools, so record and
+ * replay see the pause press. Each port is logged once. */
+extern void sub_002BACA9_gen(void);
+void sub_002BACA9(void)
+{
+    static uint32_t logged;
+    uint32_t ret = MEM32(esp), state = MEM32(esp + 8), obj = esi;
+    sub_002BACA9_gen();
+    if (ret != 0x001DA416u || eax != 0)
+        return;
+    uint32_t port = MEM32(obj + 0x10);
+    if (port < 4 && !(logged & (1u << port))) {
+        logged |= 1u << port;
+        fprintf(stderr, "[pad] XInputGetState: port %u, state buffer %08X\n", port, state);
+    }
+    if (hpgof_pause_pad(port, state))   /* pad 1's port */
+        sl_pad_state(state);
+}

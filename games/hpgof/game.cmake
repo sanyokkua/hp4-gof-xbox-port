@@ -9,6 +9,7 @@ set(GAME_SOURCES
     ${GAME_HOOKS_SRC}
     ${GAME_DIR}/game.c
     ${GAME_DIR}/clock.c
+    ${GAME_DIR}/pause.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/common/steplock.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/common/boot.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/common/diag.c
