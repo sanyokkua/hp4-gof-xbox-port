@@ -186,17 +186,10 @@ void sub_00217D90(void)
 }
 
 /* ---- the picture (view.c) ---------------------------------------------------------------------------------------- */
-extern void sub_000AF460_gen(void);   /* the projection builder */
-void sub_000AF460(void)
-{
-    hpgof_view_projection(MEM32(esp));
-    sub_000AF460_gen();
-}
-
 extern void sub_000B7B80_gen(void);   /* the render camera's per-frame update */
 void sub_000B7B80(void)
 {
-    hpgof_view_cull();
+    hpgof_view_aspect();
     sub_000B7B80_gen();
 }
 

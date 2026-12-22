@@ -7,11 +7,11 @@
  * Facts (disassembly, research R3):
  * - The title is told it has a 4:3 TV: XGetVideoFlags 0xF4929 answers without the widescreen bit (hooks.c). Its
  *   widescreen path only stretched the same picture.
- * - 3D projection: 0xAF460 builds the projection from (target, out, vertical FOV, aspect, ...) as P00 = cot(fov/2) /
- *   aspect; the aspect is its fourth argument ([esp+0x10] at entry). Its only caller is the render camera (return
- *   0xB7780). The aspect is multiplied by the widening for that call.
- * - Culling: the render camera's per-frame update 0xB7B80 copies the 4/3 at [0x2C6D5C] into the camera and sets each
- *   view's frustum aspect from it (0xCF260). That constant has no other reader; it is set to 4/3 x the widening.
+ * - Drawing and culling share one aspect: the render camera's per-frame update 0xB7B80 copies the 4/3 at [0x2C6D5C]
+ *   (no other reader) into each view, 0xCF260 stores it at view+0x140+0x1E8 = view+0x328. The frustum planes 0xCF8F0 are
+ *   made from it, and 0xB7610 hands the same field to the projection builder 0xAF460 (P00 = cot(fov/2) / aspect). So
+ *   the constant alone, set to 4/3 x the widening, widens both. (Widening the projection's argument as well squeezed the
+ *   picture and left the outer edges without objects.)
  * - Game side: the camera manager [0x338A50]+0x3C0 (4/3 from 0x2CEAB8, read by world-to-screen 0x104020 and the bounds
  *   test 0x1045B0 that pick entities and events) is not touched, nor the director's FOV.
  * - 2D (research R3-2D): every menu, HUD, text and movie draw is a mesh whose vertices the CPU writes as final screen
@@ -32,8 +32,7 @@
 #include "view.h"
 #include "common/wideview.h"
 
-#define RET_RENDER_PROJ  0x000B7780u
-#define CULL_ASPECT      0x002C6D5Cu
+#define VIEW_ASPECT      0x002C6D5Cu
 #define RING_CURSOR      0x003F5348u
 #define RING_FULL        0x003F5355u
 #define TARGET_W         0x003B3078u   /* + 0x88 * current view */
@@ -43,15 +42,9 @@
 #define RET_TEXT_PLAIN   0x000C7C37u   /* the print's submits */
 #define RET_TEXT_MATRIX  0x000C7C08u
 
-void hpgof_view_projection(uint32_t ret)
+void hpgof_view_aspect(void)
 {
-    if (ret == RET_RENDER_PROJ)
-        MEMF(esp + 0x10) *= wv_wide();
-}
-
-void hpgof_view_cull(void)
-{
-    MEMF(CULL_ASPECT) = (4.0f / 3.0f) * wv_wide();
+    MEMF(VIEW_ASPECT) = (4.0f / 3.0f) * wv_wide();
 }
 
 /* ---- 2D ---- */

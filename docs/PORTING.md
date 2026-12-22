@@ -237,3 +237,19 @@ missing in HP1, CoS and PoA (their Picture Fit stretched 4:3 to 16:9) and is in 
   The title screen takes Start only (four A presses left it standing), so the keyboard help names P for it
   (`games/hpgof/tests/test_controls.py`).
 - Still to be seen in a played scene: the broom's R and L, Magicus Extremos, and that White and Black do nothing.
+
+## 8. Wide pictures: squeezed, and objects missing at the edges (2026-12-22)
+
+- **Seen** in the owner's play test (Picture = Screen, 1.55:1): a crate in the campsite and the windows of the classroom came and went
+  within a few percent of the left edge while the camera hardly moved.
+- **Cause: our own code.** `0xCF260` stores the culling aspect at `camera+0x1E8`; the camera sits at `view+0x140`, so this is
+  `view+0x328`, the field `0xB7610` hands to the projection builder `0xAF460`. The port widened the constant behind it (`0x2C6D5C`)
+  AND the builder's argument: the picture covered 4:3 x w x w and was squeezed into 4:3 x w, while the culling covered 4:3 x w.
+- **Fix:** only the constant is widened (`view.c`); the hook on `0xAF460` is gone.
+- **Proof** (the owner's recording of 11,235 ticks, replayed with the old build at Screen and the new one at Screen and 16:9, a picture
+  every 10 steps): all three runs have the same game state as the recording. In the classroom the old picture shows sky through a
+  missing wall and lacks a chair at the left edge; the new one has both. Of 1,077 picture pairs the new Screen picture was compared
+  with the middle of the 16:9 one: the 24 with the largest differences at an edge were ranked and 8 of them looked at, all smoke, sparks
+  or light, which vary from run to run.
+- **What stays:** the scenery was built for a 4:3 view. In one place in the forest the ground ends inside the wide picture, and the light veil
+  at the end of the classroom level stops short of the left edge.

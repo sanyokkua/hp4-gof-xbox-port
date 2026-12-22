@@ -141,6 +141,13 @@ Everything is in `~/Library/Application Support/Harry Potter Goblet of Fire/`:
 
 To remove the game, delete **Harry Potter Goblet of Fire** from Applications and this folder.
 
+## Known issues
+
+- **Wide pictures (16:9, Screen) show places the 4:3 game never did:** in a few spots the ground ends inside the picture or a light effect
+  stops before the edge. 4:3 shows the original view.
+- **The main menu is the heaviest scene:** at a high Resolution Scale it can run below 60 fps while play stays at 60.
+- **Menus keep their 4:3 frame** in a wide picture; the 3D scene behind them fills the screen.
+
 ## Screenshots
 
 <p align="center">
