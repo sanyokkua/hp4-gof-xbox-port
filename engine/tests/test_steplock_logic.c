@@ -197,14 +197,6 @@ int main(void)
         CHECK(sl_units_now(v, fl) == 21021);
         CHECK(sl_advance(&v, &fl, 30030) && v == 29 && sl_units_now(v, fl) == 30030);   /* exactly on a vblank */
     }
-    {   /* the host sleep of an advance: until the host reaches the time the jump stands for, measured from the last
-         * lock event (host us, lock units), never longer than the jump, none when the host is already past it */
-        CHECK(sl_advance_sleep_us(1000000u, 3000u, 1000000u, 3000u, 6000u) == 50000u);   /* 50 ms jump, no host time */
-        CHECK(sl_advance_sleep_us(1000000u, 3000u, 1030000u, 3000u, 6000u) == 20000u);   /* 30 ms already passed */
-        CHECK(sl_advance_sleep_us(1000000u, 3000u, 1090000u, 3000u, 6000u) == 0u);       /* host behind */
-        CHECK(sl_advance_sleep_us(1000000u, 0u, 1000000u, 5000u, 6000u) == 16666u);      /* capped at the jump */
-        CHECK(sl_advance_sleep_us(1000000u, 3000u, 900000u, 3000u, 6000u) == 50000u);    /* host clock before anchor */
-    }
     {   /* a model of a scheduler pump in 48.16 fixed ms over integer GetTickCount ms (a title's main loop: at most one
          * 50 ms tick and one 16.683 ms render a pass, the render due against the tick deadline D, a busy spin with
          * no Swap when nothing is due). The lock's time moves at each Swap (one vblank) and, on a pass with nothing
@@ -260,6 +252,88 @@ int main(void)
             CHECK(t2 == 50 && sl_units_ms(sl_units_now(v2, f2)) == 2500u);
             CHECK(f2 - v2 * SL_VBLANK_UNITS < 2 * SL_VBLANK_UNITS);    /* the vblank count kept up */
         }
+    }
+    {   /* conversions saturate: out of range means "never", not a wrapped small time */
+        uint64_t v = 5, fl = 0;
+        CHECK(sl_ms_units(UINT64_MAX) == UINT64_MAX && sl_ms_units(UINT64_MAX / 60u + 1u) == UINT64_MAX);
+        CHECK(sl_ms_units(UINT64_MAX / 60u) == UINT64_MAX / 60u * 60u);
+        CHECK(sl_tick_units(100, UINT64_MAX) == UINT64_MAX && sl_tick_units(0, 1) == UINT64_MAX);
+        CHECK(sl_tick_units(1, UINT64_MAX / 60000u + 1u) == UINT64_MAX);
+        CHECK(sl_units_tsc(UINT64_MAX) == UINT64_MAX && sl_units_us(UINT64_MAX) == UINT64_MAX);
+        CHECK(sl_units_ticks(UINT64_MAX, 1000) == sl_units_ms(UINT64_MAX));
+        CHECK(!sl_advance(&v, &fl, UINT64_MAX) && v == 5 && fl == 0);              /* never: nothing moves */
+    }
+    {   /* the 2 s rule: 2 s of host time past the anchor (the last lock event) and the lock's time follows real time
+         * in whole vblanks, as it always did (a game-thread stall of a load); an advance's anchor is its own host
+         * deadline, so while it sleeps (the anchor ahead of the host) nothing is added on top of the jump */
+        uint64_t f = 0;
+        CHECK(sl_follow(1000000u, &f, 2900000u) == 0 && f == 0);                 /* under 2 s */
+        CHECK(sl_follow(1000000u, &f, 3500000u) == 149 && f == 1000000u + 2485817u);   /* 2.5 s: 149 vblanks */
+        CHECK(sl_follow(1000000u, &f, 3500000u) == 0);                              /* counted once */
+        CHECK(sl_follow(1000000u, &f, 3505000u) == 1);                              /* then vblank by vblank */
+        f = 0;
+        CHECK(sl_follow(6000000u, &f, 4000000u) == 0 && f == 0);                 /* a 5 s jump asleep (anchor ahead) */
+        CHECK(sl_follow(6000000u, &f, 7900000u) == 0);                              /* woken, under 2 s */
+    }
+    {   /* an advance's host deadline from the anchor pair (host us, lock units) */
+        SlAnchor a = { 1000000u, 0 };                                               /* the lock's start */
+        uint64_t d, t, k, slept = 0;
+        CHECK(sl_advance_deadline(a, 1000000u, 0, 3000) == 1050000u);              /* first advance: sleeps 50 ms */
+        CHECK(sl_advance_deadline(a, 1030000u, 0, 3000) == 1050000u);              /* 30 ms passed: 20 ms */
+        CHECK(sl_advance_deadline(a, 1090000u, 0, 3000) == 1050000u);              /* late: none (d < t) */
+        CHECK(sl_advance_deadline(a, 3060000u, 0, 3000) == 3110000u);              /* > 2 s late: re-anchored */
+        CHECK(sl_advance_deadline(a, 1000000u, 2000, 3000) == 1016666u);           /* never more than the jump */
+        /* render off: a jump of 50 ms each pass, each sleep oversleeping 3 ms; the deadlines stay on the grid of the
+         * anchor (no oversleep builds up): 100 jumps take 5 s of host time, not 5.3 s */
+        t = a.host_us;
+        for (k = 1; k <= 100; k++) {
+            d = sl_advance_deadline(a, t, a.units, k * 3000u);
+            CHECK(d == 1000000u + k * 50000u);
+            slept += d > t ? d - t : 0;
+            t = (d > t ? d : t) + 3000u;                                            /* woke 3 ms late */
+            a.host_us = d;
+            a.units = k * 3000u;
+        }
+        CHECK(t == 1000000u + 5000000u + 3000u && slept == 50000u + 99u * 47000u);
+        a.host_us = UINT64_MAX - 10u;                                               /* no wrap near the end */
+        CHECK(sl_advance_deadline(a, UINT64_MAX - 10u, a.units, a.units + 60u) == UINT64_MAX);
+    }
+    {   /* the pump model for 8 hours of virtual time: the game's render period (0x10AEF0 / 65536 = 16.683350 ms,
+         * its 48.16 rounding of 1/59.94) is 1.66e-5 ms longer than an NTSC vblank, so every ~1.0e6 renders (about
+         * 4 h 45 min) its render grid falls a vblank behind; the floor's lead reaches two vblanks there and that
+         * vblank passes with no present (as on the console: no new frame for it). At most one such vblank in 4 h. */
+        const uint64_t Q = 0x320000u, P = 0x10AEF0u, H4 = 4u * 3600u * 1000u;
+        uint64_t D = 0, R = 0, hist[2] = { 0, 0 }, now, vb = 0, flo = 0, renders = 0, extra = 0, last_ms = 0;
+        unsigned idx = 0;
+        long spins = 0, close = 0;
+        while ((D >> 16) < 8u * 3600u * 1000u) {
+            int did = 0;
+            now = sl_units_ms(sl_units_now(vb, flo)) << 16;
+            if (!(D > now)) {
+                D += Q;
+                idx ^= 1;
+                hist[idx] = D;
+                did = 1;
+            }
+            if (D < now)
+                D = now;
+            if (!(R + P > D)) {
+                R += P;
+                if (R < hist[idx ^ 1])
+                    R = hist[idx ^ 1];
+                renders++;
+                vb += 1;
+                did = 1;
+            }
+            if (!did && !sl_advance(&vb, &flo, sl_ms_units(D >> 16)))
+                spins++;
+            if (vb - renders > extra) {
+                extra = vb - renders;
+                close += (D >> 16) - last_ms < H4;
+                last_ms = D >> 16;
+            }
+        }
+        CHECK(spins == 0 && extra >= 1 && extra <= 2 && close == 0);
     }
     if (fails)
         return 1;

@@ -58,10 +58,20 @@ static inline uint64_t sl_units_now(uint64_t vblanks, uint64_t floor_u)
     return g > floor_u ? g : floor_u;
 }
 
-/* floor(u * hz / 60000) without 64-bit overflow */
+/* a + b, UINT64_MAX when it does not fit ("never") */
+static inline uint64_t sl_sat_add(uint64_t a, uint64_t b)
+{
+    uint64_t r;
+    return __builtin_add_overflow(a, b, &r) ? UINT64_MAX : r;
+}
+
+/* floor(u * hz / 60000); UINT64_MAX when it does not fit in 64 bits */
 static inline uint64_t sl_units_ticks(uint64_t u, uint64_t hz)
 {
-    return u / SL_UNITS_HZ * hz + u % SL_UNITS_HZ * hz / SL_UNITS_HZ;
+    uint64_t r;
+    if (__builtin_mul_overflow(u / SL_UNITS_HZ, hz, &r))
+        return UINT64_MAX;
+    return sl_sat_add(r, u % SL_UNITS_HZ * hz / SL_UNITS_HZ);
 }
 
 /* GetTickCount's meaning: whole ms elapsed, rounded down */
@@ -70,9 +80,10 @@ static inline uint64_t sl_units_ms(uint64_t u)
     return u / 60u;
 }
 
+/* ms in units; UINT64_MAX ("never") when out of range */
 static inline uint64_t sl_ms_units(uint64_t ms)
 {
-    return ms * 60u;
+    return ms > UINT64_MAX / 60u ? UINT64_MAX : ms * 60u;
 }
 
 static inline uint64_t sl_units_us(uint64_t u)
@@ -86,10 +97,13 @@ static inline uint64_t sl_units_tsc(uint64_t u)
     return sl_units_ticks(u, SL_TSC_HZ);
 }
 
-/* The first unit at which an hz count reaches n: ceil(n * 60000 / hz) (hz > 0). */
+/* The first unit at which an hz count reaches n: ceil(n * 60000 / hz); UINT64_MAX ("never") for hz 0 or out of range. */
 static inline uint64_t sl_tick_units(uint64_t hz, uint64_t n)
 {
-    return n / hz * SL_UNITS_HZ + (n % hz * SL_UNITS_HZ + hz - 1) / hz;
+    uint64_t r;
+    if (!hz || __builtin_mul_overflow(n / hz, (uint64_t)SL_UNITS_HZ, &r))
+        return UINT64_MAX;
+    return sl_sat_add(r, (n % hz * SL_UNITS_HZ + hz - 1) / hz);
 }
 
 /* An advance to `to_u`: 1 and the floor raised when it is ahead of now; 0 (nothing changed) when it is now or behind.
@@ -102,27 +116,12 @@ static inline uint64_t sl_tick_units(uint64_t hz, uint64_t n)
  * such a pump into another, equally fast regime with vblanks that have no present. */
 static inline int sl_advance(uint64_t *vblanks, uint64_t *floor_u, uint64_t to_u)
 {
-    if (to_u <= sl_units_now(*vblanks, *floor_u))
+    if (to_u == UINT64_MAX || to_u <= sl_units_now(*vblanks, *floor_u))   /* never, now or behind */
         return 0;
     *floor_u = to_u;
     if (to_u / SL_VBLANK_UNITS > *vblanks + 1)
         *vblanks = to_u / SL_VBLANK_UNITS - 1;
     return 1;
-}
-
-/* The host's sleep for an advance from `from_u` to `to_u` lock units, the host now `now_us`: until the host reaches the
- * jump's end as measured from the last lock event (host `anchor_us` at lock time `anchor_u`), at most the jump itself,
- * none when the host is past it. So a title that spins until its deadline takes as long as on the console, and a
- * host already late (a slow frame) is not slowed further. */
-static inline uint64_t sl_advance_sleep_us(uint64_t anchor_us, uint64_t anchor_u, uint64_t now_us, uint64_t from_u,
-                                           uint64_t to_u)
-{
-    uint64_t jump = to_u > from_u ? sl_units_us(to_u - from_u) : 0, due, d;
-    if (to_u <= anchor_u)
-        return 0;
-    due = anchor_us + sl_units_us(to_u - anchor_u);
-    d = due > now_us ? due - now_us : 0;
-    return d < jump ? d : jump;
 }
 
 /* Whole vblanks in `us` microseconds of host time, the rest left in *rest_us. */
@@ -133,6 +132,43 @@ static inline uint64_t sl_us_vblanks(uint64_t us, uint64_t *rest_us)
     if ((int64_t)*rest_us < 0)
         *rest_us = 0;
     return n;
+}
+
+/* The lock's anchor: a host time and the lock's time at it, published as one pair (a present, a wait, an advance;
+ * an advance's host time is its deadline, ahead of the host while it sleeps). */
+typedef struct {
+    uint64_t host_us, units;
+} SlAnchor;
+
+/* The 2 s rule: 2 s of host time past the anchor's and the lock's time follows real time, in whole vblanks counted
+ * from the later of the anchor and the last follow (*follow_us). Returns the vblanks to add. An anchor ahead of the
+ * host (an advance asleep) never fires it. */
+static inline uint64_t sl_follow(uint64_t anchor_us, uint64_t *follow_us, uint64_t t)
+{
+    uint64_t from, n, rest;
+    if (t <= anchor_us || t - anchor_us <= 2000000u)
+        return 0;
+    from = *follow_us > anchor_us ? *follow_us : anchor_us;
+    n = from < t ? sl_us_vblanks(t - from, &rest) : 0;
+    if (n)
+        *follow_us = t - rest;
+    return n;
+}
+
+/* An advance's host deadline: the anchor's host time plus the lock time from the anchor to `to_u`, so a run of jumps
+ * stays on the anchor's grid and a late wake-up (oversleep) is not added to the next. Never more than the jump ahead
+ * of the host `t`; more than 2 s behind it (a stall), re-anchored at the host: t plus the jump. The caller sleeps
+ * until it (none when it is past) and publishes {deadline, to_u} as the new anchor. Saturating. */
+static inline uint64_t sl_advance_deadline(SlAnchor a, uint64_t t, uint64_t from_u, uint64_t to_u)
+{
+    uint64_t jump = to_u > from_u ? sl_units_us(to_u - from_u) : 0;
+    uint64_t due = to_u > a.units ? sl_sat_add(a.host_us, sl_units_us(to_u - a.units)) : a.host_us;
+    uint64_t cap = sl_sat_add(t, jump);
+    if (due > cap)
+        due = cap;
+    if (t > due && t - due > 2000000u)
+        due = cap;
+    return due;
 }
 
 /* Flip pacing to the console's 59.94 Hz on a host vblank that may run at 60.00 Hz (a title that flips every vblank:
