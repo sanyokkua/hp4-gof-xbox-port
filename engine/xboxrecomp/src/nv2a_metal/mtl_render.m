@@ -84,7 +84,7 @@ static struct {
     int draw_stats, fps_log, fps_cap, surf_log, early_cubes, mip_chains, keep_title_filter;
     int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
     int bump_log;                          /* RECOMP_MTL_BUMP_LOG=1: state of draws with bump / dot stages */
-    int repeat_layer;                      /* RECOMP_REPEAT_LAYER=0: nv2a_mtl_repeat_layer_fix off */
+    int repeat_layer;                      /* RECOMP_REPEAT_LAYER=0: the repeated-layer fix off */
     unsigned movie43_hold;                 /* RECOMP_MOVIE43_HOLD: presents at 4:3 after a movie frame (10) */
     double compile_wait_ms;
     long pass_trace_from;
@@ -2628,24 +2628,23 @@ static void fill_vertex_params(XlVertexParams *vp, const Nv2aRawBatch *b, const 
     vp->opts[0] = Opt.depth_clamp_pixel ? 0.0f : 1.0f;
 }
 
-volatile int nv2a_mtl_repeat_layer_fix;  /* mtl_renderer.h */
 static atomic_int g_repeat_on;           /* the switch as latched at the last frame boundary (repeat_switch_frame) */
 
-/* Once a frame (and at start): latch nv2a_mtl_repeat_layer_fix with RECOMP_REPEAT_LAYER. A change lets go of a held
+/* Once a frame (and at start): latch nv2a_mtl_set_repeat_layer_fix's value with RECOMP_REPEAT_LAYER. A change lets go of a held
  * instance batch, so no batch drawn with the old state carries over. Render thread. */
 static void repeat_switch_frame(void)
 {
     int on = atomic_load(&g_repeat_on);
-    if (mr_switch_frame(&on, nv2a_mtl_repeat_layer_fix, Opt.repeat_layer))
+    if (mr_switch_frame(&on, mr_repeat_layer_requested(), Opt.repeat_layer))
         release_held();
     atomic_store(&g_repeat_on, on);
 }
 
-/* nv2a_mtl_repeat_layer_fix: a later stage that repeats stage 0's layer passes r0 through (mtl_repeat.h). */
+/* nv2a_mtl_set_repeat_layer_fix: a later stage that repeats stage 0's layer passes r0 through (mtl_repeat.h). */
 static void repeat_layer_fix(const Nv2aRawBatch *b, XlCombState *cs)
 {
     static int said;
-    int s = mr_repeat_layer_find(cs, b);
+    int s = mr_repeat_layer_find(cs, b, nv2a_mtl_quad_clamp && screen_quad_uv(b));
     if (!s)
         return;
     if (said < 4) {

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nv2a_metal/mtl_renderer.h"
 #include "nv2a_metal/mtl_repeat.h"
 
 static int s_fail, s_checks;
@@ -95,45 +96,55 @@ static void test_match(void)
 {
     Case c;
     base_case(&c);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
     /* B, A order */
     c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_R0, R_T1, 0, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
     /* not transformed: no */
     c.b.xform = 0;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     c.b.xform = 2;                       /* a vertex program: its coordinates are its own (A2) */
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 }
 
 /* A1: stage 0 itself must write a product with texture 0 into r0. */
 static void test_stage0_writes_tex0(void)
 {
+    static const uint32_t bad_in[] = {
+        IN(R_DIFFUSE, ONE, 0, 0),            /* no texture 0 */
+        IN(R_T0 | ALPHA, R_DIFFUSE, 0, 0),   /* texture 0's alpha */
+        IN(R_T0, 0x05u, 0, 0),               /* specular, not diffuse */
+        IN(R_T0, R_DIFFUSE, R_DIFFUSE, 0),   /* C not zero */
+        IN(0, 0, R_T0, R_DIFFUSE),           /* in C x D */
+        IN(R_T0 | 0x40u, R_DIFFUSE, 0, 0),   /* a mapping */
+    };
+    static const uint32_t bad_out[] = {
+        0x0Du << 8 | 2u << 15,               /* sum to r1 */
+        OUT_SUM_R0_X2 | 1u << 13,            /* dot product */
+        OUT_SUM_R0_X2 | 1u << 14,            /* mux */
+        0x0Cu << 8 | 4u << 15,               /* x4 */
+        0x0Cu << 8 | 1u << 15,               /* bias */
+        0x0Cu << 4,                          /* A x B to r0, no sum */
+    };
     Case c;
-    base_case(&c);                       /* stage 0 without texture 0 */
-    c.cs.w[XL_CS_COLOR_IN(0)] = IN(R_DIFFUSE, ONE, 0, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    base_case(&c);                       /* texture 0's alpha only */
-    c.cs.w[XL_CS_COLOR_IN(0)] = IN(R_T0 | ALPHA, R_DIFFUSE, 0, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    base_case(&c);                       /* stage 0 writes r1 */
-    c.cs.w[XL_CS_COLOR_OUT(0)] = 0x0Du << 8 | 2u << 15;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    base_case(&c);                       /* a dot product, not a product */
-    c.cs.w[XL_CS_COLOR_OUT(0)] = OUT_SUM_R0_X2 | 1u << 13;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    base_case(&c);                       /* tex0 x diffuse in C x D, summed to r0 */
-    c.cs.w[XL_CS_COLOR_IN(0)] = IN(0, 0, R_T0, R_DIFFUSE);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    base_case(&c);                       /* A x B written to r0 directly (no sum) */
-    c.cs.w[XL_CS_COLOR_OUT(0)] = 0x0Cu << 4;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    base_case(&c);                       /* C x D to r0 while texture 0 is in A x B */
-    c.cs.w[XL_CS_COLOR_OUT(0)] = 0x0Cu;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    for (unsigned i = 0; i < sizeof bad_in / sizeof bad_in[0]; i++) {
+        base_case(&c);
+        c.cs.w[XL_CS_COLOR_IN(0)] = bad_in[i];
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    }
+    for (unsigned i = 0; i < sizeof bad_out / sizeof bad_out[0]; i++) {
+        base_case(&c);
+        c.cs.w[XL_CS_COLOR_OUT(0)] = bad_out[i];
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    }
+    base_case(&c);                       /* diffuse x texture 0 (B, A order) */
+    c.cs.w[XL_CS_COLOR_IN(0)] = IN(R_DIFFUSE, R_T0, 0, 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
+    base_case(&c);                       /* scale x1 */
+    c.cs.w[XL_CS_COLOR_OUT(0)] = 0x0Cu << 8;
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
 }
 
-/* A3: equal addresses are not enough; the whole texture state must match. */
 static void test_texture_state(void)
 {
     static const int words[] = { 1, 2, 3, 4, 5, 7, 8, 9 };
@@ -141,14 +152,14 @@ static void test_texture_state(void)
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; i++) {
         base_case(&c);
         c.regs[(0x1B40u + 4u * (uint32_t)words[i]) / 4] ^= 0x10u;
-        CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     }
     base_case(&c);                       /* another palette */
     c.b.pal_va[1] = 0x00777000u;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     base_case(&c);                       /* the bump words (unused by a 2D stage) do not matter */
     c.regs[(0x1B40u + 0x28u) / 4] = 0x3F800000u;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
 }
 
 static void test_not_match(void)
@@ -157,153 +168,149 @@ static void test_not_match(void)
 
     base_case(&c);                       /* another image */
     c.b.tex_va[1] = 0x00124000u;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* another texture program type */
     c.cs.w[XL_CS_STAGES] = 1u | 2u << 5;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* stage 0 not textured */
     c.cs.w[XL_CS_STAGES] = 0u | 1u << 5;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* one combiner stage */
     c.cs.w[XL_CS_CONTROL] = 1;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* an input not r0 */
     c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_T1, R_DIFFUSE, 0, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* tex1's alpha, not its colour */
     c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_T1 | ALPHA, R_R0, 0, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* a mapping on an input */
     c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_T1 | 0x40u, R_R0, 0, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* C not zero */
     c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_T1, R_R0, R_DIFFUSE, 0);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* D one (zero register, inverted) */
     c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_T1, R_R0, 0, ONE);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* sum to r1 */
     c.cs.w[XL_CS_COLOR_OUT(1)] = 0x0Du << 8 | 2u << 15;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* AB kept */
     c.cs.w[XL_CS_COLOR_OUT(1)] = OUT_SUM_R0_X2 | 0x0Du << 4;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* CD kept */
     c.cs.w[XL_CS_COLOR_OUT(1)] = OUT_SUM_R0_X2 | 0x0Du;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* dot product, mux */
     c.cs.w[XL_CS_COLOR_OUT(1)] = OUT_SUM_R0_X2 | 1u << 13;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     c.cs.w[XL_CS_COLOR_OUT(1)] = OUT_SUM_R0_X2 | 1u << 12;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     c.cs.w[XL_CS_COLOR_OUT(1)] = OUT_SUM_R0_X2 | 1u << 14;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* scale x1, x4 */
     c.cs.w[XL_CS_COLOR_OUT(1)] = 0x0Cu << 8;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     c.cs.w[XL_CS_COLOR_OUT(1)] = 0x0Cu << 8 | 4u << 15;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     base_case(&c);                       /* texture matrix on stage 1 */
     c.regs[(0x0420 + 4) / 4] = 1;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
     for (int comp = 0; comp < 4; comp++) {   /* texgen on any component of stage 1 */
         base_case(&c);
         c.regs[(0x03C0 + 16 + 4 * comp) / 4] = 0x2400;       /* GL_EYE_LINEAR */
-        CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     }
-    base_case(&c);                       /* texgen on stage 0 does not matter */
-    c.regs[0x03C0 / 4] = 0x2400;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
 }
 
 static void test_coords(void)
 {
     Case c;
 
-    base_case(&c);                       /* another array, same values: compared */
+    base_case(&c);                       /* another array with the same values: no (only the same array matches) */
     c.b.direct[10].ptr = c.vtx + 24;
     for (int i = 0; i < 3; i++) {
         put_uv(&c, i, 16, 0.25f * i, 0.5f);
         put_uv(&c, i, 24, 0.25f * i, 0.5f);
     }
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    put_uv(&c, 2, 24, 0.5f, 0.75f);      /* the third vertex differs */
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    c.b.vertex_count = 2;                /* only two vertices: equal */
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
-    base_case(&c);                       /* same address, another format: values compared, differ */
+    base_case(&c);                       /* same address, another type / size / stride: no */
     c.b.direct[10].type = 1;
-    put_uv(&c, 0, 16, 0.5f, 0.5f);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    base_case(&c);
+    c.b.direct[10].size = 3;
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    base_case(&c);
+    c.b.direct[10].stride = 16;
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
-    base_case(&c);                       /* stage 1's attribute absent while stage 0's varies: no */
+    base_case(&c);                       /* both absent: no */
+    c.b.attr_present &= (uint16_t)~(1u << 9 | 1u << 10);
+    c.b.attr_direct &= (uint16_t)~(1u << 9 | 1u << 10);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    base_case(&c);                       /* one absent: no */
     c.b.attr_present &= (uint16_t)~(1u << 10);
     c.b.attr_direct &= (uint16_t)~(1u << 10);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    c.b.attr_present &= (uint16_t)~(1u << 9);   /* both absent: yes */
-    c.b.attr_direct &= (uint16_t)~(1u << 9);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    base_case(&c);                       /* stage 0's absent, stage 1's an array: no */
-    c.b.attr_present &= (uint16_t)~(1u << 9);
-    c.b.attr_direct &= (uint16_t)~(1u << 9);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
-    base_case(&c);                       /* every vertex compared, not only the first three */
-    c.b.direct[10].ptr = c.vtx + 24;
-    c.b.vertex_count = 64;
-    for (int i = 0; i < 64; i++) {
-        put_uv(&c, i, 16, 0.01f * i, 0.5f);
-        put_uv(&c, i, 24, 0.01f * i, 0.5f);
-    }
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    put_uv(&c, 63, 24, 0.9f, 0.5f);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    put_uv(&c, 63, 24, 0.63f, 0.5f);
-    put_uv(&c, 63, 16, 0.63f, 0.5f);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    c.b.vertex_count = 65;               /* past the bound: no */
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-
-    base_case(&c);                       /* gathered (float4) arrays */
+    base_case(&c);                       /* gathered (not stored) arrays: no */
     c.b.attr_direct = 0;
-    for (int i = 0; i < 3; i++) {
-        c.attrs[(i * 16 + 9) * 4 + 0] = c.attrs[(i * 16 + 10) * 4 + 0] = 0.1f * i;
-        c.attrs[(i * 16 + 9) * 4 + 1] = c.attrs[(i * 16 + 10) * 4 + 1] = 0.3f;
-    }
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 1);
-    c.attrs[(1 * 16 + 10) * 4 + 1] = 0.31f;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    c.attrs[(1 * 16 + 10) * 4 + 1] = 0.3f;
-    c.attrs[(2 * 16 + 10) * 4 + 3] = 2.0f;   /* q / w differs */
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    base_case(&c);                       /* no address */
+    c.b.direct[9].ptr = c.b.direct[10].ptr = NULL;
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 
-    base_case(&c);                       /* unreadable: not equal */
-    c.b.attr_direct = 0;
-    c.b.attrs = NULL;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    base_case(&c);                       /* texture matrix or texgen on stage 0 too: no */
+    c.regs[0x0420 / 4] = 1;
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    for (int comp = 0; comp < 4; comp++) {
+        base_case(&c);
+        c.regs[(0x03C0 + 4 * comp) / 4] = 0x2400;
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    }
+}
+
+/* A3: plain 2D stages only; not under the quad-clamp override. */
+static void test_plain_2d_only(void)
+{
+    static const unsigned modes[] = { 2, 6, 7, 8, 17 };
+    Case c;
+    for (unsigned i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        base_case(&c);
+        c.cs.w[XL_CS_STAGES] = modes[i] | modes[i] << 5;
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    }
     base_case(&c);
-    c.b.direct[10].ptr = NULL;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
-    base_case(&c);                       /* a type the reader does not know */
-    c.b.direct[9].type = c.b.direct[10].type = 6;
-    c.b.direct[10].ptr = c.vtx + 24;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 1) == 0);
+}
+
+/* A5: the game's setter, read by the renderer's per-frame latch. */
+static void test_setter(void)
+{
+    CHECK(mr_repeat_layer_requested() == 0);
+    nv2a_mtl_set_repeat_layer_fix(1);
+    CHECK(mr_repeat_layer_requested() == 1);
+    nv2a_mtl_set_repeat_layer_fix(7);
+    CHECK(mr_repeat_layer_requested() == 1);
+    nv2a_mtl_set_repeat_layer_fix(0);
+    CHECK(mr_repeat_layer_requested() == 0);
 }
 
 static void test_later_stage(void)
@@ -322,9 +329,9 @@ static void test_later_stage(void)
     c.b.direct[11] = c.b.direct[9];
     memcpy(&c.regs[0x1B80 / 4], &c.regs[0x1B00 / 4], 0x40);
     c.regs[0x1B40 / 4] = 0x00200000u;
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 2);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 2);
     c.cs.w[XL_CS_CONTROL] = 2;           /* stage 2 not run */
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 }
 
 static void test_apply(void)
@@ -385,7 +392,7 @@ static void test_apply(void)
 
     base_case(&c);                       /* the rewritten state no longer matches (it is its own program key) */
     mr_repeat_layer_apply(&c.cs, 1);
-    CHECK(mr_repeat_layer_find(&c.cs, &c.b) == 0);
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
 }
 
 /* A5: the switch is latched once per frame; a change is reported so a held batch can be let go. */
@@ -410,6 +417,8 @@ int main(void)
     test_later_stage();
     test_apply();
     test_switch_latch();
+    test_plain_2d_only();
+    test_setter();
     if (s_fail) {
         fprintf(stderr, "test_mtl_repeat: %d of %d checks failed\n", s_fail, s_checks);
         return 1;

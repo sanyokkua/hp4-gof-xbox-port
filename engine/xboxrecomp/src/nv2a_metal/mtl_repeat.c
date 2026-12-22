@@ -11,15 +11,17 @@
  */
 #include "mtl_repeat.h"
 
-#include "mtl_util.h"
+#include "mtl_renderer.h"
 
-#include <string.h>
+#include <stdatomic.h>
 
 #define REG_ZERO 0x0u
+#define REG_DIFFUSE 0x4u
 #define REG_TEX0 0x8u
 #define REG_R0 0xCu
 #define IN_ALPHA 0x10u
 #define IN_ONE 0x20u                /* zero, unsigned invert: 1 */
+#define MODE_2D 1u                  /* SET_SHADER_STAGE_PROGRAM: plain 2D texture */
 #define OUT_SCALE_SHIFT 15
 #define OUT_SCALE_MASK (7u << OUT_SCALE_SHIFT)
 #define OUT_SCALE_X2 2u
@@ -44,47 +46,13 @@ static int product_of(uint32_t w, unsigned a, unsigned b)
     return ((A == a && B == b) || (A == b && B == a)) && input_zero(in_byte(w, 2)) && input_zero(in_byte(w, 3));
 }
 
-#define MAX_COMPARED_VERTICES 64u
-
-/* Stage t's texture-coordinate attribute (9 + t) at vertex i, all four components (missing ones 0, 0, 0, 1); 0 =
- * cannot read it. */
-static int read_coord(const Nv2aRawBatch *b, int t, uint32_t i, float out[4])
-{
-    int a = 9 + t;
-    if (b->attr_direct & (1u << a)) {
-        if (!b->direct[a].ptr || !mu_attr_type_known(b->direct[a].type) || b->direct[a].size < 1)
-            return 0;
-        mu_attr_value(b->direct[a].ptr + (size_t)i * b->direct[a].stride, b->direct[a].type, b->direct[a].size, out);
-        return 1;
-    }
-    if (!b->attrs)
-        return 0;
-    memcpy(out, b->attrs + ((size_t)i * NV2A_RAW_ATTRS + (size_t)a) * 4, 4 * sizeof(float));
-    return 1;
-}
-
-/* Stage s reads the same coordinates as stage 0: both absent; the same stored array (address, type, size, stride);
- * or equal U, V, R, Q at every vertex of the draw (at most MAX_COMPARED_VERTICES; unreadable data: not equal). */
+/* Stage s reads stage 0's coordinates: both from the same stored vertex array (address, type, size, stride). */
 static int same_coords(const Nv2aRawBatch *b, int s)
 {
-    uint16_t bit0 = 1u << 9, bits = (uint16_t)(1u << (9 + s));
-    int has0 = (b->attr_present & bit0) != 0, hass = (b->attr_present & bits) != 0;
-    if (!has0 || !hass)
-        return !has0 && !hass;
-    if ((b->attr_direct & bit0) && (b->attr_direct & bits) && b->direct[9].ptr &&
-        b->direct[9].ptr == b->direct[9 + s].ptr && b->direct[9].type == b->direct[9 + s].type &&
-        b->direct[9].size == b->direct[9 + s].size && b->direct[9].stride == b->direct[9 + s].stride)
-        return 1;
-    if (!b->vertex_count || b->vertex_count > MAX_COMPARED_VERTICES)
-        return 0;
-    for (uint32_t i = 0; i < b->vertex_count; i++) {
-        float p[4], q[4];
-        if (!read_coord(b, 0, i, p) || !read_coord(b, s, i, q))
-            return 0;
-        if (p[0] != q[0] || p[1] != q[1] || p[2] != q[2] || p[3] != q[3])
-            return 0;
-    }
-    return 1;
+    uint16_t both = (uint16_t)(1u << 9 | 1u << (9 + s));
+    return (b->attr_present & both) == both && (b->attr_direct & both) == both && b->direct[9].ptr &&
+           b->direct[9].ptr == b->direct[9 + s].ptr && b->direct[9].type == b->direct[9 + s].type &&
+           b->direct[9].size == b->direct[9 + s].size && b->direct[9].stride == b->direct[9 + s].stride;
 }
 
 /* Stage s samples exactly what stage 0 samples: the image and palette addresses, and the stage's texture words
@@ -101,46 +69,47 @@ static int same_texture(const Nv2aRawBatch *b, int s)
     return 1;
 }
 
-/* Stage 0 writes a product with texture 0's colour into r0: the sum (A x B + C x D) or the product that holds it. */
-static int stage0_writes_tex0(const XlCombState *cs)
+/* Stage 0 is exactly tex0.rgb x diffuse.rgb (either order, C and D zero), the sum to r0 alone, no dot product, no
+ * mux, scale x1 or x2. */
+static int stage0_exact(const XlCombState *cs)
 {
-    uint32_t ci = cs->w[XL_CS_COLOR_IN(0)], co = cs->w[XL_CS_COLOR_OUT(0)];
-    int in_ab = in_byte(ci, 0) == REG_TEX0 || in_byte(ci, 1) == REG_TEX0;
-    int in_cd = in_byte(ci, 2) == REG_TEX0 || in_byte(ci, 3) == REG_TEX0;
-    int ab_ok = in_ab && !((co >> 13) & 1u), cd_ok = in_cd && !((co >> 12) & 1u);
-    if (((co >> 8) & 0xFu) == REG_R0 && !((co >> 14) & 1u) && (ab_ok || cd_ok))
-        return 1;
-    if (((co >> 4) & 0xFu) == REG_R0 && ab_ok)
-        return 1;
-    return (co & 0xFu) == REG_R0 && cd_ok;
+    uint32_t co = cs->w[XL_CS_COLOR_OUT(0)];
+    unsigned scale = (co & OUT_SCALE_MASK) >> OUT_SCALE_SHIFT;
+    return product_of(cs->w[XL_CS_COLOR_IN(0)], REG_TEX0, REG_DIFFUSE) && ((co >> 8) & 0xFu) == REG_R0 &&
+           !((co >> 4) & 0xFu) && !(co & 0xFu) && !((co >> 12) & 7u) && (scale == 0 || scale == OUT_SCALE_X2);
+}
+
+/* Texgen and the texture matrix are off on stage t. */
+static int coords_plain(const Nv2aRawBatch *b, int t)
+{
+    XlFixedState fx;
+    xl_fixed_capture(b->regs, 1u << t, &fx);
+    if (fx.matrix & (1u << t))
+        return 0;
+    for (int c = 0; c < 4; c++)
+        if (xl_fixed_texgen(&fx, t, c) != XL_GEN_PASS)
+            return 0;
+    return 1;
 }
 
 static int stage_repeats(const XlCombState *cs, const Nv2aRawBatch *b, int s)
 {
     uint32_t co = cs->w[XL_CS_COLOR_OUT(s)];
-    XlFixedState fx;
-
-    if (xl_stage_mode(cs, s) != xl_stage_mode(cs, 0) || xl_stage_kind(cs, s) != XL_SAMPLE_2D || !same_texture(b, s))
+    if (xl_stage_mode(cs, s) != MODE_2D || !same_texture(b, s))
         return 0;
     if (!product_of(cs->w[XL_CS_COLOR_IN(s)], REG_TEX0 + (unsigned)s, REG_R0))
         return 0;
     if (((co >> 8) & 0xFu) != REG_R0 || ((co >> 4) & 0xFu) || (co & 0xFu) || ((co >> 12) & 7u) ||
         ((co & OUT_SCALE_MASK) >> OUT_SCALE_SHIFT) != OUT_SCALE_X2)
         return 0;
-    xl_fixed_capture(b->regs, 1u << s, &fx);
-    if (fx.matrix & (1u << s))
-        return 0;
-    for (int c = 0; c < 4; c++)
-        if (xl_fixed_texgen(&fx, s, c) != XL_GEN_PASS)
-            return 0;
-    return same_coords(b, s);
+    return coords_plain(b, s) && same_coords(b, s);
 }
 
-int mr_repeat_layer_find(const XlCombState *cs, const Nv2aRawBatch *b)
+int mr_repeat_layer_find(const XlCombState *cs, const Nv2aRawBatch *b, int quad_clamped)
 {
     unsigned stages = cs->w[XL_CS_CONTROL] & 0xFFu;
-    if (b->xform != 1 || !b->regs || stages < 2 || !b->tex_va[0] || xl_stage_kind(cs, 0) != XL_SAMPLE_2D ||
-        !stage0_writes_tex0(cs))
+    if (quad_clamped || b->xform != 1 || !b->regs || stages < 2 || !b->tex_va[0] ||
+        xl_stage_mode(cs, 0) != MODE_2D || !stage0_exact(cs) || !coords_plain(b, 0))
         return 0;
     for (int s = 1; s <= 3 && (unsigned)s < stages; s++)
         if (stage_repeats(cs, b, s))
@@ -169,4 +138,16 @@ int mr_switch_frame(int *on, int game_value, int env_allowed)
     int changed = now != *on;
     *on = now;
     return changed;
+}
+
+static atomic_int g_requested;          /* nv2a_mtl_set_repeat_layer_fix */
+
+void nv2a_mtl_set_repeat_layer_fix(int on)
+{
+    atomic_store(&g_requested, on != 0);
+}
+
+int mr_repeat_layer_requested(void)
+{
+    return atomic_load(&g_requested);
 }
