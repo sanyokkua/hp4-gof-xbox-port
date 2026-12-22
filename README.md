@@ -103,7 +103,7 @@ and, after a change, whether it was applied at once or needs a restart. At the b
 | Page | Setting | Choices | Applies |
 |---|---|---|---|
 | Display | Display | Window, Full Screen (default) | at once (F11 also switches it, for this run) |
-| | Resolution Scale | 1x (640 x 480), 1.5x, 2x, 3x (default), 4x | at once |
+| | Resolution Scale | 1x (640 x 480) to 8x; starts at the best step for the display, at most 4x | at once |
 | | Widescreen | Off (4:3, default), On (16:9): the game's own widescreen mode, more of the scene at the sides. Menus and the HUD are 4:3 art stretched, as on a 16:9 Xbox; movies stay 4:3 with bars | after a restart |
 | | Frame Rate | 60 fps (default, the game's own), 30 fps (steadier when the GPU can't hold 60). The game moves by real time either way | after a restart |
 | | Picture | Fit (bars at the sides, default), Fill (stretched over the window) | after a restart |

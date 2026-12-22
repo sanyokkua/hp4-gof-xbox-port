@@ -19,8 +19,8 @@ set(GAME_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/xdk/xdk_hooks.c
 )
 set(GAME_OPTIONS_SRC ${GAME_DIR}/options.cpp)
-# The smooth cap: the highest Resolution Scale step that held 60 fps in the campsite in play, by the fire, under the
-# game lock (2026-12-22, docs/settings-audit.md): 1x-3x 60 fps, 4x 50 (min 42), 5x 30, 6x 21. Measured on a Mac
-# that was not quiet (load 6-11 from other work, no other game running); to repeat on a quiet Mac in phase 6.
-set(GAME_SCALE_SMOOTH_MAX 3)
+# The smooth cap: the highest Resolution Scale the game starts at by itself. Measured under the game lock on an M1 Pro, 2026-12-22/23
+# (docs/settings-audit.md): 3x, 4x and 5x all hold 60 fps in the menu, by the fire and in the owner's recording. 5x left no
+# room in co-op (one frame of 17.5 ms GPU time), so the default stops at 4x; 5x and more stay a choice.
+set(GAME_SCALE_SMOOTH_MAX 4)
 set(GAME_PAD_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/common/xbox_pad.cpp)

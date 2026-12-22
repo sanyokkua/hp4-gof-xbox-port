@@ -67,8 +67,8 @@ static OverlayRow g_rows[] = {
    "Draws the game's 3D, the HUD and the menus at a multiple of the Xbox's own size (640×480): real extra detail, "
    "not a stretched picture.",
    "Sharper edges and text.",   /* rewritten each frame by scale_row_update */
-   "Each step costs more graphics power. In the burning campsite an M1-series MacBook Pro kept 60 frames a second up "
-   "to 3x; 4x dropped to about 50, 5x to 30. Steps above the best one for your display only smooth edges. Movies "
+   "Each step costs more graphics power. In the burning campsite an M1 Pro MacBook Pro kept 60 frames a second up to "
+   "5x; a smaller chip may need a lower step. Steps above the best one for your display only smooth edges. Movies "
    "keep their own size.",
    k_gof_scale, MAX_SCALE, 2, 0, 0, "HPGOF_SCALE", k_gof_scale_v, apply_gof_scale, 0, 0, 0, 0, scale_row_update},
   {OV_GRAPHICS, 0, "Picture",
