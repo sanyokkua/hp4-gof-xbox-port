@@ -28,6 +28,103 @@ static inline uint64_t sl_vblank_tsc(uint64_t vblanks)
     return s * SL_TSC_HZ + r * SL_TSC_HZ / 60000u;
 }
 
+/* D3D's present word (bit 0: 1, bit 1: 2, bit 2: 4 vblanks; 0 = 1) as Swap builds the flip interval from it. A title
+ * with no such word (has_word 0) presents every vblank. */
+static inline uint32_t sl_present_vblanks(int has_word, uint32_t flags)
+{
+    uint32_t field = 0;
+    if (!has_word || !flags)
+        flags = 1;
+    if (flags & 1)
+        field |= 1;
+    if (flags & 2)
+        field |= 2;
+    if (flags & 4)
+        field |= 3;
+    return sl_field_vblanks(field);
+}
+
+/* ---- the lock's time line in lock units ----
+ * A lock unit is 1/60000 s: an NTSC vblank (1001/60000 s) is 1001 of them and a millisecond 60, so the vblank grid and
+ * whole ms are both exact integers and nothing drifts. The lock's time is now = max(vblanks x 1001, floor): the
+ * vblanks its presents moved, and a floor that an advance (a title's scheduler with nothing due) raises to the time
+ * it waits for. Every reader (ms, N Hz counts, the 733 MHz counter) derives from that one value, rounded down. */
+#define SL_UNITS_HZ 60000u
+#define SL_VBLANK_UNITS 1001u
+
+static inline uint64_t sl_units_now(uint64_t vblanks, uint64_t floor_u)
+{
+    uint64_t g = vblanks * SL_VBLANK_UNITS;
+    return g > floor_u ? g : floor_u;
+}
+
+/* floor(u * hz / 60000) without 64-bit overflow */
+static inline uint64_t sl_units_ticks(uint64_t u, uint64_t hz)
+{
+    return u / SL_UNITS_HZ * hz + u % SL_UNITS_HZ * hz / SL_UNITS_HZ;
+}
+
+/* GetTickCount's meaning: whole ms elapsed, rounded down */
+static inline uint64_t sl_units_ms(uint64_t u)
+{
+    return u / 60u;
+}
+
+static inline uint64_t sl_ms_units(uint64_t ms)
+{
+    return ms * 60u;
+}
+
+static inline uint64_t sl_units_us(uint64_t u)
+{
+    return sl_units_ticks(u, 1000000u);
+}
+
+/* the console's 733,333,333 Hz counter; sl_units_tsc(v * 1001) == sl_vblank_tsc(v) */
+static inline uint64_t sl_units_tsc(uint64_t u)
+{
+    return sl_units_ticks(u, SL_TSC_HZ);
+}
+
+/* The first unit at which an hz count reaches n: ceil(n * 60000 / hz) (hz > 0). */
+static inline uint64_t sl_tick_units(uint64_t hz, uint64_t n)
+{
+    return n / hz * SL_UNITS_HZ + (n % hz * SL_UNITS_HZ + hz - 1) / hz;
+}
+
+/* An advance to `to_u`: 1 and the floor raised when it is ahead of now; 0 (nothing changed) when it is now or behind.
+ * The floor may lead the vblank grid by less than two vblanks (the vblank on screen and the next, which the next
+ * present ends, as in sl_pace_ntsc); only a longer jump moves the vblank count, to one vblank short of the floor. So
+ * a jump inside that window leaves the count, and the next present's time is max(grid, floor): presents keep the
+ * 1001-unit grid (a present the floor already passed takes no time), the vblank count stays the lock's time within
+ * two vblanks, and a title's scheduler that waits on its own deadline (the pump model in test_steplock_logic.c)
+ * presents once a vblank: presents = vblanks. Moving the count to every whole vblank the floor passes instead shifts
+ * such a pump into another, equally fast regime with vblanks that have no present. */
+static inline int sl_advance(uint64_t *vblanks, uint64_t *floor_u, uint64_t to_u)
+{
+    if (to_u <= sl_units_now(*vblanks, *floor_u))
+        return 0;
+    *floor_u = to_u;
+    if (to_u / SL_VBLANK_UNITS > *vblanks + 1)
+        *vblanks = to_u / SL_VBLANK_UNITS - 1;
+    return 1;
+}
+
+/* The host's sleep for an advance from `from_u` to `to_u` lock units, the host now `now_us`: until the host reaches the
+ * jump's end as measured from the last lock event (host `anchor_us` at lock time `anchor_u`), at most the jump itself,
+ * none when the host is past it. So a title that spins until its deadline takes as long as on the console, and a
+ * host already late (a slow frame) is not slowed further. */
+static inline uint64_t sl_advance_sleep_us(uint64_t anchor_us, uint64_t anchor_u, uint64_t now_us, uint64_t from_u,
+                                           uint64_t to_u)
+{
+    uint64_t jump = to_u > from_u ? sl_units_us(to_u - from_u) : 0, due, d;
+    if (to_u <= anchor_u)
+        return 0;
+    due = anchor_us + sl_units_us(to_u - anchor_u);
+    d = due > now_us ? due - now_us : 0;
+    return d < jump ? d : jump;
+}
+
 /* Whole vblanks in `us` microseconds of host time, the rest left in *rest_us. */
 static inline uint64_t sl_us_vblanks(uint64_t us, uint64_t *rest_us)
 {
