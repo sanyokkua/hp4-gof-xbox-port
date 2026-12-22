@@ -1,9 +1,10 @@
 /upstream/
 /engine/gen/
-/game/
-/.venv/
+/game
+/.venv
 /logs/
-/build/
+/build
 /mirror/
 .DS_Store
 __pycache__/
+/installer/.build/
