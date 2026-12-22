@@ -47,6 +47,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdio.h>    /* recomp_ldmxcsr_nofz's one-time note */
 #include "recomp_cpu.h"   /* the register file: g_eax .. g_mm7, RECOMP_TLS */
 /* math.h is load-bearing, and its absence was invisible.
  *
@@ -633,20 +634,24 @@ static inline RecompXmm XMM_SCALAR_BITS(uint32_t bits) {
 }
 
 /* -- guest memory --
- * Addresses are guest VAs (XBOX_PTR). Copied as bytes (memcpy), because a
- * movups/movdqu/packed m128 operand may be unaligned, and a misaligned
- * uint32_t dereference is undefined C. The console's alignment fault for
- * movaps/movdqa on an unaligned address is not modelled. memcpy is not a
- * volatile access: these are data moves, never the flag a poll loop reads. */
+ * Addresses are guest VAs (XBOX_PTR). The same lane-wise 32-bit accesses as
+ * MEM32 (volatile unless RECOMP_MEM_VOLATILE is overridden), through a type
+ * of alignment 1: a movups/movdqu/packed m128 operand may be unaligned, and a
+ * misaligned uint32_t dereference is undefined C. The console's alignment
+ * fault for movaps/movdqa on an unaligned address is not modelled. */
+typedef uint32_t __attribute__((aligned(1))) recomp_u32_unaligned;
+#define MEM32U(addr) (*(RECOMP_MEM_VOLATILE recomp_u32_unaligned *)XBOX_PTR(addr))
 
 static inline RecompXmm XMM_MEM(uint32_t addr) {
     RecompXmm r;
-    memcpy(&r, (const void *)XBOX_PTR(addr), 16);
+    r.u[0] = MEM32U(addr);      r.u[1] = MEM32U(addr + 4);
+    r.u[2] = MEM32U(addr + 8);  r.u[3] = MEM32U(addr + 12);
     return r;
 }
 
 static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
-    memcpy((void *)XBOX_PTR(addr), &v, 16);
+    MEM32U(addr)      = v.u[0]; MEM32U(addr + 4)  = v.u[1];
+    MEM32U(addr + 8)  = v.u[2]; MEM32U(addr + 12) = v.u[3];
 }
 
 /* movlps/movhps move 8 bytes into or out of one half, leaving the
@@ -658,12 +663,14 @@ static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
 
 static inline void recomp_xmm_load_half(RecompXmm *dst, uint32_t addr,
                                         int high) {
-    memcpy(&dst->q[high], (const void *)XBOX_PTR(addr), 8);
+    dst->u[high * 2]     = MEM32U(addr);
+    dst->u[high * 2 + 1] = MEM32U(addr + 4);
 }
 
 static inline void recomp_xmm_store_half(uint32_t addr, RecompXmm src,
                                          int high) {
-    memcpy((void *)XBOX_PTR(addr), &src.q[high], 8);
+    MEM32U(addr)     = src.u[high * 2];
+    MEM32U(addr + 4) = src.u[high * 2 + 1];
 }
 
 /** movlhps: dst high = src low. */
@@ -676,11 +683,13 @@ static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b) {
     RecompXmm r; r.q[0] = b.q[1]; r.q[1] = a.q[1]; return r;
 }
 
-/* -- MXCSR flush-to-zero --
+/* -- MXCSR flush-to-zero (opt-in: recomp --sse-fz, lift.env SSE_FZ=1) --
  * SDM Vol. 1 10.2.3.3: with MXCSR.FZ (bit 15) set and underflow masked (UM,
  * bit 11), a tiny (denormal) SSE result becomes a zero with the sign of the
- * true result. g_sse_fz caches "FZ and UM" (set by ldmxcsr), so each helper
- * pays one predictable branch on that flag. Applied to the SSE ops that can
+ * true result. g_sse_fz caches "FZ and UM" (set by ldmxcsr), so each _FZ
+ * helper pays one predictable branch on that flag. A game lifted without the
+ * option calls only recomp_ldmxcsr_nofz and the plain helpers: no flush, no
+ * branch, the same arithmetic as before FZ existed. Applied to the SSE ops that can
  * underflow: add/sub/mul/div, scalar and packed. sqrt, rcp and rsqrt cannot
  * give a denormal result, min/max raise no underflow, and the SSE1
  * conversions are int -> float: nothing to flush there. Not the host
@@ -693,6 +702,14 @@ static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b) {
 static inline void recomp_ldmxcsr(uint32_t v) {
     g_mxcsr = v;
     g_sse_fz = (v & 0x8800u) == 0x8800u;
+}
+/* Without the option: store only, and say once (per lifted file) that the
+ * title asks for FZ, so a port that needs it shows up in its log. */
+static inline void recomp_ldmxcsr_nofz(uint32_t v) {
+    static int warned;
+    g_mxcsr = v;
+    if (__builtin_expect((v & 0x8000u) != 0, 0) && !__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+        fprintf(stderr, "[MXCSR] 0x%04X: title sets MXCSR.FZ; lift with SSE_FZ=1 to apply it\n", v);
 }
 static inline float recomp_fz_flush(float x) {
     uint32_t bits; memcpy(&bits, &x, 4);
@@ -723,10 +740,14 @@ static inline float recomp_fz_f(float x) {
         return r;                                                         \
     }
 
-RECOMP_XMM_LANEWISE_FZ(XMM_ADD, a.f[i] + b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_SUB, a.f[i] - b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_MUL, a.f[i] * b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_DIV, a.f[i] / b.f[i])
+RECOMP_XMM_LANEWISE(XMM_ADD, a.f[i] + b.f[i])
+RECOMP_XMM_LANEWISE(XMM_SUB, a.f[i] - b.f[i])
+RECOMP_XMM_LANEWISE(XMM_MUL, a.f[i] * b.f[i])
+RECOMP_XMM_LANEWISE(XMM_DIV, a.f[i] / b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_ADD_FZ, a.f[i] + b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_SUB_FZ, a.f[i] - b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_MUL_FZ, a.f[i] * b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_DIV_FZ, a.f[i] / b.f[i])
 /* MINPS/MAXPS return the second operand when the lanes are unordered or
  * equal -- that is the hardware's tie-break, not a C fmin/fmax. */
 RECOMP_XMM_LANEWISE(XMM_MIN, (a.f[i] < b.f[i]) ? a.f[i] : b.f[i])

@@ -224,6 +224,11 @@ def main():
                         help="Per-site indirect-call targets from "
                              "tools.recomp.icall_feedback merge (default: "
                              "tools/recomp/output/icall_sites.json)")
+    parser.add_argument("--sse-fz", action="store_true",
+                        help="Apply MXCSR.FZ (flush-to-zero) to the SSE "
+                             "add/sub/mul/div results, for a title that sets it "
+                             "with ldmxcsr (lift.env SSE_FZ=1). Off: those ops "
+                             "lift unchanged and a set FZ is logged once")
     parser.add_argument("--icall-caller-pop", metavar="FILE", default=None,
                         help="JSON list of indirect call sites (the call "
                              "instruction's address) verified to have the caller "
@@ -339,6 +344,7 @@ def main():
 
     translator.translator.lifter.icall_caller_pop_sites = frozenset(
         _load_addrs(args.icall_caller_pop))
+    translator.translator.lifter.sse_fz = args.sse_fz
 
     t_load = time.time() - t0
     print(f"Loaded {len(translator.func_db)} functions, "

@@ -1604,6 +1604,9 @@ class Lifter:
         # Indirect call sites (the call instruction's address) a port listed as verified "the caller pops the
         # arguments" (recomp --icall-caller-pop): a skipped call there pops only its return address.
         self.icall_caller_pop_sites = frozenset()
+        # MXCSR.FZ applied to the SSE add/sub/mul/div results (recomp --sse-fz, lift.env SSE_FZ=1). Off: the ops lift
+        # as before and a title that sets FZ is logged once at run time.
+        self.sse_fz = False
         self.shift_zero_kept = set()
         self.shift_zero_misses = {}
         # Flag consumers seen while lifting, for the translator's join plan:
@@ -3703,12 +3706,12 @@ class Lifter:
             return [f"/* movd {insn.op_str} */"]
 
         # ── Arithmetic ──
-        # The ss forms go through MXCSR.FZ (recomp_fz_f); the sd forms are
-        # SSE2, which the Xbox CPU does not have, and stay as they were.
+        # With sse_fz the ss forms go through MXCSR.FZ (recomp_fz_f); the sd
+        # forms are SSE2, which the Xbox CPU does not have, and stay as they were.
         _SCALAR_OP = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
         if m[:3] in _SCALAR_OP and m[3:] in ("ss", "sd") and nops >= 2:
             val = f"{_sse_read(ops[0])} {_SCALAR_OP[m[:3]]} {_sse_read(ops[1])}"
-            if m.endswith("ss"):
+            if self.sse_fz and m.endswith("ss"):
                 val = f"recomp_fz_f({val})"
             return [_sse_write(ops[0], val) + f" /* {m} */"]
         if m in ("sqrtss", "sqrtsd"):
@@ -3729,7 +3732,7 @@ class Lifter:
         if m in ("addps", "subps", "mulps", "divps"):
             helper = {"addps": "XMM_ADD", "subps": "XMM_SUB",
                       "mulps": "XMM_MUL", "divps": "XMM_DIV"}[m]
-            lifted = _packed_binary(helper)
+            lifted = _packed_binary(helper + ("_FZ" if self.sse_fz else ""))
             if lifted is not None:
                 return lifted
             return [f"/* {m} {insn.op_str} */"]
@@ -3849,7 +3852,8 @@ class Lifter:
                 return self._unimplemented(insn, m)
             a = _fmt_mem(ops[0])
             if m == "ldmxcsr":
-                return [f"recomp_ldmxcsr(MEM32({a})); /* ldmxcsr */"]
+                fn = "recomp_ldmxcsr" if self.sse_fz else "recomp_ldmxcsr_nofz"
+                return [f"{fn}(MEM32({a})); /* ldmxcsr */"]
             return [f"MEM32({a}) = g_mxcsr; /* stmxcsr */"]
 
         # ── SSE2 integer on xmm: 128-bit moves, word arithmetic ──

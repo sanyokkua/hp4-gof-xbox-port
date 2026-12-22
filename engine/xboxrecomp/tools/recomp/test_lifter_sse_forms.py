@@ -4,8 +4,9 @@ lifted C against answers taken from the Intel SDM (Vol. 2) definitions.
 
 - cmpps/cmpss: all eight predicates (imm8[2:0]: EQ_OQ, LT_OS, LE_OS, UNORD_Q, NEQ_UQ, NLT_US, NLE_US, ORD_Q), the
   alias spellings capstone prints (cmpnleps, cmpltss, ...) and the raw three-operand form. cmpss writes lane 0 only.
-- ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80). FZ (with UM masked) flushes denormal results of
-  add/sub/mul/div ss/ps to a signed zero; DAZ is not on the Pentium III; rounding control and exceptions are not applied.
+- ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80). For a game lifted with SSE_FZ=1, FZ (with UM masked)
+  flushes denormal results of add/sub/mul/div ss/ps to a signed zero; otherwise FZ is stored, not applied, and logged
+  once. DAZ is not on the Pentium III; rounding control and exceptions are not applied.
 - movdqa/movdqu, paddw/psubw/pmulhuw/psraw on xmm (word lanes), pxor/pand/pandn/por on xmm (were a bare comment).
 - sqrtps/rsqrtps/rcpps on all four lanes (the lane-0-only form left lanes 1-3 stale). rsqrtps/rcpps follow the SDM's
   special cases (denormal source as 0.0, +-0 -> +-inf, rcp's tiny results flushed to 0.0); otherwise the exact value is
@@ -37,6 +38,13 @@ def _insn(m, ops, address=0x1000):
 
 def _lift(m, *ops):
     return Lifter().lift_instruction(_insn(m, ops))
+
+
+def _lift_fz(m, *ops):
+    """Lifted for a game that opts in to MXCSR.FZ (lift.env SSE_FZ=1, recomp --sse-fz)."""
+    lifter = Lifter()
+    lifter.sse_fz = True
+    return lifter.lift_instruction(_insn(m, ops))
 
 
 def _reg(name):
@@ -136,6 +144,7 @@ class _Program:
             run = subprocess.run([exe], capture_output=True, text=True)
             test.assertEqual(run.returncode, 0, run.stderr[-3000:])
             out = run.stdout.splitlines()
+            self.stderr = run.stderr
         test.assertEqual(len(out), len(self.expected))
         for line, (want, nan_ok, text) in zip(out, self.expected):
             got = [int(w, 16) for w in line.split()]
@@ -146,6 +155,7 @@ class _Program:
                     test.assertTrue(is_nan_bits(g), f"{text}: word {i}: {g:08x} is not a NaN")
                 else:
                     test.assertEqual(g, w, f"{text}: word {i}: got {g:08x}, want {w:08x}")
+        return self.stderr
 
 
 def _lanes(reg):
@@ -265,27 +275,70 @@ class FlushToZeroTest(unittest.TestCase):
     def _rows(self, op, mxcsr, fz):
         return [([mxcsr, a, b], [_fz_golden(op, a, b, fz)]) for a, b in FZ_CASES]
 
+    def test_recomp_and_regen_take_the_option(self):
+        import sys
+        root = os.path.join(os.path.dirname(__file__), "..", "..")
+        r = subprocess.run([sys.executable, "-m", "tools.recomp", "--help"], cwd=root, capture_output=True, text=True)
+        self.assertIn("--sse-fz", r.stdout, r.stderr)
+        with open(os.path.join(root, "..", "tools", "regen.sh"), encoding="utf-8") as fh:
+            regen = fh.read()
+        self.assertIn('[ "${SSE_FZ:-0}" = "1" ]', regen)
+        self.assertIn("--sse-fz", regen)
+
+    def test_opt_in_lift_text(self):
+        self.assertEqual(_lift_fz("mulss", _reg("xmm0"), _reg("xmm1")),
+                         ["xmm0.f[0] = recomp_fz_f(xmm0.f[0] * xmm1.f[0]); /* mulss */"])
+        self.assertEqual(_lift_fz("addps", _reg("xmm0"), _reg("xmm1")), ["xmm0 = XMM_ADD_FZ(xmm0, xmm1); /* addps */"])
+
     def test_scalar_forms(self):
         p = _Program()
-        ld = _lift("ldmxcsr", _mem("esi", size=4))
+        ld = _lift_fz("ldmxcsr", _mem("esi", size=4))
         for op in FZ_OPS:
             for mxcsr, fz in FZ_MXCSR:
-                p.table(ld + _lift(op + "ss", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)", "xmm1.u[0]",
+                p.table(ld + _lift_fz(op + "ss", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)", "xmm1.u[0]",
                         "xmm2.u[0]"], ["xmm1.u[0]"], self._rows(op, mxcsr, fz), pre=["esi = 0x300u;"])
         p.run(self)
 
     def test_packed_forms_all_lanes(self):
         p = _Program()
-        ld = _lift("ldmxcsr", _mem("esi", size=4))
+        ld = _lift_fz("ldmxcsr", _mem("esi", size=4))
         for op in FZ_OPS:
             for mxcsr, fz in FZ_MXCSR:
                 for a, b in FZ_CASES:
                     lanes = [(a, b), (b, a), (a, a), (b, b)]
                     want = [_fz_golden(op, x, y, fz) for x, y in lanes]
-                    p.table(ld + _lift(op + "ps", _reg("xmm1"), _reg("xmm2")),
+                    p.table(ld + _lift_fz(op + "ps", _reg("xmm1"), _reg("xmm2")),
                             ["MEM32(0x300u)"] + _lanes("xmm1") + _lanes("xmm2"), _lanes("xmm1"),
                             [([mxcsr] + [x for x, _ in lanes] + [y for _, y in lanes], want)], pre=["esi = 0x300u;"])
         p.run(self)
+
+    def test_off_by_default_lifts_as_before_and_does_not_flush(self):
+        # A game that did not opt in: the scalar ops lift exactly as before FZ existed, the packed ones call the
+        # helpers without the FZ branch, and a set FZ changes no result.
+        self.assertEqual(_lift("mulss", _reg("xmm0"), _reg("xmm1")), ["xmm0.f[0] = xmm0.f[0] * xmm1.f[0]; /* mulss */"])
+        self.assertEqual(_lift("addps", _reg("xmm0"), _reg("xmm1")), ["xmm0 = XMM_ADD(xmm0, xmm1); /* addps */"])
+        self.assertNotIn("_FZ", "".join(_lift("divps", _reg("xmm0"), _reg("xmm1"))))
+        p = _Program()
+        ld = _lift("ldmxcsr", _mem("esi", size=4))
+        for op in FZ_OPS:
+            p.table(ld + _lift(op + "ss", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)", "xmm1.u[0]", "xmm2.u[0]"],
+                    ["xmm1.u[0]"], self._rows(op, 0x9F80, False), pre=["esi = 0x300u;"])
+            p.table(ld + _lift(op + "ps", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)"] + _lanes("xmm1") +
+                    _lanes("xmm2"), _lanes("xmm1"),
+                    [([0x9F80, a, a, a, a, b, b, b, b], [_fz_golden(op, a, b, False)] * 4) for a, b in FZ_CASES],
+                    pre=["esi = 0x300u;"])
+        p.table(ld + _lift("stmxcsr", _mem("esi", 4, size=4)), ["MEM32(0x300u)"], ["MEM32(0x304u)"],
+                [([0x9F80], [0x9F80]), ([0x1F80], [0x1F80])], pre=["esi = 0x300u;"])
+        p.run(self)
+
+    def test_off_logs_once_when_the_title_sets_fz(self):
+        p = _Program()
+        ld = _lift("ldmxcsr", _mem("esi", size=4))
+        p.table(ld, ["MEM32(0x300u)"], ["MEM32(0x300u)"], [([0x1F80], [0x1F80]), ([0x9F80], [0x9F80]),
+                                                            ([0x9F80], [0x9F80])], pre=["esi = 0x300u;"])
+        err = p.run(self)
+        self.assertEqual(err.count("title sets MXCSR.FZ; lift with SSE_FZ=1 to apply it"), 1, err)
+        self.assertEqual(_lift_fz("ldmxcsr", _mem("esi", size=4)), ["recomp_ldmxcsr(MEM32(esi)); /* ldmxcsr */"])
 
     def test_flush_is_per_thread_state_reset_off(self):
         # The cached FZ flag starts clear with the reset MXCSR, and stmxcsr still returns the loaded word.
@@ -294,7 +347,7 @@ class FlushToZeroTest(unittest.TestCase):
         block = src[src.index("RECOMP_TLS RecompCpu g_recomp_cpu = {"):]
         self.assertIn(".r_sse_fz = 0u", block[:block.index("};")])
         p = _Program()
-        p.table(_lift("ldmxcsr", _mem("esi", size=4)) + _lift("stmxcsr", _mem("esi", 4, size=4)), ["MEM32(0x300u)"],
+        p.table(_lift_fz("ldmxcsr", _mem("esi", size=4)) + _lift_fz("stmxcsr", _mem("esi", 4, size=4)), ["MEM32(0x300u)"],
                 ["MEM32(0x304u)", "g_sse_fz"], [([0x9F80], [0x9F80, 1]), ([0x9780], [0x9780, 0]),
                                                  ([0x1FC0], [0x1FC0, 0])], pre=["esi = 0x300u;"])
         p.run(self)
@@ -371,9 +424,9 @@ class XmmBitwiseAndMovesTest(unittest.TestCase):
         p.run(self)
 
     def test_unaligned_packed_accesses_are_defined_c(self):
-        # movdqu/movups and every packed m128 operand may be unaligned in the guest. The helpers copy bytes
-        # (memcpy): no misaligned uint32_t dereference. Built with plain (non-volatile) guest accesses, which UBSan's
-        # alignment check can see; the harness itself touches memory byte by byte. The guest's own alignment faults
+        # movdqu/movups and every packed m128 operand may be unaligned in the guest. The helpers access it through a
+        # type of alignment 1: no misaligned uint32_t dereference (UBSan's alignment check traps one). The harness
+        # itself touches memory byte by byte. The guest's own alignment faults
         # (movdqa/movaps on an unaligned address raise #GP on the console) are not modelled.
         def mem_bytes(addr, n):
             return [f"MEM8(0x{addr + i:X}u)" for i in range(n)]
@@ -395,6 +448,7 @@ class XmmBitwiseAndMovesTest(unittest.TestCase):
                     _lanes("xmm2"), [(BITS_A + split(BITS_B[:2]), BITS_B[:2] + BITS_A[2:])], pre=pre)
             p.table(_lift("movhps", _mem("edi", size=8), _reg("xmm2")), _lanes("xmm2"), mem_bytes(addr, 8),
                     [(BITS_A, split(BITS_A[2:]))], pre=pre)
+        p.run(self, flags=("-fsanitize=alignment", "-fno-sanitize-recover=all"))
         p.run(self, flags=("-DRECOMP_MEM_VOLATILE=", "-fsanitize=alignment", "-fno-sanitize-recover=all"))
 
     def test_pcmpgtd_on_xmm_is_not_a_silent_comment(self):
