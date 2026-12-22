@@ -140,6 +140,9 @@ static MpConfig config(id dev, const char *file, double wait_ms)
 }
 
 /* Second process: the record file builds everything at start, with nothing left for the draws. */
+/* A pixel text with a bit of every kind, the highest included: the record file must keep them all. */
+#define CHOICE (XL_VAR_DISCARD | XL_VAR_CLIP_FULL | XL_VAR_BORDER | XL_VAR_Q_ONE(0x9))
+
 static int second_run(const char *file)
 {
     MpConfig c = config(gpu, file, 5000);
@@ -149,6 +152,7 @@ static int second_run(const char *file)
     mp_prewarm();
     EXPECT(draw(&a, 0, 0) != nil);
     EXPECT(draw(&b, XL_VAR_PROJECTED(1), 0) != nil);
+    EXPECT(draw(&a, CHOICE, 0) != nil);
     mp_take_frame_stats(&st);
     EXPECT(st.programs == 0 && st.pipelines == 0 && st.waited == 0);
     fprintf(stderr, "mtl_pipes, second run: %d checks, %d failures\n", checks, failures);
@@ -247,6 +251,19 @@ int main(int argc, char **argv)
         EXPECT(draw(&late, 0, 0) != nil);
         mp_take_frame_stats(&st);
         EXPECT(st.skipped == 0 && st.programs == 1 && st.pipelines == 1 && st.wait_ms > 0);
+
+        /* the same combiner state in a draw that may discard: its own pixel shader, program and pipeline */
+        mp_flip();
+        mp_take_frame_stats(&st);
+        libs = libraries_asked();
+        EXPECT(draw(&a, CHOICE, 0) == nil);
+        EXPECT(libraries_asked() == libs + 1 && gate->pixel.count == 1);     /* the vertex shader is shared */
+        gate_finish(gate->pixel, YES);
+        EXPECT(pipelines_asked(6) == 6);
+        gate_finish(gate->pipes, YES);
+        EXPECT(draw(&a, CHOICE, 0) != nil && draw(&a, CHOICE, 0) != draw(&a, 0, 0));
+        mp_take_frame_stats(&st);
+        EXPECT(st.programs == 1 && st.pipelines == 1);
 
         /* the record file in a new process */
         mp_flip();

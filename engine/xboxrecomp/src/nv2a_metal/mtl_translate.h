@@ -137,10 +137,39 @@ void xl_fixed_fill(const uint32_t *regs, const XlFixedState *fs, XlFixedParams *
                                  * reads XlFogParams at vertex buffer 19 */
 #define XL_VAR_WDEPTH 0x2u      /* SET_CONTROL0 bit 16 (Z_PERSPECTIVE): the W-buffer; the pixel side writes depth
                                  * w / zmax (XlPixelParams.zrange[2] = 1 / zmax) */
+#define XL_VAR_DISCARD 0x4u     /* the draw's alpha test or clip-range cull can drop a pixel (xl_discard_var): this text
+                                 * holds the two tests. Pixel side only */
+#define XL_VAR_CLIP_FULL 0x8u   /* the clip range is the whole depth range, 0 to 1: its cull compares z with w instead of
+                                 * dividing. Alone: no alpha test. Without this bit and XL_VAR_DISCARD nothing drops a
+                                 * pixel, and the GPU may skip covered ones. Pixel side only */
 /* Bits 4..7, stage t at bit 4 + t: a projective stage whose q is generated (xl_fixed_projected). A fragment with
  * q <= 0 lies behind the projector and samples just outside the texture's (0, 0) corner. Pixel side only. */
 #define XL_VAR_PROJECTED_SHIFT 4
 #define XL_VAR_PROJECTED(mask) ((unsigned)(mask) << XL_VAR_PROJECTED_SHIFT)
+#define XL_VAR_BORDER 0x100u    /* a stage that samples a 2D texture has border addressing on u or v (xl_border_var): only this
+                                 * text tests the coordinates against the border. Pixel side only */
+/* Bits 10..13, stage t at bit 10 + t: a projective stage whose q is 1 at every vertex (xl_q_one_var), so at every pixel:
+ * its coordinates are not divided. Pixel side only. */
+#define XL_VAR_Q_ONE_SHIFT 10
+#define XL_VAR_Q_ONE(mask) ((unsigned)(mask) << XL_VAR_Q_ONE_SHIFT)
+/* Developer comparison (RECOMP_MTL_PLAIN_PIXEL=1): the one text for every draw, which tests at run time what the other
+ * bits decide beforehand and repeats every clamp. The picture is the same. Pixel side only; the bits above that choose
+ * a pixel text (all but WDEPTH and PROJECTED) do not count with it. */
+#define XL_VAR_PLAIN 0x200u
+/* SET_ALPHA_FUNC (0x200..0x207), ALWAYS (0x207) with the test off. */
+unsigned xl_alpha_func(const uint32_t *regs);
+/* The clip-range cull is on: SET_ZMIN_MAX_CONTROL says CULL and SET_CLIP_MIN < SET_CLIP_MAX. */
+int xl_clip_cull(const uint32_t *regs);
+/* The pixel tests the draw needs: XL_VAR_DISCARD (alpha test, any clip range), XL_VAR_CLIP_FULL (the clip range is all of
+ * 0..zmax), both, or 0. zmax: the largest value of the depth buffer; 0: the cull does not apply (switched off, or a
+ * W-buffer draw, whose depth does not compare). */
+unsigned xl_discard_var(const uint32_t *regs, uint32_t zmax);
+/* XL_VAR_BORDER when a stage of cs that samples a 2D texture has border addressing (SET_TEXTURE_ADDRESS U or V = 4). */
+unsigned xl_border_var(const uint32_t *regs, const XlCombState *cs);
+/* The texture-coordinate outputs (bit t: oTt) whose w no instruction of the program writes: it keeps its start value, 1. */
+unsigned xl_prog_q_one(const uint32_t (*ins)[4], unsigned count);
+/* XL_VAR_Q_ONE for the projective stages (mode 1 or 2) among them. */
+unsigned xl_q_one_var(unsigned q_one, const XlCombState *cs);
 int xl_emit_vertex_var(XlText *out, const uint32_t (*ins)[4], unsigned count, unsigned var);
 int xl_emit_pixel_var(XlText *out, const XlCombState *cs, int atest_round, unsigned var);
 

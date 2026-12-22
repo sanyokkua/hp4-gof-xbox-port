@@ -635,7 +635,7 @@ static int combine(const XlCombState *cs, int round, const CombIn *ci, const XlP
     XlPixelParams p = *pp;
     void *data[3] = { &a, &p, out };
     size_t size[3] = { sizeof a, sizeof p, 9 * 16 };
-    if (!xl_emit_pixel(&t, cs, round)) {
+    if (!xl_emit_pixel_var(&t, cs, round, XL_VAR_DISCARD)) {
         failures++;
         return 0;
     }
@@ -1051,6 +1051,41 @@ static XlFogParams draw_fog;               /* its fog unit state (XL_VAR_FOG) */
 static float draw_depth[16];               /* XL_VAR_WDEPTH: the depth buffer after the draw (cleared to 1) */
 static XlBumpParams draw_bump;             /* fragment buffer 1 of a program with a bump-environment stage */
 
+static unsigned draw_discard = XL_VAR_DISCARD;     /* the pixel shader holds the alpha test and the clip-range cull (0: not) */
+
+/* Where attribute a lies in a Vtx, -1: a constant. */
+static int vtx_offset(int a) { return a == 0 ? 0 : a == 3 ? 16 : (a >= 9 && a <= 12) ? 32 + 16 * (a - 9) : -1; }
+
+static MTLVertexDescriptor *vtx_layout(void)
+{
+    MTLVertexDescriptor *d = [MTLVertexDescriptor vertexDescriptor];
+    for (int a = 0; a < 16; a++) {
+        d.attributes[a].bufferIndex = (NSUInteger)a;
+        d.attributes[a].format = MTLVertexFormatFloat4;
+        d.attributes[a].offset = 0;
+        if (vtx_offset(a) >= 0) {
+            d.layouts[a].stride = sizeof(Vtx);
+            d.layouts[a].stepFunction = MTLVertexStepFunctionPerVertex;
+        } else {
+            d.layouts[a].stride = 16;
+            d.layouts[a].stepFunction = MTLVertexStepFunctionConstant;
+            d.layouts[a].stepRate = 0;
+        }
+    }
+    return d;
+}
+
+static void vtx_bind(id<MTLRenderCommandEncoder> e, id<MTLBuffer> vb)
+{
+    static const float zero[4];
+    for (int a = 0; a < 16; a++) {
+        if (vtx_offset(a) >= 0)
+            [e setVertexBuffer:vb offset:(NSUInteger)vtx_offset(a) atIndex:(NSUInteger)a];
+        else
+            [e setVertexBytes:zero length:16 atIndex:(NSUInteger)a];
+    }
+}
+
 static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> const tex[4], const Vtx *v, int count,
                 MTLPrimitiveType prim, uint32_t px[16], int instances, const uint32_t (*prog)[4], unsigned plen,
                 const float *konst)
@@ -1059,7 +1094,6 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     id<MTLLibrary> vert_lib, frag_lib;
     NSError *err = nil;
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
-    MTLVertexDescriptor *vd2 = [MTLVertexDescriptor vertexDescriptor];
     id<MTLRenderPipelineState> ps;
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                   width:4 height:4 mipmapped:NO];
@@ -1069,13 +1103,16 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     id<MTLRenderCommandEncoder> e;
     XlVertexParams vp;
     XlFixedParams fixed;
-    float zero[16][4];
     id<MTLBuffer> vb, kb;
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
     id<MTLSamplerState> near;
+    unsigned border = 0;
 
+    for (int t = 0; t < 4; t++)
+        if (pp->coord[t][2] != 0 || pp->coord[t][3] != 0)
+            border = XL_VAR_BORDER;
     if (!xl_emit_vertex_var(&vtext, prog, plen, draw_var) ||
-        !xl_emit_pixel_var(&ftext, cs, 1, (draw_var & XL_VAR_WDEPTH) | XL_VAR_PROJECTED(draw_projected)))
+        !xl_emit_pixel_var(&ftext, cs, 1, (draw_var & XL_VAR_WDEPTH) | XL_VAR_PROJECTED(draw_projected) | draw_discard | border))
         return 0;
     vert_lib = build(&vtext, NULL);
     frag_lib = build(&ftext, NULL);
@@ -1083,23 +1120,9 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     xl_text_release(&ftext);
     if (!vert_lib || !frag_lib)
         return 0;
-    for (int a = 0; a < 16; a++) {
-        int off = a == 0 ? 0 : a == 3 ? 16 : (a >= 9 && a <= 12) ? 32 + 16 * (a - 9) : -1;
-        vd2.attributes[a].bufferIndex = (NSUInteger)a;
-        vd2.attributes[a].format = MTLVertexFormatFloat4;
-        vd2.attributes[a].offset = 0;
-        if (off >= 0) {
-            vd2.layouts[a].stride = sizeof(Vtx);
-            vd2.layouts[a].stepFunction = MTLVertexStepFunctionPerVertex;
-        } else {
-            vd2.layouts[a].stride = 16;
-            vd2.layouts[a].stepFunction = MTLVertexStepFunctionConstant;
-            vd2.layouts[a].stepRate = 0;
-        }
-    }
     d.vertexFunction = [vert_lib newFunctionWithName:@"xl_vertex"];
     d.fragmentFunction = [frag_lib newFunctionWithName:@"xl_pixel"];
-    d.vertexDescriptor = vd2;
+    d.vertexDescriptor = vtx_layout();
     d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
     if (draw_var & XL_VAR_WDEPTH)
         d.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
@@ -1134,7 +1157,6 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     vp.target[3] = prog ? XL_PATH_PROGRAM : XL_PATH_PRETRANSFORMED;
     vp.pix[0] = vp.pix[1] = 1;
     vp.pix[2] = vp.pix[3] = 0.5f;
-    memset(zero, 0, sizeof zero);
     vb = [gpu newBufferWithBytes:v length:sizeof(Vtx) * (size_t)count options:MTLResourceStorageModeShared];
     kb = [gpu newBufferWithLength:192 * 16 * (size_t)(instances > 0 ? instances : 1) options:MTLResourceStorageModeShared];
     if (konst)
@@ -1146,13 +1168,7 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     e = [cb renderCommandEncoderWithDescriptor:pass];
     [e setRenderPipelineState:ps];
     [e setDepthClipMode:MTLDepthClipModeClamp];     /* as the renderer: no near/far clipping */
-    for (int a = 0; a < 16; a++) {
-        int off = a == 0 ? 0 : a == 3 ? 16 : (a >= 9 && a <= 12) ? 32 + 16 * (a - 9) : -1;
-        if (off >= 0)
-            [e setVertexBuffer:vb offset:(NSUInteger)off atIndex:(NSUInteger)a];
-        else
-            [e setVertexBytes:zero length:16 atIndex:(NSUInteger)a];
-    }
+    vtx_bind(e, vb);
     [e setVertexBytes:&vp length:sizeof vp atIndex:16];
     [e setVertexBuffer:kb offset:0 atIndex:17];
     memset(&fixed, 0, sizeof fixed);
@@ -2368,6 +2384,7 @@ static void test_cold_nonce(void)
     EXPECT(draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px[0], 1, NULL, 0, NULL));
     xl_set_cold_nonce(1234567);
     EXPECT(xl_emit_vertex(&t[0], NULL, 0) && xl_emit_vertex(&t[1], nop, 1) && xl_emit_pixel(&t[2], &cs, 1));
+    EXPECT(!strstr(t[2].buf, "discard_fragment"));      /* the number does not bring a discard back */
     for (int i = 0; i < 3; i++) {
         EXPECT(strstr(t[i].buf, "== 1234567.0") != NULL);
         xl_text_release(&t[i]);
@@ -2403,7 +2420,7 @@ static void test_golden_text(void)
             cs.w[i] = golden_next();
         if (s % 3 == 0)                       /* some states with every stage projective (mode 1) */
             cs.w[XL_CS_STAGES] = 0x1u | 0x1u << 5 | 0x1u << 10 | 0x1u << 15;
-        EXPECT(xl_emit_pixel(&t, &cs, s & 1));
+        EXPECT(xl_emit_pixel_var(&t, &cs, s & 1, XL_VAR_PLAIN));
         hp = golden_mix(hp, &t);
         xl_text_release(&t);
     }
@@ -2414,10 +2431,729 @@ static void test_golden_text(void)
     EXPECT(hp == GOLDEN_PIXEL);
 }
 
+/* ======================================================================
+ * XL_VAR_DISCARD: which draws can drop a pixel, and the shader of those that cannot
+ * ====================================================================== */
+
+/* Every (alpha test, function, clip-range control, clip range, depth buffer) state against what the two tests do. */
+static void test_discard_var(void)
+{
+    static uint32_t regs[0x2000 / 4];
+    static const struct { uint32_t fn; int drops; } fns[] = {
+        { 0, 0 }, { 0x1FF, 0 }, { 0x200, 1 }, { 0x201, 1 }, { 0x202, 1 }, { 0x203, 1 }, { 0x204, 1 }, { 0x205, 1 },
+        { 0x206, 1 }, { 0x207, 0 }, { 0x208, 0 } };
+    static const struct { uint32_t control; int cull; } ctl[] = { { 0, 1 }, { 1, 1 }, { 0x101, 1 }, { 0x10, 0 }, { 0x11, 0 } };
+    static const uint32_t zmaxes[3] = { 0, 0xFFFF, 0xFFFFFF };                          /* 0: the cull does not apply */
+    static const struct { float lo, hi; int cull; uint32_t full; } range[] = {          /* full: for this depth buffer */
+        { 0, 16777215.0f, 1, 0xFFFFFF }, { 0, 65535.0f, 1, 0xFFFF }, { -0.0f, 65535.0f, 1, 0xFFFF }, { 0, 65534.0f, 1, 0 },
+        { 0, 65536.0f, 1, 0 }, { 0, 16777214.0f, 1, 0 }, { 1, 16777215.0f, 1, 0 }, { -1, 65535.0f, 1, 0 },
+        { 0.25f, 0.5f, 1, 0 }, { 0, 0, 0, 0 }, { 5, 1, 0, 0 } };
+    int wrong = 0;
+    for (int on = 0; on < 2; on++)
+        for (unsigned f = 0; f < sizeof fns / sizeof fns[0]; f++)
+            for (unsigned c = 0; c < sizeof ctl / sizeof ctl[0]; c++)
+                for (unsigned r = 0; r < sizeof range / sizeof range[0]; r++)
+                    for (int d = 0; d < 3; d++) {
+                        int alpha = on && fns[f].drops, cull = zmaxes[d] && ctl[c].cull && range[r].cull;
+                        int full = cull && range[r].full == zmaxes[d];
+                        unsigned want = (alpha || (cull && !full) ? XL_VAR_DISCARD : 0) | (full ? XL_VAR_CLIP_FULL : 0), got;
+                        regs[0x300 / 4] = (uint32_t)on;
+                        regs[0x33C / 4] = fns[f].fn;
+                        regs[0x1D78 / 4] = ctl[c].control;
+                        memcpy(&regs[0x394 / 4], &range[r].lo, 4);
+                        memcpy(&regs[0x398 / 4], &range[r].hi, 4);
+                        got = xl_discard_var(regs, zmaxes[d]);
+                        checks++;
+                        if (got != want) {
+                            wrong++;
+                            fprintf(stderr, "FAIL discard bits: test %d func %X control %X range %g..%g zmax %X: %X, want %X\n",
+                                    on, fns[f].fn, ctl[c].control, range[r].lo, range[r].hi, zmaxes[d], got, want);
+                        }
+                    }
+    failures += wrong;
+    EXPECT(((XL_VAR_DISCARD | XL_VAR_CLIP_FULL | XL_VAR_BORDER | XL_VAR_PLAIN) &
+            (XL_VAR_FOG | XL_VAR_WDEPTH | XL_VAR_PROJECTED(0xF))) == 0);
+}
+
+static int text_has(const XlCombState *cs, unsigned var, const char *what)
+{
+    XlText t = { 0 };
+    int has;
+    EXPECT(xl_emit_pixel_var(&t, cs, 1, var));
+    has = t.buf && strstr(t.buf, what) != NULL;
+    xl_text_release(&t);
+    return has;
+}
+
+/* The shader without the bit: no discard in it, and the picture and the depth of every draw that drops no pixel are the
+ * same bit for bit; a draw that does drop pixels shows that the comparison sees them. */
+static void test_no_discard(void)
+{
+    static const uint32_t img[4] = { 0x40FF0000u, 0x8000FF00u, 0xC00000FFu, 0xFFFFFFFFu };
+    static const struct { uint32_t stages; int reg; } sets[] = {
+        { 0, R_V0 }, { 1, R_T0 }, { 1 | 1 << 5, R_T1 }, { 4, R_T0 }, { 1 | 5 << 5, R_T0 } };     /* 5: a clip-plane stage */
+    id<MTLTexture> t2 = tex2d(2, 2, img);
+    id<MTLTexture> tex[4] = { t2, t2, t2, t2 };
+    static const unsigned vars[2] = { 0, XL_VAR_WDEPTH };
+    for (unsigned s = 0; s < sizeof sets / sizeof sets[0]; s++) {
+        int planes = s == sizeof sets / sizeof sets[0] - 1;
+        XlCombState cs;
+        XlPixelParams pp;
+        Vtx v[4];
+        memset(&cs, 0, sizeof cs);
+        cs.w[XL_CS_STAGES] = sets[s].stages;
+        final_passes(&cs, sets[s].reg);
+        for (int k = 0; k < 2; k++) {
+            uint32_t px[3][16];
+            float depth[2][16];
+            EXPECT(text_has(&cs, vars[k] | XL_VAR_DISCARD, "xl_alpha_pass") &&
+                   text_has(&cs, vars[k] | XL_VAR_DISCARD, "P.zrange.x"));
+            EXPECT(!text_has(&cs, vars[k], "xl_alpha_pass") && !text_has(&cs, vars[k], "P.zrange.x"));
+            EXPECT(text_has(&cs, vars[k], "discard_fragment") == planes);      /* a clip-plane stage keeps its own */
+            memset(&pp, 0, sizeof pp);
+            pp.test[0] = 0x207;
+            pp.test[1] = 200;
+            pp.zrange[2] = 1.0f / 0xFFFFFF;
+            for (int t = 0; t < 4; t++)
+                pp.coord[t][0] = pp.coord[t][1] = 1;
+            strip(v, (float[]){ 0.25f, 0.75f, 0.5f, 1 });
+            for (int i = 0; i < 4; i++) {
+                v[i].pos[2] = (0.2f + 0.2f * (float)i) * 0xFFFFFF;
+                v[i].pos[3] = 1.0f / (float)(0x100000 * (i + 1));
+                v[i].col[1] = 0.3f * (float)i;
+                v[i].col[3] = 0.25f * (float)(i + 1);
+                v[i].tc[0][0] = (float)(i & 1);
+                v[i].tc[1][0] = (float)(i & 1) - 0.5f;          /* the clip plane cuts the left half */
+            }
+            draw_var = vars[k];
+            for (int bit = 0; bit < 2; bit++) {
+                draw_discard = bit ? XL_VAR_DISCARD : 0;
+                EXPECT(draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px[bit], 1, NULL, 0, NULL));
+                memcpy(depth[bit], draw_depth, sizeof draw_depth);
+            }
+            EXPECT(!memcmp(px[0], px[1], sizeof px[0]));
+            if (vars[k])
+                EXPECT(!memcmp(depth[0], depth[1], sizeof depth[0]));
+            pp.test[0] = 0x200;                                  /* NEVER: only the shader with the bit obeys it */
+            EXPECT(draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px[2], 1, NULL, 0, NULL));
+            EXPECT(memcmp(px[1], px[2], sizeof px[1]) != 0);
+        }
+    }
+    draw_var = 0;
+    draw_discard = XL_VAR_DISCARD;
+}
+
+/* ======================================================================
+ * Pixel text chosen per draw: every choice gives the bits of the plain text
+ * ====================================================================== */
+
+/* The kernel around xl_combine: COMB_SETS sets of inputs (t0..t3, v0, v1, fog) to the final colour. */
+enum { COMB_SETS = 512 };
+static const char kCombSets[] =
+    "kernel void t_sets(device const float4 *in [[buffer(0)]], constant XlPixelParams &P [[buffer(1)]],\n"
+    "                   device float4 *out [[buffer(2)]]) {\n"
+    "    for (int i = 0; i < 512; i++) {\n"
+    "        float4 t[4] = { in[7 * i], in[7 * i + 1], in[7 * i + 2], in[7 * i + 3] };\n"
+    "        out[i] = xl_combine(t, in[7 * i + 4], in[7 * i + 5], in[7 * i + 6].x, P);\n"
+    "    }\n"
+    "}\n";
+
+/* The last general stage leaves its clamps to the final combiner, which saturates everything it reads: random combiner
+ * states of 1..3 stages, inputs from -2 to 2 with the ends, both zeros, infinities and NaN among them. */
+static void test_last_stage_clamp(void)
+{
+    static const float odd[] = { 0.0f, -0.0f, 1.0f, -1.0f, 0.5f, INFINITY, -INFINITY, NAN };
+    static float in[7 * COMB_SETS][4], out[2][COMB_SETS][4];
+    int unlike = 0, varied = 0;
+    golden_rng = 0x1B873593u;
+    for (int s = 0; s < 80; s++) {
+        XlCombState cs;
+        XlPixelParams pp;
+        for (int i = 0; i < XL_CS_COUNT; i++)
+            cs.w[i] = golden_next();
+        cs.w[XL_CS_STAGES] = 0;
+        cs.w[XL_CS_CONTROL] = (cs.w[XL_CS_CONTROL] & ~0xFFu) | (1u + (uint32_t)s % 3u);
+        if (s % 2 == 0) {                       /* half of them surely show the last stage: its sums in r0, r0 out */
+            int last = s % 3;
+            cs.w[XL_CS_COLOR_OUT(last)] = (cs.w[XL_CS_COLOR_OUT(last)] & ~0xF00u) | OCW(0, 0, R_R0);
+            cs.w[XL_CS_ALPHA_OUT(last)] = (cs.w[XL_CS_ALPHA_OUT(last)] & ~0xF00u) | OCW(0, 0, R_R0);
+            final_passes(&cs, R_R0);
+        }
+        memset(&pp, 0, sizeof pp);
+        for (int i = 0; i < 8; i++)
+            for (int c = 0; c < 4; c++) {
+                pp.k0[i][c] = (float)(golden_next() & 0xFF) / 255.0f;
+                pp.k1[i][c] = (float)(golden_next() & 0xFF) / 255.0f;
+            }
+        for (int i = 0; i < 7 * COMB_SETS; i++)
+            for (int c = 0; c < 4; c++) {
+                uint32_t r = golden_next();
+                in[i][c] = r % 16 == 0 ? odd[(r >> 8) & 7] : (float)(r >> 8) / (float)0xFFFFFF * 4.0f - 2.0f;
+            }
+        for (int k = 0; k < 2; k++) {
+            XlText t = { 0 };
+            void *data[3] = { in, &pp, out[k] };
+            size_t size[3] = { sizeof in, sizeof pp, sizeof out[k] };
+            id<MTLLibrary> lib;
+            EXPECT(xl_emit_pixel_var(&t, &cs, 1, k ? 0 : XL_VAR_PLAIN));
+            lib = build(&t, kCombSets);
+            xl_text_release(&t);
+            EXPECT(lib != nil);
+            if (!lib)
+                return;
+            run(lib, "t_sets", 3, data, size);
+        }
+        unlike += memcmp(out[0], out[1], sizeof out[0]) != 0;
+        varied += memcmp(out[0][0], out[0][1], 16) != 0;
+    }
+    if (unlike)
+        fprintf(stderr, "  %d of 80 combiner states differ\n", unlike);
+    EXPECT(unlike == 0);
+    EXPECT(varied > 40);
+}
+
+static int text_count(const XlCombState *cs, unsigned var, const char *what)
+{
+    XlText t = { 0 };
+    int n = 0;
+    EXPECT(xl_emit_pixel_var(&t, cs, 1, var));
+    for (const char *p = t.buf; p && (p = strstr(p, what)); p++)
+        n++;
+    xl_text_release(&t);
+    return n;
+}
+
+static void test_last_stage_text(void)
+{
+    XlCombState cs;
+    memset(&cs, 0, sizeof cs);
+    for (unsigned n = 0; n <= 8; n++) {
+        cs.w[XL_CS_CONTROL] = n;
+        EXPECT(text_count(&cs, XL_VAR_PLAIN, "clamp(") == 6 * (int)n);
+        EXPECT(text_count(&cs, 0, "clamp(") == (n ? 6 * (int)(n - 1) : 0));      /* an earlier stage keeps its own */
+    }
+}
+
+/* One quad of the pictures below: the depth and w of its corners, the size of its texture coordinates and their q. */
+typedef struct { float z[4], w[4], q[4]; } Quad;
+static const Quad kQuads[] = {
+    { { 0.5f, 0.5f, 0.5f, 0.5f }, { 1, 1, 1, 1 }, { 1, 1, 1, 1 } },                     /* flat */
+    { { 0.1f, 0.4f, 0.7f, 0.9f }, { 1, 4.7f, 3.3f, 7 }, { 1, 1, 1, 1 } },               /* in perspective */
+    { { -0.4f, 1.3f, 0.2f, 0.8f }, { 1, 4.7f, 3.3f, 7 }, { 1, 0.3f, 2, 1.7f } },        /* through both ends of the depth */
+    { { 0.0f, 1.0f, 0.0f, 1.0f }, { 1, 2.1f, 3.3f, 0.7f }, { 1, 1, 1, 1 } },            /* from end to end */
+    { { 0.0f, 0.0f, 1.0f, 1.0f }, { 1, 5, 9, 2 }, { 1, 0, -1, 0.5f } },                 /* q through 0 */
+    { { 1.0f, 1.0f, 1.0f, 1.0f }, { 1, 3, 5, 9 }, { -1, -1, -2, -1 } },                 /* on the far end; q below 0 */
+    { { 0.0f, 0.0f, 0.0f, 0.0f }, { 1, 3, 5, 9 }, { 0, 0, 0, 0 } } };                   /* on the near end; q 0 */
+enum { PIC = 64 };
+static const uint32_t (*pic_prog)[4];       /* a vertex program for picture(); NULL: the pre-transformed path */
+static unsigned pic_len;
+
+/* The quad over a PIC x PIC target with the pixel text of `var`; every pixel's colour. zmax: the depth buffer's. */
+static int picture(const XlCombState *cs, const XlPixelParams *pp, unsigned var, const Quad *q, float zmax,
+                   uint32_t px[PIC * PIC])
+{
+    static NSMutableDictionary<NSString *, id<MTLRenderPipelineState>> *made;      /* by pixel text */
+    static NSMutableDictionary<NSString *, id<MTLLibrary>> *verts;
+    id<MTLLibrary> vert;
+    static id<MTLTexture> tex;
+    static id<MTLSamplerState> smp;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:PIC height:PIC mipmapped:NO];
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    id<MTLRenderPipelineState> ps;
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> e;
+    XlVertexParams vp;
+    XlFixedParams fixed;
+    XlText vt = { 0 }, ft = { 0 };
+    NSString *key, *vkey;
+    Vtx v[4];
+    if (!made) {
+        static uint32_t img[16 * 16];
+        MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+        made = [NSMutableDictionary dictionary];
+        verts = [NSMutableDictionary dictionary];
+        for (int i = 0; i < 256; i++)
+            img[i] = golden_next();
+        tex = tex2d(16, 16, img);
+        sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+        sd.sAddressMode = sd.tAddressMode = MTLSamplerAddressModeRepeat;
+        smp = [gpu newSamplerStateWithDescriptor:sd];
+    }
+    EXPECT(xl_emit_vertex(&vt, pic_prog, pic_len) && xl_emit_pixel_var(&ft, cs, 1, var));
+    vkey = @(vt.buf);
+    key = [vkey stringByAppendingString:@(ft.buf)];
+    if (!(vert = verts[vkey]) && (vert = build(&vt, NULL)))
+        verts[vkey] = vert;
+    xl_text_release(&vt);
+    if (!(ps = made[key])) {
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        NSError *err = nil;
+        d.vertexFunction = [vert newFunctionWithName:@"xl_vertex"];
+        d.fragmentFunction = [build(&ft, NULL) newFunctionWithName:@"xl_pixel"];
+        d.vertexDescriptor = vtx_layout();
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        ps = d.fragmentFunction ? [gpu newRenderPipelineStateWithDescriptor:d error:&err] : nil;
+        if (ps)
+            made[key] = ps;
+    }
+    xl_text_release(&ft);
+    if (!ps)
+        return 0;
+    td.usage = MTLTextureUsageRenderTarget;
+    td.storageMode = MTLStorageModeShared;
+    pass.colorAttachments[0].texture = [gpu newTextureWithDescriptor:td];
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.2, 0.4, 0.6, 0.8);          /* a dropped pixel shows */
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    strip(v, (float[]){ 0, 0, 0, 1 });
+    for (int i = 0; i < 4; i++) {
+        v[i].pos[0] *= PIC / 4;
+        v[i].pos[1] *= PIC / 4;
+        v[i].pos[2] = q->z[i] * zmax;
+        v[i].pos[3] = 1.0f / q->w[i];
+        for (int c = 0; c < 4; c++)
+            v[i].col[c] = 0.25f + 0.25f * (float)((i + c) & 3);
+        for (int t = 0; t < 4; t++) {                              /* -0.6 .. 1.7: over both borders */
+            v[i].tc[t][0] = (i & 1 ? 1.7f : -0.6f) + 0.1f * (float)t;
+            v[i].tc[t][1] = i & 2 ? 1.4f : -0.3f;
+            v[i].tc[t][3] = q->q[i];
+        }
+    }
+    memset(&vp, 0, sizeof vp);
+    vp.target[0] = vp.target[1] = 2.0f / PIC;
+    vp.target[2] = 1.0f / zmax;
+    vp.target[3] = pic_prog ? XL_PATH_PROGRAM : XL_PATH_PRETRANSFORMED;
+    vp.pix[0] = vp.pix[1] = 1;
+    vp.pix[2] = vp.pix[3] = 0.5f;
+    memset(&fixed, 0, sizeof fixed);
+    e = [cb renderCommandEncoderWithDescriptor:pass];
+    [e setRenderPipelineState:ps];
+    [e setDepthClipMode:MTLDepthClipModeClamp];
+    vtx_bind(e, [gpu newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared]);
+    [e setVertexBytes:&vp length:sizeof vp atIndex:16];
+    [e setVertexBuffer:[gpu newBufferWithLength:192 * 16 options:MTLResourceStorageModeShared] offset:0 atIndex:17];
+    [e setVertexBytes:&fixed length:sizeof fixed atIndex:18];
+    [e setFragmentBytes:pp length:sizeof *pp atIndex:0];
+    for (NSUInteger t = 0; t < 4; t++) {
+        [e setFragmentTexture:tex atIndex:t];
+        [e setFragmentSamplerState:smp atIndex:t];
+    }
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    [pass.colorAttachments[0].texture getBytes:px bytesPerRow:PIC * 4 fromRegion:MTLRegionMake2D(0, 0, PIC, PIC)
+                                   mipmapLevel:0];
+    return cb.error == nil;
+}
+
+/* A state whose picture shows stage t's texture: stage 0..t sample with `mode` on stage t, plain ones before it. */
+static XlCombState one_texture(int t, unsigned mode)
+{
+    XlCombState cs;
+    memset(&cs, 0, sizeof cs);
+    for (int s = 0; s < t; s++)
+        cs.w[XL_CS_STAGES] |= 1u << (5 * s);
+    cs.w[XL_CS_STAGES] |= mode << (5 * t);
+    cs.w[XL_CS_CONTROL] = 1;
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0 + t, 0, 0), IN(R_V0, 0, 0), 0, 0);
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, 0, R_R0);
+    cs.w[XL_CS_ALPHA_IN(0)] = ICW(IN(R_T0 + t, 1, 0), IN(R_V0, 1, 0), 0, 0);
+    cs.w[XL_CS_ALPHA_OUT(0)] = OCW(0, 0, R_R0);
+    final_passes(&cs, R_R0);
+    return cs;
+}
+
+/* xl_border_var: exactly the draws whose parameters switch a border test on. */
+static void test_border_var(void)
+{
+    static uint32_t regs[0x2000 / 4];
+    static const struct { uint32_t address; int border; } ad[] = {
+        { 0, 0 }, { 0x00010101u, 0 }, { 0x00030303u, 0 }, { 0x00010104u, 1 }, { 0x00010401u, 1 }, { 0x00040404u, 1 },
+        { 0x00040101u, 0 }, { 0x00050505u, 0 } };                            /* the third axis (P) is not used */
+    for (int t = 0; t < 4; t++)
+        for (unsigned m = 0; m < 19; m++)
+            for (unsigned a = 0; a < sizeof ad / sizeof ad[0]; a++) {
+                XlCombState cs = one_texture(t, m);
+                int want = ad[a].border && xl_stage_kind(&cs, t) == XL_SAMPLE_2D;
+                memset(regs, 0, sizeof regs);
+                regs[(0x1B08 + 0x40 * t) / 4] = ad[a].address;
+                EXPECT(xl_border_var(regs, &cs) == (want ? XL_VAR_BORDER : 0));
+            }
+}
+
+static void test_no_border(void)
+{
+    static uint32_t px[2][PIC * PIC];
+    int shown = 0;
+    for (int t = 0; t < 4; t += 3)
+        for (int m = 0; m < 4; m++) {
+            static const unsigned modes[4] = { 1, 2, 9, 1 };
+            unsigned projected = m == 3 ? XL_VAR_PROJECTED(1u << t) : 0;
+            XlCombState cs = one_texture(t, modes[m]);
+            EXPECT(text_has(&cs, XL_VAR_BORDER | projected, "bool off") && text_has(&cs, XL_VAR_PLAIN | projected, "bool off"));
+            EXPECT(!text_has(&cs, projected, "bool off"));
+            for (unsigned q = 0; q < sizeof kQuads / sizeof kQuads[0]; q++)
+                for (int b = 0; b < 4; b++) {                              /* border on neither, u, v, both */
+                    XlPixelParams pp;
+                    memset(&pp, 0, sizeof pp);
+                    pp.test[0] = 0x207;
+                    for (int s = 0; s < 4; s++) {
+                        pp.coord[s][0] = pp.coord[s][1] = 1;
+                        pp.edge[s][0] = pp.edge[s][3] = 1;
+                    }
+                    pp.coord[t][2] = (float)(b & 1);
+                    pp.coord[t][3] = (float)(b >> 1);
+                    EXPECT(picture(&cs, &pp, XL_VAR_PLAIN | projected, &kQuads[q], 0xFFFFFF, px[0]));
+                    EXPECT(picture(&cs, &pp, (b ? XL_VAR_BORDER : 0) | projected, &kQuads[q], 0xFFFFFF, px[1]));
+                    EXPECT(!memcmp(px[0], px[1], sizeof px[0]));
+                    if (b) {                                     /* the text without the test: the border is missing */
+                        EXPECT(picture(&cs, &pp, projected, &kQuads[q], 0xFFFFFF, px[1]));
+                        shown += memcmp(px[0], px[1], sizeof px[0]) != 0;
+                    }
+                }
+        }
+    EXPECT(shown > 100);
+}
+
+/* mov o[reg].mask <- v[in] */
+static Op mov_out(int reg, int mask, int in)
+{
+    Op o = op(1, 0);
+    o.a_kind = 2;
+    o.in_reg = in;
+    o.out_is_reg = 1;
+    o.out_addr = reg;
+    o.out_mask = mask;
+    return o;
+}
+
+/* Which outputs keep w = 1: any write that touches w counts, by either unit; writes elsewhere and after the end do not. */
+static void test_prog_q_one(void)
+{
+    uint32_t ins[4][4];
+    XlCombState cs;
+    Op o[4];
+    for (int t = 0; t < 4; t++)
+        for (int mask = 0; mask < 16; mask++)
+            for (int ilu = 0; ilu < 2; ilu++) {
+                unsigned want = mask & 1 ? 0xFu & ~(1u << t) : 0xFu;
+                o[0] = mov_out(O_POS, MASK_XYZW, 0);
+                o[1] = mov_out(O_T0 + t, mask, 9);
+                o[1].out_ilu = ilu;
+                o[2] = mov_out(O_D0, MASK_XYZW, 3);
+                o[2].last = 1;
+                o[3] = mov_out(O_T0 + (t + 1) % 4, MASK_XYZW, 9);                   /* after the end */
+                for (int i = 0; i < 4; i++)
+                    pack(&o[i], ins[i]);
+                EXPECT(xl_prog_q_one((const uint32_t (*)[4])ins, 4) == want);
+                o[1].out_is_reg = 0;                                               /* a constant, not an output */
+                pack(&o[1], ins[1]);
+                EXPECT(xl_prog_q_one((const uint32_t (*)[4])ins, 4) == 0xF);
+            }
+    EXPECT(xl_prog_q_one(NULL, 0) == 0);                                           /* no program: not known */
+    memset(&cs, 0, sizeof cs);
+    cs.w[XL_CS_STAGES] = 1 | 2 << 5 | 9 << 10 | 3 << 15;                           /* 2D, 3D projective, others */
+    EXPECT(xl_q_one_var(0xF, &cs) == XL_VAR_Q_ONE(3) && xl_q_one_var(2, &cs) == XL_VAR_Q_ONE(2) && !xl_q_one_var(0, &cs));
+    EXPECT((XL_VAR_Q_ONE(0xF) & (XL_VAR_FOG | XL_VAR_WDEPTH | XL_VAR_DISCARD | XL_VAR_CLIP_FULL | XL_VAR_PROJECTED(0xF) |
+                                 XL_VAR_BORDER | XL_VAR_PLAIN)) == 0 && XL_VAR_Q_ONE(0xF) <= 0x7FFF);
+}
+
+/* w = 1 at every vertex: the text without the division gives the plain text's bytes, in perspective too. */
+static void test_q_one(void)
+{
+    static uint32_t px[2][PIC * PIC];
+    Op o[4] = { mov_out(O_POS, MASK_XYZW, 0), mov_out(O_D0, MASK_XYZW, 3), mov_out(O_T0, MASK_XYZW, 9),
+                mov_out(O_T0 + 1, MASK_XYZW, 10) };
+    static const unsigned modes[2] = { 1, 2 };
+    int shown = 0;
+    golden_rng = 0x6A09E667u;
+    o[3].last = 1;
+    for (int m = 0; m < 2; m++)
+        for (int t = 0; t < 2; t++) {
+            XlCombState cs = one_texture(t, modes[m]);
+            XlPixelParams pp;
+            uint32_t xy[4][4], all[4][4];
+            unsigned var;
+            for (int i = 0; i < 4; i++) {
+                o[i].out_mask = MASK_XYZW;
+                pack(&o[i], all[i]);
+                o[i].out_mask = i < 2 ? MASK_XYZW : 0xC;
+                pack(&o[i], xy[i]);
+            }
+            var = xl_q_one_var(xl_prog_q_one((const uint32_t (*)[4])xy, 4), &cs);
+            EXPECT(var && !text_has(&cs, var, "/ tc[") && text_has(&cs, XL_VAR_PLAIN | var, "/ tc["));
+            EXPECT(xl_q_one_var(xl_prog_q_one((const uint32_t (*)[4])all, 4), &cs) == 0);
+            memset(&pp, 0, sizeof pp);
+            pp.test[0] = 0x207;
+            for (int s = 0; s < 4; s++) {
+                pp.coord[s][0] = 0.9f;                    /* as a sub-rectangle: the scale stays */
+                pp.coord[s][1] = 1.1f;
+            }
+            for (unsigned q = 0; q < sizeof kQuads / sizeof kQuads[0] + 60; q++) {
+                Quad quad = kQuads[q % (sizeof kQuads / sizeof kQuads[0])];
+                if (q >= sizeof kQuads / sizeof kQuads[0])
+                    for (int i = 0; i < 4; i++)
+                        quad.w[i] = exp2f((float)(golden_next() & 0xFFF) / 409.6f - 5.0f);        /* 1/32 .. 32 */
+                pic_prog = (const uint32_t (*)[4])xy;
+                pic_len = 4;
+                EXPECT(picture(&cs, &pp, XL_VAR_PLAIN, &quad, 0xFFFFFF, px[0]));
+                EXPECT(picture(&cs, &pp, var, &quad, 0xFFFFFF, px[1]));
+                EXPECT(!memcmp(px[0], px[1], sizeof px[0]));
+                pic_prog = (const uint32_t (*)[4])all;                     /* a q of its own: the division is needed */
+                EXPECT(picture(&cs, &pp, XL_VAR_PLAIN, &quad, 0xFFFFFF, px[0]));
+                EXPECT(picture(&cs, &pp, var, &quad, 0xFFFFFF, px[1]));
+                shown += memcmp(px[0], px[1], sizeof px[0]) != 0;
+            }
+        }
+    pic_prog = NULL;
+    pic_len = 0;
+    EXPECT(shown > 50);
+}
+
+/* The kernel that counts, over many (z times w, w) pairs, where the compare of the XL_VAR_CLIP_FULL text (xl_clip_full)
+ * and the plain text's divided test disagree: out[0] pairs, out[1] unlike, out[2] dropped, out[3..4] the first unlike. */
+static const char kClipPairs[] =
+    "static bool plain_cut(float2 zw) { float z = zw.x / zw.y; return zw.y > 0.0 && (z < 0.0 || z > 1.0); }\n"
+    "kernel void t_clip(device atomic_uint *out [[buffer(0)]], uint2 id [[thread_position_in_grid]]) {\n"
+    "    uint r = (id.x * 0x9E3779B1u) ^ (id.y * 0x85EBCA77u + 0x1234567u);\n"
+    "    r ^= r >> 15; r *= 0x2C1B3C6Du; r ^= r >> 12; r *= 0x297A2D39u; r ^= r >> 15;\n"
+    "    float w = as_type<float>((r & 0x7FFFFFu) | ((64u + (r >> 23) % 128u) << 23));\n"      /* 2^-63 .. 2^64 */
+    "    float z;\n"
+    "    switch (id.y % 5u) {\n"
+    "    case 0: z = as_type<float>(as_type<uint>(w) + (id.x & 15u) - 8u); break;\n"            /* w and its neighbours */
+    "    case 1: z = w * (float(id.x & 0xFFFFu) / 32768.0 - 0.5); break;\n"
+    "    case 2: z = ((id.x & 1u) ? -1.0 : 1.0) * w * exp2(-float(id.x % 60u)); break;\n"       /* about 0 */
+    "    case 3: z = as_type<float>(as_type<uint>(-w * 0x1p-126) + (id.x & 15u) - 8u); break;\n"  /* the smallest quotient */
+    "    default: z = as_type<float>((r * 0x9E3779B1u & 0x807FFFFFu) | ((64u + (id.x >> 3) % 128u) << 23)); break;\n"
+    "    }\n"
+    "    if (id.x % 97u == 0u) z = (id.x & 1u) ? 0.0 : -0.0;\n"
+    "    if (id.x % 101u == 0u) w = (id.x & 2u) ? 0.0 : -w;\n"
+    "    if (id.x % 103u == 0u) w = INFINITY;\n"
+    "    if (id.x % 107u == 0u) z = (id.x & 1u) ? INFINITY : -INFINITY;\n"
+    "    if (id.x % 109u == 0u) z = NAN;\n"
+    "    float2 zw = float2(z, w);\n"
+    "    bool a = plain_cut(zw), b = xl_clip_full(zw);\n"
+    "    atomic_fetch_add_explicit(&out[0], 1u, memory_order_relaxed);\n"
+    "    atomic_fetch_add_explicit(&out[2], a ? 1u : 0u, memory_order_relaxed);\n"
+    "    if (a != b && atomic_fetch_add_explicit(&out[1], 1u, memory_order_relaxed) == 0u) {\n"
+    "        atomic_store_explicit(&out[3], as_type<uint>(z), memory_order_relaxed);\n"
+    "        atomic_store_explicit(&out[4], as_type<uint>(w), memory_order_relaxed);\n"
+    "    }\n"
+    "}\n";
+
+static void test_clip_full_pairs(void)
+{
+    XlCombState cs = one_texture(0, 1);
+    XlText t = { 0 };
+    NSError *err = nil;
+    id<MTLLibrary> lib;
+    id<MTLComputePipelineState> ps;
+    id<MTLBuffer> out = [gpu newBufferWithLength:32 options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLComputeCommandEncoder> e;
+    const uint32_t *o = out.contents;
+    if (!text_has(&cs, XL_VAR_CLIP_FULL, "xl_clip_full")) {
+        EXPECT(!"the text has no xl_clip_full");
+        return;
+    }
+    EXPECT(xl_emit_pixel_var(&t, &cs, 1, XL_VAR_CLIP_FULL));
+    lib = build(&t, kClipPairs);
+    xl_text_release(&t);
+    ps = lib ? [gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:@"t_clip"] error:&err] : nil;
+    EXPECT(ps != nil);
+    if (!ps)
+        return;
+    e = [cb computeCommandEncoder];
+    [e setComputePipelineState:ps];
+    [e setBuffer:out offset:0 atIndex:0];
+    [e dispatchThreads:MTLSizeMake(8192, 8192, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    EXPECT(o[0] == 8192u * 8192u && o[2] > o[0] / 8 && o[2] < o[0] / 8 * 7);
+    EXPECT(o[1] == 0);
+    if (o[1])
+        fprintf(stderr, "  %u of %u pairs differ, the first: %08X / %08X\n", o[1], o[0], o[3], o[4]);
+}
+
+/* The pictures of the clip-range texts. A range wider than the depth buffer is not the full one: the plain test lets a
+ * depth beyond the far end pass (the depth is clamped), so such a draw keeps the divided test. */
+static void test_clip_full(void)
+{
+    static uint32_t px[3][PIC * PIC], regs[0x2000 / 4];
+    static const struct { float hi; uint32_t zmax; int full; } sets[] = {
+        { 16777215.0f, 0xFFFFFF, 1 }, { 65535.0f, 0xFFFF, 1 }, { 16777215.0f, 0xFFFF, 0 } };
+    XlCombState cs = one_texture(0, 1);
+    int cut = 0, wide = 0;
+    EXPECT(!text_has(&cs, XL_VAR_CLIP_FULL, "P.zrange") && !text_has(&cs, XL_VAR_CLIP_FULL, "xl_alpha_pass"));
+    EXPECT(text_has(&cs, XL_VAR_CLIP_FULL, "discard_fragment"));
+    EXPECT(!text_has(&cs, XL_VAR_CLIP_FULL | XL_VAR_DISCARD, "P.zrange.x") &&
+           text_has(&cs, XL_VAR_CLIP_FULL | XL_VAR_DISCARD, "xl_alpha_pass"));
+    for (unsigned s = 0; s < sizeof sets / sizeof sets[0]; s++)
+        for (int alpha = 0; alpha < 2; alpha++)
+            for (unsigned q = 0; q < sizeof kQuads / sizeof kQuads[0]; q++) {
+                XlPixelParams pp;
+                unsigned var;
+                memset(regs, 0, sizeof regs);
+                memcpy(&regs[0x398 / 4], &sets[s].hi, 4);
+                regs[0x300 / 4] = (uint32_t)alpha;
+                regs[0x33C / 4] = 0x204;
+                var = xl_discard_var(regs, sets[s].zmax);
+                EXPECT(var == ((sets[s].full ? XL_VAR_CLIP_FULL : 0) | (alpha || !sets[s].full ? XL_VAR_DISCARD : 0)));
+                memset(&pp, 0, sizeof pp);
+                pp.coord[0][0] = pp.coord[0][1] = 1;
+                pp.test[0] = (float)xl_alpha_func(regs);
+                pp.test[1] = 60;
+                pp.test[2] = 1;
+                pp.zrange[1] = sets[s].hi / (float)sets[s].zmax;
+                EXPECT(picture(&cs, &pp, XL_VAR_PLAIN, &kQuads[q], (float)sets[s].zmax, px[0]));
+                EXPECT(picture(&cs, &pp, var, &kQuads[q], (float)sets[s].zmax, px[1]));
+                EXPECT(!memcmp(px[0], px[1], sizeof px[0]));
+                EXPECT(picture(&cs, &pp, var & XL_VAR_DISCARD ? XL_VAR_CLIP_FULL | XL_VAR_DISCARD : 0, &kQuads[q],
+                               (float)sets[s].zmax, px[2]));
+                if (sets[s].full && !alpha)
+                    cut += memcmp(px[0], px[2], sizeof px[0]) != 0;          /* the cull drops pixels here */
+                if (!sets[s].full)
+                    wide += memcmp(px[0], px[2], sizeof px[0]) != 0;         /* taken as the full range: another picture */
+            }
+    EXPECT(cut > 0);
+    EXPECT(wide > 0);
+}
+
+/* MTL_DISCARD_BENCH=1: GPU time of 16 full-target layers drawn back to front, each covering the ones before (the best case
+ * of hidden-surface removal: one layer's shading instead of 16), for what may switch that off in our pipeline: a discard,
+ * a depth written by the shader, the alpha channel masked, blending, and the depth clip mode. */
+static void bench_discard(void)
+{
+    enum { SIZE = 2048, LAYERS = 16, RUNS = 12 };
+    static const struct { const char *name; unsigned var; MTLColorWriteMask mask; int blend; MTLDepthClipMode clip; } rows[] = {
+        { "may discard (today)", XL_VAR_DISCARD, MTLColorWriteMaskAll, 0, MTLDepthClipModeClamp },
+        { "no discard", 0, MTLColorWriteMaskAll, 0, MTLDepthClipModeClamp },
+        { "no discard, clip mode clip", 0, MTLColorWriteMaskAll, 0, MTLDepthClipModeClip },
+        { "no discard, W depth", XL_VAR_WDEPTH, MTLColorWriteMaskAll, 0, MTLDepthClipModeClamp },
+        { "no discard, alpha masked", 0, MTLColorWriteMaskAll & ~MTLColorWriteMaskAlpha, 0, MTLDepthClipModeClamp },
+        { "may discard, alpha masked", XL_VAR_DISCARD, MTLColorWriteMaskAll & ~MTLColorWriteMaskAlpha, 0, MTLDepthClipModeClamp },
+        { "no discard, blended", 0, MTLColorWriteMaskAll, 1, MTLDepthClipModeClamp },
+        { "may discard, blended", XL_VAR_DISCARD, MTLColorWriteMaskAll, 1, MTLDepthClipModeClamp } };
+    static const uint32_t img[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    id<MTLTexture> t2 = tex2d(2, 2, img), colour, depth;
+    id<MTLSamplerState> smp;
+    id<MTLDepthStencilState> ds;
+    id<MTLBuffer> vb, kb = [gpu newBufferWithLength:192 * 16 options:MTLResourceStorageModeShared];
+    MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+    MTLDepthStencilDescriptor *dsd = [MTLDepthStencilDescriptor new];
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                  width:SIZE height:SIZE mipmapped:NO];
+    XlCombState cs;
+    XlPixelParams pp;
+    XlVertexParams vp;
+    XlFixedParams fixed;
+    Vtx v[LAYERS][4];
+    td.usage = MTLTextureUsageRenderTarget;
+    td.storageMode = MTLStorageModePrivate;
+    colour = [gpu newTextureWithDescriptor:td];
+    td.pixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    depth = [gpu newTextureWithDescriptor:td];
+    sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear;
+    smp = [gpu newSamplerStateWithDescriptor:sd];
+    dsd.depthCompareFunction = MTLCompareFunctionLessEqual;
+    dsd.depthWriteEnabled = YES;
+    ds = [gpu newDepthStencilStateWithDescriptor:dsd];
+    memset(&cs, 0, sizeof cs);
+    cs.w[XL_CS_STAGES] = 1 | 1 << 5 | 1 << 10 | 1 << 15;
+    cs.w[XL_CS_CONTROL] = 1;
+    cs.w[XL_CS_COLOR_IN(0)] = ICW(IN(R_T0, 0, 0), IN(R_T1, 0, 0), IN(R_T2, 0, 0), IN(R_T3, 0, 0));
+    cs.w[XL_CS_COLOR_OUT(0)] = OCW(0, 0, R_R0);
+    final_passes(&cs, R_R0);
+    memset(&pp, 0, sizeof pp);
+    pp.test[0] = 0x207;
+    pp.zrange[2] = 1.0f / 0xFFFFFF;
+    for (int t = 0; t < 4; t++)
+        pp.coord[t][0] = pp.coord[t][1] = 1;
+    memset(&vp, 0, sizeof vp);
+    vp.target[0] = vp.target[1] = 2.0f / 4;
+    vp.target[2] = 1.0f / 0xFFFFFF;
+    vp.pix[0] = vp.pix[1] = 1;
+    vp.pix[2] = vp.pix[3] = 0.5f;
+    memset(&fixed, 0, sizeof fixed);
+    for (int l = 0; l < LAYERS; l++) {
+        strip(v[l], (float[]){ 0.5f, 0.5f, 0, 1 });
+        for (int i = 0; i < 4; i++) {
+            float z = 0.9f - 0.05f * (float)l;
+            v[l][i].pos[2] = z * 0xFFFFFF;
+            v[l][i].pos[3] = 1.0f / (z * 0xFFFFFF);              /* w falls as z does: the W depth has the same order */
+            v[l][i].tc[0][0] = (float)(i & 1);
+        }
+    }
+    vb = [gpu newBufferWithBytes:v length:sizeof v options:MTLResourceStorageModeShared];
+    for (unsigned r = 0; r < sizeof rows / sizeof rows[0]; r++) {
+        XlText vt = { 0 }, ft = { 0 };
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        id<MTLRenderPipelineState> ps;
+        NSError *err = nil;
+        double best = 1e9;
+        EXPECT(xl_emit_vertex(&vt, NULL, 0) && xl_emit_pixel_var(&ft, &cs, 1, rows[r].var));
+        d.vertexFunction = [build(&vt, NULL) newFunctionWithName:@"xl_vertex"];
+        d.fragmentFunction = [build(&ft, NULL) newFunctionWithName:@"xl_pixel"];
+        xl_text_release(&vt);
+        xl_text_release(&ft);
+        d.vertexDescriptor = vtx_layout();
+        d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        d.colorAttachments[0].writeMask = rows[r].mask;
+        if (rows[r].blend) {
+            d.colorAttachments[0].blendingEnabled = YES;
+            d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
+            d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        }
+        d.depthAttachmentPixelFormat = d.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+        ps = [gpu newRenderPipelineStateWithDescriptor:d error:&err];
+        EXPECT(ps != nil);
+        if (!ps)
+            return;
+        for (int run = 0; run < RUNS; run++) {
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            id<MTLCommandBuffer> cb = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> e;
+            pass.colorAttachments[0].texture = colour;
+            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            pass.depthAttachment.texture = pass.stencilAttachment.texture = depth;
+            pass.depthAttachment.loadAction = pass.stencilAttachment.loadAction = MTLLoadActionClear;
+            pass.depthAttachment.storeAction = pass.stencilAttachment.storeAction = MTLStoreActionStore;
+            pass.depthAttachment.clearDepth = 1.0;
+            e = [cb renderCommandEncoderWithDescriptor:pass];
+            [e setRenderPipelineState:ps];
+            [e setDepthStencilState:ds];
+            [e setDepthClipMode:rows[r].clip];
+            vtx_bind(e, vb);
+            [e setVertexBytes:&vp length:sizeof vp atIndex:16];
+            [e setVertexBuffer:kb offset:0 atIndex:17];
+            [e setVertexBytes:&fixed length:sizeof fixed atIndex:18];
+            [e setFragmentBytes:&pp length:sizeof pp atIndex:0];
+            for (NSUInteger t = 0; t < 4; t++) {
+                [e setFragmentTexture:t2 atIndex:t];
+                [e setFragmentSamplerState:smp atIndex:t];
+            }
+            for (int l = 0; l < LAYERS; l++)
+                [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:(NSUInteger)(4 * l) vertexCount:4];
+            [e endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            best = fmin(best, (cb.GPUEndTime - cb.GPUStartTime) * 1e3);
+        }
+        printf("discard bench: %-28s %6.2f ms\n", rows[r].name, best);
+    }
+}
+
 int main(void)
 {
     @autoreleasepool {
         test_golden_text();
+        test_discard_var();
+        test_border_var();
+        test_prog_q_one();
         gpu = MTLCreateSystemDefaultDevice();
         if (!gpu) {
             printf("mtl_translate: no Metal device, GPU checks skipped (%d failures in the text checks)\n", failures);
@@ -2440,6 +3176,15 @@ int main(void)
         test_fog_unit();
         test_wdepth();
         test_cold_nonce();
+        test_no_discard();
+        test_last_stage_text();
+        test_last_stage_clamp();
+        test_no_border();
+        test_q_one();
+        test_clip_full_pairs();
+        test_clip_full();
+        if (getenv("MTL_DISCARD_BENCH"))
+            bench_discard();
     }
     printf("mtl_translate: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

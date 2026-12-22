@@ -10,7 +10,7 @@
  *                 snap and clip space), xl_program (the vertex program, straight-line code,
  *                 one block per instruction) and the entry point xl_vertex;
  *   pixel side    xl_combine (general stages then the final combiner, one block per stage),
- *                 xl_alpha_pass, and the entry point xl_pixel that evaluates the texture
+ *                 xl_alpha_pass (XL_VAR_DISCARD), and the entry point xl_pixel that evaluates the texture
  *                 stages and applies clip-range cull and alpha test.
  * The tests call the helpers directly from compute kernels, so their names are part of the
  * contract with engine/tests/test_mtl_translate.m.
@@ -239,6 +239,31 @@ static void decode(const uint32_t d[4], Decoded *x)
     x->out_ilu = bits(d[3], 2, 2);
     x->out_addr = bits(d[3], 10, 3);
     x->out_is_reg = bits(d[3], 11, 11);
+}
+
+unsigned xl_prog_q_one(const uint32_t (*ins)[4], unsigned count)
+{
+    unsigned one = count ? 0xFu : 0;
+    for (unsigned i = 0; i < count; i++) {
+        Decoded x;
+        decode(ins[i], &x);
+        if (x.out_is_reg && (x.out_mask & 1) && x.out_addr >= 9 && x.out_addr <= 12)
+            one &= ~(1u << (x.out_addr - 9));
+        if (x.last)
+            break;
+    }
+    return one;
+}
+
+unsigned xl_q_one_var(unsigned q_one, const XlCombState *cs)
+{
+    unsigned mask = 0;
+    for (int t = 0; t < 4; t++) {
+        unsigned m = xl_stage_mode(cs, t);
+        if (((q_one >> t) & 1) && (m == 1 || m == 2))
+            mask |= 1u << t;
+    }
+    return XL_VAR_Q_ONE(mask);
 }
 
 /* ".xz" for a write mask (x = bit 3). */
@@ -861,22 +886,24 @@ static const char *comb_dest(unsigned n)
     }
 }
 
-/* Scale / bias code (OCW bits 17..15) around expression e, then clamp to [-1, 1]. */
-static void scaled(char *out, size_t cap, const char *e, unsigned code)
+/* Scale / bias code (OCW bits 17..15) around expression e, then clamp to [-1, 1] unless every reader saturates. */
+static void scaled(char *out, size_t cap, const char *e, unsigned code, int clamped)
 {
     const char *fmt;
     switch (code) {
-    case 1: fmt = "clamp((%s) - 0.5, -1.0, 1.0)"; break;
-    case 2: fmt = "clamp((%s) * 2.0, -1.0, 1.0)"; break;
-    case 3: fmt = "clamp(((%s) - 0.5) * 2.0, -1.0, 1.0)"; break;
-    case 4: fmt = "clamp((%s) * 4.0, -1.0, 1.0)"; break;
-    case 6: fmt = "clamp((%s) * 0.5, -1.0, 1.0)"; break;
-    default: fmt = "clamp(%s, -1.0, 1.0)"; break;
+    case 1: fmt = "%s(%s) - 0.5%s"; break;
+    case 2: fmt = "%s(%s) * 2.0%s"; break;
+    case 3: fmt = "%s((%s) - 0.5) * 2.0%s"; break;
+    case 4: fmt = "%s(%s) * 4.0%s"; break;
+    case 6: fmt = "%s(%s) * 0.5%s"; break;
+    default: fmt = "%s%s%s"; break;
     }
-    snprintf(out, cap, fmt, e);
+    snprintf(out, cap, fmt, clamped ? "clamp(" : "", e, clamped ? ", -1.0, 1.0)" : "");
 }
 
-static void emit_general_stage(XlText *t, const XlCombState *cs, int s)
+/* clamped 0: for the last stage. Only the final combiner reads what it writes, and that saturates every register it reads:
+ * saturate(clamp(x, -1, 1)) is saturate(x), NaN included. */
+static void emit_general_stage(XlText *t, const XlCombState *cs, int s, int clamped)
 {
     uint32_t ci = cs->w[XL_CS_COLOR_IN(s)], co = cs->w[XL_CS_COLOR_OUT(s)];
     uint32_t ai = cs->w[XL_CS_ALPHA_IN(s)], ao_w = cs->w[XL_CS_ALPHA_OUT(s)];
@@ -907,19 +934,19 @@ static void emit_general_stage(XlText *t, const XlCombState *cs, int s)
     add(t, "        float3 cab = %s;\n", (co >> 13) & 1 ? "float3(dot(ca, cb))" : "ca * cb");
     add(t, "        float3 ccd = %s;\n", (co >> 12) & 1 ? "float3(dot(cc, cd))" : "cc * cd");
     add(t, "        float3 csum = %s;\n", (co >> 14) & 1 ? "pick_cd ? ccd : cab" : "cab + ccd");
-    scaled(e1, sizeof e1, "cab", (co >> 15) & 7);
+    scaled(e1, sizeof e1, "cab", (co >> 15) & 7, clamped);
     add(t, "        cab = %s;\n", e1);
-    scaled(e1, sizeof e1, "ccd", (co >> 15) & 7);
+    scaled(e1, sizeof e1, "ccd", (co >> 15) & 7, clamped);
     add(t, "        ccd = %s;\n", e1);
-    scaled(e1, sizeof e1, "csum", (co >> 15) & 7);
+    scaled(e1, sizeof e1, "csum", (co >> 15) & 7, clamped);
     add(t, "        csum = %s;\n", e1);
     /* alpha portion */
     add(t, "        float aab = aa * ab, acd = ac * ad;\n");
     add(t, "        float asum = %s;\n", (ao_w >> 14) & 1 ? "pick_cd ? acd : aab" : "aab + acd");
-    scaled(e1, sizeof e1, "aab", (ao_w >> 15) & 7);
-    scaled(e2, sizeof e2, "acd", (ao_w >> 15) & 7);
+    scaled(e1, sizeof e1, "aab", (ao_w >> 15) & 7, clamped);
+    scaled(e2, sizeof e2, "acd", (ao_w >> 15) & 7, clamped);
     add(t, "        aab = %s; acd = %s;\n", e1, e2);
-    scaled(e1, sizeof e1, "asum", (ao_w >> 15) & 7);
+    scaled(e1, sizeof e1, "asum", (ao_w >> 15) & 7, clamped);
     add(t, "        asum = %s;\n", e1);
     add(t, "        (void)pick_cd; (void)csum; (void)asum;\n");
     /* writes: AB, then CD, then SUM (a later write to the same register wins) */
@@ -985,7 +1012,7 @@ static void emit_final(XlText *t, const XlCombState *cs)
     add(t, "    }\n");
 }
 
-static void emit_combine(XlText *t, const XlCombState *cs, int atest_round)
+static void emit_combine(XlText *t, const XlCombState *cs, int plain)
 {
     unsigned stages = cs->w[XL_CS_CONTROL] & 0xFF;
     if (stages > 8)
@@ -1010,9 +1037,13 @@ static void emit_combine(XlText *t, const XlCombState *cs, int atest_round)
     add(t, "    float4 xfog = float4(P.fogc.rgb, saturate(fogv));\n");
     add(t, "    float4 xr0 = float4(0.0, 0.0, 0.0, xt0.a), xr1 = float4(0.0);\n");
     for (unsigned s = 0; s < stages; s++)
-        emit_general_stage(t, cs, (int)s);
+        emit_general_stage(t, cs, (int)s, plain || s + 1 < stages);
     emit_final(t, cs);
     add(t, "}\n");
+}
+
+static void emit_alpha_test(XlText *t, int atest_round)
+{
     add(t,
         "static bool xl_alpha_pass(float a, constant XlPixelParams &P) {\n"
         "    float v = %s;\n"
@@ -1045,6 +1076,35 @@ static int dependent_source(const XlCombState *cs, int t)
     return v < (unsigned)t ? (int)v : t - 1;
 }
 
+unsigned xl_alpha_func(const uint32_t *regs)
+{
+    return regs[0x300 / 4] ? regs[0x33C / 4] : 0x207u;
+}
+
+int xl_clip_cull(const uint32_t *regs)
+{
+    return ((regs[0x1D78 / 4] >> 4) & 0xF) == 0 && reg_f(regs, 0x398) > reg_f(regs, 0x394);
+}
+
+unsigned xl_discard_var(const uint32_t *regs, uint32_t zmax)
+{
+    unsigned fn = xl_alpha_func(regs);           /* a value that is no function passes, as in xl_alpha_pass */
+    unsigned var = fn >= 0x200 && fn < 0x207 ? XL_VAR_DISCARD : 0;
+    if (zmax && xl_clip_cull(regs))
+        var |= reg_f(regs, 0x394) == 0.0f && reg_f(regs, 0x398) == (float)zmax ? XL_VAR_CLIP_FULL : XL_VAR_DISCARD;
+    return var;
+}
+
+unsigned xl_border_var(const uint32_t *regs, const XlCombState *cs)
+{
+    for (int t = 0; t < 4; t++) {
+        uint32_t address = regs[(0x1B08u + 0x40u * (uint32_t)t) / 4];
+        if (xl_stage_kind(cs, t) == XL_SAMPLE_2D && ((address & 0xF) == 4 || ((address >> 8) & 0xF) == 4))
+            return XL_VAR_BORDER;
+    }
+    return 0;
+}
+
 int xl_emit_pixel(XlText *out, const XlCombState *cs, int atest_round)
 {
     return xl_emit_pixel_var(out, cs, atest_round, 0);
@@ -1054,10 +1114,13 @@ int xl_emit_pixel(XlText *out, const XlCombState *cs, int atest_round)
  * pixel; P.zrange.z = 1 / zmax), clamped to [0, 1]. */
 int xl_emit_pixel_var(XlText *out, const XlCombState *cs, int atest_round, unsigned var)
 {
-    int wdepth = (var & XL_VAR_WDEPTH) != 0;
+    int wdepth = (var & XL_VAR_WDEPTH) != 0, plain = (var & XL_VAR_PLAIN) != 0;
+    int discard = plain || (var & XL_VAR_DISCARD), clip_full = !plain && (var & XL_VAR_CLIP_FULL);
     unsigned projected = (var >> XL_VAR_PROJECTED_SHIFT) & 0xF;
+    unsigned q_one = plain ? 0 : (var >> XL_VAR_Q_ONE_SHIFT) & 0xF;
     emit_common(out);
-    add(out,
+    if (plain || (var & XL_VAR_BORDER))
+        add(out,
         /* a 2D sample with the NV2A's border addressing: outside [0, 1] on a border axis
          * gives the stage's border colour */
         "static float4 xl_sample2(texture2d<float> tx, sampler sm, float2 uv, float4 cf, float4 edge) {\n"
@@ -1065,7 +1128,20 @@ int xl_emit_pixel_var(XlText *out, const XlCombState *cs, int atest_round, unsig
         "    bool off = (cf.z != 0.0 && (uv.x < 0.0 || uv.x > 1.0)) || (cf.w != 0.0 && (uv.y < 0.0 || uv.y > 1.0));\n"
         "    return off ? edge : c;\n"
         "}\n");
-    emit_combine(out, cs, atest_round);
+    else
+        add(out,
+        "static float4 xl_sample2(texture2d<float> tx, sampler sm, float2 uv, float4, float4) {\n"
+        "    return tx.sample(sm, uv);\n"
+        "}\n");
+    emit_combine(out, cs, plain);
+    if (discard)
+        emit_alpha_test(out, atest_round);
+    if (clip_full)
+        /* z / w < 0 or > 1 without the division, which costs more than the rest of a simple shader: for w > 0 the rounded
+         * quotient is above 1 exactly when z > w, and below 0 when z < 0 unless it is under 2^-126, which the GPU makes 0 */
+        add(out, "static bool xl_clip_full(float2 zw) {\n"
+                 "    return zw.y > 0.0 && ((zw.x < 0.0 && zw.x <= zw.y * -0x1p-126) || zw.x > zw.y);\n"
+                 "}\n");
     if (wdepth)
         add(out, "struct XlPixelOut { float4 c [[color(0)]]; float d [[depth(any)]]; };\n");
     if (xl_uses_bump(cs))
@@ -1096,7 +1172,7 @@ int xl_emit_pixel_var(XlText *out, const XlCombState *cs, int atest_round, unsig
                 "    { float2 uv = tc[%d].w > 0.0 ? tc[%d].xy / tc[%d].w : float2(-1.0);   // q <= 0: behind the projector\n"
                 "      st[%d] = xl_sample2(xtex%d, xsmp%d, uv * P.coord[%d].xy, P.coord[%d], P.edge[%d]); }\n",
                 t, t, t, t, t, t, t, t, t);
-        else if (m == 1 || m == 2)
+        else if ((m == 1 || m == 2) && !((q_one >> t) & 1))
             add(out,
                 "    { float2 uv = abs(tc[%d].w) > 1e-8 ? tc[%d].xy / tc[%d].w : tc[%d].xy;\n"
                 "      st[%d] = xl_sample2(xtex%d, xsmp%d, uv * P.coord[%d].xy, P.coord[%d], P.edge[%d]); }\n",
@@ -1118,7 +1194,7 @@ int xl_emit_pixel_var(XlText *out, const XlCombState *cs, int atest_round, unsig
                          "      st[%d].rgb *= saturate(l * B.lum[%d].x + B.lum[%d].y);\n", t, t, t, t, t);
             add(out, "    }\n");
         }
-        else if (plain_2d_mode(m))
+        else if (m == 1 || m == 2 || plain_2d_mode(m))
             add(out, "    st[%d] = xl_sample2(xtex%d, xsmp%d, tc[%d].xy * P.coord[%d].xy, P.coord[%d], P.edge[%d]);\n",
                 t, t, t, t, t, t, t);
         else if (m == 3)
@@ -1136,14 +1212,19 @@ int xl_emit_pixel_var(XlText *out, const XlCombState *cs, int atest_round, unsig
         }
     }
     add(out,
-        "    float4 c = xl_combine(st, in.col0, in.col1, in.fogv, P);\n"
+        "    float4 c = xl_combine(st, in.col0, in.col1, in.fogv, P);\n");
+    if (clip_full)
+        add(out, "    if (xl_clip_full(in.zw)) discard_fragment();\n");
+    else if (discard)
+        add(out,
         "    if (P.test.z != 0.0 && in.zw.y > 0.0) {\n"
         "        float z = in.zw.x / in.zw.y;\n"
         "        if (z < P.zrange.x || z > P.zrange.y) discard_fragment();\n"
-        "    }\n"
-        "    if (!xl_alpha_pass(c.a, P)) discard_fragment();\n");
+        "    }\n");
+    if (discard)
+        add(out, "    if (!xl_alpha_pass(c.a, P)) discard_fragment();\n");
     if (cold_nonce)
-        add(out, "    if (P.test.w == %u.0) discard_fragment();\n", cold_nonce);
+        add(out, "    if (P.test.w == %u.0) c = float4(0.0);\n", cold_nonce);     /* no discard: the variant decides that */
     add(out,
         "%s"
         "}\n", wdepth ? "    XlPixelOut r;\n    r.c = c;\n    r.d = saturate(in.zw.y * P.zrange.z);\n    return r;\n"

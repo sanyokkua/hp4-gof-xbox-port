@@ -81,7 +81,7 @@ void nv2a_mtl_set_scene_votes(unsigned cold, unsigned warm) { nv2a_post_set_scen
 static struct {
     int log_creates, trace_budget;
     int overlay_shot, shot_presented, invariant, want_bc, log_tex_changes, cube_maps, stencil_op_zero;
-    int depth_clamp_pixel, clip_cull, poly_offset, slope_by_scale, atest_round, fog, wdepth, no_alpha_one;
+    int depth_clamp_pixel, clip_cull, poly_offset, slope_by_scale, atest_round, fog, wdepth, no_alpha_one, no_discard, plain_pixel;
     int draw_stats, fps_log, fps_cap, surf_log, early_cubes, mip_chains, keep_title_filter;
     int probe, instancing;                 /* instancing: 0 off, 1 on, 2 every other frame */
     int bump_log;                          /* RECOMP_MTL_BUMP_LOG=1: state of draws with bump / dot stages */
@@ -141,6 +141,8 @@ static void load_options(void)
     Opt.stencil_op_zero = env_flag("RECOMP_MTL_STENCIL_ZERO", 1);
     Opt.depth_clamp_pixel = env_flag("RECOMP_MTL_ZCLAMP_PIXEL", 1);
     Opt.clip_cull = env_flag("RECOMP_MTL_ZCULL", 1);
+    Opt.no_discard = env_flag("RECOMP_MTL_NO_DISCARD", 1);   /* draws that drop no pixel: a shader without discard */
+    Opt.plain_pixel = env_flag("RECOMP_MTL_PLAIN_PIXEL", 0); /* developer: one pixel text, every test at run time */
     Opt.poly_offset = env_flag("RECOMP_MTL_ZBIAS", 1);
     Opt.wdepth = env_flag("RECOMP_MTL_WDEPTH", 1);        /* the W-buffer: depth w / zmax (0: z / w) */
     Opt.no_alpha_one = env_flag("RECOMP_MTL_XALPHA", 1);   /* targets read through a no-alpha format: alpha 1 */
@@ -302,6 +304,8 @@ static struct {
 /* ---- statistics ---- */
 static struct {
     uint32_t draws, calls, appended, passes, blit_splits, depthless, cube_faces;
+    uint32_t may_discard, range_only;        /* draws that can drop a pixel; of them, only by the clip-range cull */
+    uint32_t range_partial;                  /* draws whose clip range is not exactly the depth buffer's */
     double load_mb, store_mb;
 } Stat;
 static struct {
@@ -2507,6 +2511,7 @@ static struct {
     uint32_t gen, start;
     uint64_t id;
     unsigned count;
+    unsigned q_one;                      /* xl_prog_q_one: the texture coordinates whose q it leaves at 1 */
 } g_vprog;                               /* the current vertex program's identity */
 
 static struct {
@@ -2596,9 +2601,9 @@ static void fill_pixel_params(XlPixelParams *pp, const uint32_t *regs, uint32_t 
     pp->fogc[1] = byte_unit(fog, 8);
     pp->fogc[2] = byte_unit(fog, 16);
     pp->fogc[3] = byte_unit(fog, 24);
-    pp->test[0] = regs[0x300 / 4] ? (float)regs[0x33C / 4] : (float)0x207;
+    pp->test[0] = (float)xl_alpha_func(regs);
     pp->test[1] = (float)(regs[0x340 / 4] & 0xFF);
-    if (Opt.clip_cull && ((regs[0x1D78 / 4] >> 4) & 0xF) == 0 && reg_float(regs, 0x398) > reg_float(regs, 0x394)) {
+    if (Opt.clip_cull && xl_clip_cull(regs)) {
         pp->test[2] = 1.0f;
         pp->zrange[0] = reg_float(regs, 0x394) / (float)zmax;
         pp->zrange[1] = reg_float(regs, 0x398) / (float)zmax;
@@ -2732,6 +2737,8 @@ static void draw_one(const Nv2aRawBatch *b)
     R.shown_target = ti;
     note_unemulated(regs);
 
+    zmax = ((regs[0x208 / 4] >> 4) & 0xF) == 1 ? 0xFFFFu : 0xFFFFFFu;
+
     /* program: the vertex program's identity changes with its generation or its start slot */
     xl_comb_capture(regs, &cs);
     if (Opt.bump_log)
@@ -2742,6 +2749,7 @@ static void draw_one(const Nv2aRawBatch *b)
             g_vprog.start = b->vp_start;
             g_vprog.count = xl_prog_length(b->vp_program, b->vp_start, b->vp_slots);
             g_vprog.id = g_vprog.count ? xl_prog_key(b->vp_program + b->vp_start, g_vprog.count) : 1;
+            g_vprog.q_one = xl_prog_q_one(b->vp_program + b->vp_start, g_vprog.count);
         }
         prog_id = g_vprog.id;
         prog_len = g_vprog.count;
@@ -2761,6 +2769,18 @@ static void draw_one(const Nv2aRawBatch *b)
         var |= XL_VAR_FOG;
     if (Opt.wdepth && di >= 0 && regs[0x30C / 4] && ((regs[0x290 / 4] >> 16) & 1)) {
         var |= XL_VAR_WDEPTH;
+    }
+    {
+        int cull = Opt.clip_cull && !(var & XL_VAR_WDEPTH);
+        unsigned drops = xl_discard_var(regs, cull ? zmax : 0);
+        Stat.may_discard += drops != 0;
+        Stat.range_only += drops && !xl_discard_var(regs, 0);
+        Stat.range_partial += cull && xl_clip_cull(regs) && !(drops & XL_VAR_CLIP_FULL);
+        if (Opt.plain_pixel)
+            var |= XL_VAR_PLAIN;
+        else
+            var |= (Opt.no_discard ? drops : XL_VAR_DISCARD) | xl_border_var(regs, &cs) |
+                   (b->xform == 2 ? xl_q_one_var(g_vprog.q_one, &cs) : 0);
     }
     prog = mp_program(&cs, prog_id, prog_len ? b->vp_program + b->vp_start : NULL, prog_len, var);
     if (!prog)
@@ -2840,7 +2860,6 @@ static void draw_one(const Nv2aRawBatch *b)
     g_in_draw_pass = 1;
     e = Enc.enc;
     t = &g_targets[ti];
-    zmax = ((regs[0x208 / 4] >> 4) & 0xF) == 1 ? 0xFFFFu : 0xFFFFFFu;
     apply_fixed_state(e, regs, di, cls, blending, t, zmax);
     t->version++;
     if ((__bridge void *)pso != Enc.pso) {
@@ -3945,6 +3964,9 @@ static void frame_logs(double now)
         fprintf(stderr, "[mtl] last %u frames: staging %u spare buffers, %u GPU flushes, %u dropped; shader waits "
                 "worst %.0f ms in a frame, %u draws skipped\n", n, Run.spills, Run.flushes, Run.dropped,
                 Run.worst_wait_ms, Run.skipped);
+        fprintf(stderr, "[mtl] per frame: %u draws may discard a pixel, %u of them only by the clip range; "
+                "%u with a clip range other than the full one\n", Stat.may_discard / n, Stat.range_only / n,
+                Stat.range_partial / n);
         memset(&Stat, 0, sizeof Stat);
         memset(&Run, 0, sizeof Run);
         since = R.frame;
