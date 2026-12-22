@@ -1,0 +1,122 @@
+[
+ {
+  "start": "0x0001B2F0",
+  "note": "begins right after a switch's byte table, which the linear sweep reads as code; three direct callers"
+ },
+ {
+  "start": "0x000127F0",
+  "note": "a function in a gap between bodies that no static pass reaches (stub audit)"
+ },
+ {
+  "start": "0x001DA68A",
+  "note": "a function in a gap between bodies that no static pass reaches (stub audit)"
+ },
+ {
+  "start": "0x001DDC01",
+  "note": "a function in a gap between bodies that no static pass reaches (stub audit)"
+ },
+ {
+  "start": "0x001DDC0F",
+  "note": "a function in a gap between bodies that no static pass reaches (stub audit)"
+ },
+ {
+  "start": "0x0027BA9A",
+  "note": "a function in a gap between bodies that no static pass reaches (stub audit)"
+ },
+ {
+  "start": "0x00117D30",
+  "note": "its address is pushed as an immediate (a callback)"
+ },
+ {
+  "start": "0x001DB93D",
+  "note": "its address is pushed as an immediate: the EA audio stream channel update, run by the 100 Hz service table"
+ },
+ {
+  "start": "0x001E0E70",
+  "note": "its address is pushed as an immediate (a callback)"
+ },
+ {
+  "start": "0x00034410",
+  "note": "its address is pushed as an immediate; begins after the previous function's ret"
+ },
+ {
+  "start": "0x000A11B0",
+  "note": "its address is pushed as an immediate; begins after the previous function's ret"
+ },
+ {
+  "start": "0x000DA900",
+  "note": "an indirect-call target seen at run time; begins after int3 padding"
+ },
+ {
+  "start": "0x00272D35",
+  "note": "an indirect-call target seen at run time; begins after a ret"
+ },
+ {
+  "start": "0x00273426",
+  "note": "an indirect-call target seen at run time; begins after a ret"
+ },
+ {
+  "start": "0x001EE939",
+  "note": "the 100 ms timer callback (pushed at 0x1EEA7A, jumps to 0x1F0D60); begins right after a ret 4, so the static pass folds it into the function before"
+ },
+ {
+  "start": "0x0023A4E0",
+  "note": "a callback pushed at 0x23AAD8; begins right after a ret 8"
+ },
+ {
+  "start": "0x00089960",
+  "note": "a callback pushed at 0x8B0DC; begins after int3 padding, behind switch-table data the sweep took for a function start"
+ },
+ {
+  "start": "0x00115580",
+  "note": "a callback pushed at 0x116F65; begins after int3 padding, behind table data the sweep took for a function start"
+ },
+ {
+  "start": "0x000ECE51",
+  "note": "the save-scan thread's routine, started after Start at the title (seen at run time)"
+ },
+ {
+  "start": "0x0027A301",
+  "note": "a thread routine called from the XAPI thread start 0xF738A; follows a call that does not return"
+ },
+ {
+  "start": "0x001D5C7F",
+  "note": "the worker job thread's routine (seen at run time)"
+ },
+ {
+  "start": "0x000D69A0",
+  "note": "an indirect-call target seen at run time"
+ },
+ {
+  "start": "0x001EE714",
+  "note": "an indirect-call target seen at run time"
+ },
+ {
+  "start": "0x00295BE0",
+  "note": "entry 0 of the D3D function table at 0x2A4878 (the D3D section's first function)"
+ },
+ {
+  "start": "0x00296430",
+  "note": "entry 1 of the D3D function table at 0x2A4878"
+ },
+ {
+  "start": "0x002972A0",
+  "note": "entry 23 of the D3D function table at 0x2A4878 (0x2A48D0)"
+ },
+ {
+  "start": "0x0027A456",
+  "note": "a C runtime tail (clear the try level, restore, ret 0x10) that 0x27A486 jumps into; inside the function before it"
+ },
+ {
+  "start": "0x0027BB54",
+  "note": "a C runtime x87 tail (or cl,cl; ret) that 0x27BB3A jumps into; inside the function before it"
+ },
+ {
+  "start": "0x0027BCB1",
+  "note": "a C runtime x87 tail (the exponent check of a double) that 0x27BC89 jumps into; inside the function before it"
+ },
+ {
+  "start": "0x0027BCEE",
+  "note": "the zero/denormal path of the same C runtime x87 check; 0x27BC9D jumps to it past the 0x27BCB1 split"
+ }
+]

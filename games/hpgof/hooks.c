@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt).
+ *
+ * hooks.c -- Harry Potter and the Goblet of Fire's overrides of lifted functions. engine/tools/regen.sh passes this
+ * file to the lifter: a `void sub_XXXXXXXX(void)` here replaces the lifted function, `extern void
+ * sub_XXXXXXXX_gen(void);` keeps the lifted body under that name so a wrapper can call it. */
+#define RECOMP_GENERATED_CODE 1   /* the register names (eax, esp, ...) */
+#include "recomp_funcs.h"
+#include "xdk/xdk_hooks.h"
+
+/* ---- XDK library (bodies in engine/src/xdk) ----------------------------------------------------------------------
+ * The title is built with XDK 5849, the version the bodies were written for. Each address was found with
+ * tools/sigmatch.py from the FlatOut XBE (5849; one match each) and compared instruction by instruction with
+ * FlatOut's, absolute addresses masked: the same code (2026-12-22). The C runtime's memmove is linked twice (0x276A70,
+ * called directly; 0x279710, reached through the CPU-dispatch pointer at 0x329D80). The AC'97 reset's return offsets
+ * were read at its calls: lock 0x2B1BCA (+0x14), re-arm 0x2B1C1D (+0x67), unlock 0x2B1C25 (+0x6F). */
+extern void sub_0029A840_gen(void);   /* D3D: wait for a fence (D3D_BlockOnTime) */
+extern void sub_002A2190_gen(void);   /* D3D: vblank handler */
+extern void sub_002A2700_gen(void);   /* D3D: PGRAPH software-method handler */
+extern void sub_002A01D6_gen(void);   /* D3D: load the DAC palette (SetGammaRamp 0x297FA0 and the vblank's deferred load) */
+extern void sub_002AC1C2_gen(void);   /* DirectSound: post a command to the DSP */
+
+static const XdkAddrs k_xdk = {
+    .d3d_device_ptr = 0x002A6CC8u,
+    .ac97_nabm_table = 0x002B2808u,
+    .ds_lock = sub_002A9D30,
+    .ds_unlock = sub_002A9D52,
+    .ac97_rearm = sub_002B19C5,
+    .ac97_reset_va = 0x002B1BBBu,
+    .ac97_ret_lock = 0x14, .ac97_ret_rearm = 0x67, .ac97_ret_unlock = 0x6F,
+};
+
+void sub_00276A70(void) { xdk_memmove_cdecl(); }   /* the C runtime's memmove (memcpy is the same code) */
+void sub_00279710(void) { xdk_memmove_cdecl(); }   /* its second copy */
+void sub_0029A840(void) { xdk_d3d_fence(&k_xdk, sub_0029A840_gen); }
+void sub_002A2190(void) { xdk_d3d_vblank(sub_002A2190_gen); }
+void sub_002A2700(void) { xdk_d3d_pgraph(sub_002A2700_gen); }
+void sub_002A01D6(void) { xdk_d3d_dac_palette(sub_002A01D6_gen); }
+void sub_002AC1C2(void) { xdk_dsound_dsp_post(sub_002AC1C2_gen); }
+void sub_002B1BBB(void) { xdk_ac97_reset(&k_xdk); }
+
+/* ---- the TV's shape ------------------------------------------------------------------------------------------------
+ * XGetVideoFlags (no arguments; its only caller is 0xA3EE7): the title is told it has a 4:3 TV. Its own 16:9 mode
+ * only asks D3D for a widescreen display and draws the same 4:3 view, which a 16:9 screen then stretches (shots at
+ * the title, 2026-12-22); the Picture row widens the view in the renderer instead (later phase). */
+extern void sub_000F4929_gen(void);
+void sub_000F4929(void)
+{
+    sub_000F4929_gen();
+    eax &= ~0x01u;
+}
+
+/* Guest addresses the game's own C code answers for indirect calls (none). */
+recomp_func_t recomp_lookup_manual(uint32_t va)
+{
+    (void)va;
+    return (recomp_func_t)0;
+}

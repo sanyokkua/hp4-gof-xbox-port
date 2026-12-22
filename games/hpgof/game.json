@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "hpgof",
+  "title": "Harry Potter Goblet of Fire",
+  "disc": "Harry Potter and the Goblet of Fire (USA)",
+  "prefix": "HPGOF",
+  "bundle_id": "io.github.sanyokkua.hpgof",
+  "ready": false,
+  "not_ready_message": "The Goblet of Fire 0.2 build is not finished yet.",
+  "xbe": {
+    "title_id": "0x45410077",
+    "sections": [
+      [".text", 2632484, "12800aef5f1b2e0774d37da53882a90ab790da0d"],
+      ["XGRPH", 8340, "34f1b516ccf3d0d49d8ec61decd11f8d56729aa3"],
+      ["D3D", 65584, "d07bd5d6ecfbbe31ee4bae131dc81e67b556a4fa"],
+      ["D3DX", 1512, "950158fc2e74f51c10036cf1ca654f2cd0f1ca7b"],
+      ["DSOUND", 37220, "04d63f4d9742c1428c444339039bba209d8b9666"],
+      ["XPP", 31920, "06e59ac20ebd3e87349d60200d1b43b17a104d46"],
+      [".rdata", 307096, "51b6fab56a7ba4d989dc269cdb71edb723e6afac"],
+      [".data", 208000, "00fafca23ea9ea93a538d1182c270cabb93191f9"],
+      ["DOLBY", 29036, "c8c9142dccbd31bdca9a2d94e0acc47c2048d615"],
+      ["$$XTINFO", 772, "ae3480e865504c26c15542b14ec30161a3fb52e2"],
+      ["$$XTIMAGE", 10240, "6cf5f87ca6e288587bdd34e0103b55c191403c71"],
+      ["$$XSIMAGE", 4096, "fffc316616ffab8f51ca64e5040260545cde296e"],
+      [".XTLID", 1304, "b97566756ba60889771a30bd4562295414b243a9"]
+    ]
+  },
+  "copy": [
+    "default.xbe",
+    "data.big",
+    "movies.big",
+    "music.big",
+    "speech.big"
+  ],
+  "space_needed_mb": 1600
+}
