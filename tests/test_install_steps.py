@@ -267,6 +267,30 @@ class OldLayout(Base):
         r = subprocess.run(["/bin/bash", script, "0.1.5"], env=env, capture_output=True, text=True)
         return r.returncode, r.stdout.splitlines()
 
+    def test_settings_the_new_app_wrote_after_a_failed_migration_do_not_hide_the_old_ones(self):
+        """The swapped app may write settings.ini on quit before the retry: the retry reads the copy taken before the
+        swap (player/settings.ini.v01), which goes only after the settings moved."""
+        player = os.path.join(self.root, "player")
+        ini = os.path.join(player, "settings.ini")
+        write(ini, "scale=150\npicture=fill\n")
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "new.txt"), "n")
+        os.makedirs(os.path.dirname(self.env["PORT_APP"]))
+        blocker = ini + ".migrate.tmp"
+        os.makedirs(blocker)                              # the settings move fails: its new file cannot be written
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(self.root, "migrate.pending")))
+        self.assertEqual(read(ini + ".v01"), "scale=150\npicture=fill\n")
+        write(ini, "; Harry Potter Sorcerer's Stone\nHP1_SCALE=800\n")   # the new app quits and writes its settings
+        os.rmdir(blocker)
+        write(os.path.join(self.env["PORT_WORK"], "app.new", "new.txt"), "n")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("HP1_SCALE=200", read(ini))         # 0.1.x scale=150, not the new app's 800
+        self.assertIn("RECOMP_SCREEN=screen", read(ini))
+        self.assertFalse(os.path.exists(ini + ".v01"))
+        self.assertFalse(os.path.exists(os.path.join(self.root, "migrate.pending")))
+
     def test_an_unreadable_save_folder_is_a_failure(self):
         udata = os.path.join(self.env["PORT_DATA"], "UDATA")
         write(os.path.join(udata, "45410037", "s.sav"), "s")
@@ -391,6 +415,42 @@ class Migration(Base):
         write(self.root, "a file where the player folder goes")
         rc, out = bash("step_finish", self.env)
         self.assert_stopped_before_the_swap(rc, out, "migrate.pending")
+
+    def test_a_mark_that_is_a_folder_or_unreadable_stops_before_the_swap(self):
+        self.hook('echo "LOG migrated"\n')
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        os.makedirs(self.mark)
+        rc, out = bash("step_finish", self.env)
+        self.assert_stopped_before_the_swap(rc, out, "migrate.pending")
+        os.rmdir(self.mark)
+        write(self.mark, "0.1.5\n")
+        os.chmod(self.mark, 0)
+        self.addCleanup(lambda: os.path.exists(self.mark) and os.chmod(self.mark, 0o644))
+        if os.access(self.mark, os.R_OK):
+            self.skipTest("running as root")
+        rc, out = bash("step_finish", self.env)
+        self.assert_stopped_before_the_swap(rc, out, "migrate.pending")
+
+    def test_a_mark_that_does_not_read_back_as_written_stops_before_the_swap(self):
+        self.hook('echo "LOG migrated"\n')
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        rc, out = bash('mv() { command mv "$@" && printf "9.9\\n" > "$2"; }; step_finish', self.env)
+        self.assert_stopped_before_the_swap(rc, out, "migrate.pending")
+
+    def test_the_games_before_swap_script_runs_before_the_swap_and_its_failure_stops_there(self):
+        self.hook('echo "LOG migrated"\n')
+        before = os.path.join(self.kit, "games", "gx", "installer", "before_swap.sh")
+        write(before, 'echo "LOG before $1 in $PLAYER_ROOT"\n')
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        rc, out = bash('swap_app() { echo "LOG swap"; }; step_finish', self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out, ["LOG before 0.1.5 in " + self.root, "LOG swap", "LOG migrated"])
+        write(before, "exit 1\n")
+        rc, out = bash("step_finish", self.env)
+        self.assert_stopped_before_the_swap(rc, out, "earlier version")
 
     def test_an_unreadable_old_version_stops_before_the_swap(self):
         self.hook('echo "LOG migrated from $1"\n')

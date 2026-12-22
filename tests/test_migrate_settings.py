@@ -103,6 +103,22 @@ class Migrate(unittest.TestCase):
         with open(self.ini, "w") as f:
             f.write(text)
 
+    def test_the_copy_before_the_swap_is_taken_once_read_by_the_move_and_then_deleted(self):
+        copy = self.ini + ".v01"
+        self.write(OLD_CHANGED)
+        snap = ["/usr/bin/python3", "-IB", TOOL, "--snapshot", self.player]
+        self.assertEqual(subprocess.run(snap).returncode, 0)
+        self.write("; Harry Potter Sorcerer's Stone\nHP1_SCALE=800\n")       # the new app's file
+        self.assertEqual(subprocess.run(snap).returncode, 0)                  # an earlier copy is kept
+        self.assertEqual(read(copy), OLD_CHANGED)
+        self.run_tool()
+        self.assertNotIn("HP1_SCALE=800", read(self.ini))
+        self.assertEqual(read(self.backup), OLD_CHANGED)
+        self.assertFalse(os.path.exists(copy))
+        self.assertEqual(subprocess.run(snap).returncode, 0)                  # a later install: copy of the 0.2 file
+        self.assertEqual(self.run_tool(), [])                                 # nothing to move; the copy goes
+        self.assertFalse(os.path.exists(copy))
+
     def test_moves_once_and_keeps_a_backup(self):
         self.write(OLD_CHANGED + "frame_rate=60\n")
         out = self.run_tool()

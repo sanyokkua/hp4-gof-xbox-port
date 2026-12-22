@@ -72,8 +72,11 @@ work). The app shows the screens, keeps the manifest, and rolls back exactly wha
    The files themselves move in the game's own `games/<id>/installer/migrate.sh` (shipped as `kit/games/<id>/installer/`):
    this repo's `install_steps.sh` runs it after the app swap with the replaced app's version, behind a pending mark
    (`<player folder>/migrate.pending`) written before the swap and removed only after the script exits 0, so a failed
-   or cut-short migration is retried by the next install. The shared script holds no game's layout. Remove with
-   "delete saves" ticked also deletes the mark.
+   or cut-short migration is retried by the next install. The mark is read back before the swap; one that cannot be
+   written, read or verified stops the install there. An optional `games/<id>/installer/before_swap.sh` runs after the
+   mark and before the swap (HP1 copies its legacy `settings.ini` to `settings.ini.v01` there, so a retry is not fooled
+   by settings the new app wrote on quit); its failure stops the install before the swap. The shared script holds no
+   game's layout. Remove with "delete saves" ticked also deletes the mark.
 - Remove (any install) deletes what the record lists, and the player folder's `cache/`. With "delete saves" ticked it
   also deletes the saves folder and `player/` (settings). Both are written by the game after the install, so they are
   never in the record; their names are fixed. Logs and any other file in the player folder stay.

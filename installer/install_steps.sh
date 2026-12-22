@@ -189,8 +189,17 @@ player_root() {
 # and it is removed only after the migration succeeded: a run that fails, or that ends between the swap and the
 # migration, is retried by the next install with the version it first marked (the swap has put the new app in place
 # by then). A failure is only logged; nothing here is announced (saves and settings are kept on Remove).
+# A game may also have games/<id>/installer/before_swap.sh, run the same way (same variables, the marked version) after
+# the mark and before the swap, e.g. to copy files the new app would write over on quit before a retry: its failure
+# ends the install there, nothing swapped.
 MIGRATE_MARK="migrate.pending"
 migration_script() { printf '%s\n' "$PORT_KIT/games/$GAME/installer/migrate.sh"; }
+
+migration_env() {   # <player folder> <command...>: a game's migration script, with the variables it is given
+  local root="$1"; shift
+  PLAYER_ROOT="$root" PORT_DATA="$PORT_DATA" PORT_SAVES="$PORT_SAVES" PORT_APP="$PORT_APP" PORT_LOGS="${PORT_LOGS:-}" \
+    PORT_KIT="$PORT_KIT" "$@"
+}
 
 # The version of an installed app ("" when there is none or its Info.plist has no version); 1 when the Info.plist is
 # there but cannot be read.
@@ -200,15 +209,25 @@ app_version() {
   /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
-# Before the swap; an earlier run's mark is kept, with its version. A mark that cannot be written ends the install here
-# (nothing swapped, the installer rolls back): without it a failed migration would never be tried again.
+# Before the swap; an earlier run's mark is kept, with its version. A mark that cannot be written and read back as
+# written, or an earlier one that cannot be read, ends the install here (nothing swapped, the installer rolls back):
+# without it a failed migration would never be tried again. Then the game's before_swap.sh, if any.
 mark_migration() {     # <old version>
-  local root
+  local root m version before
   [ -f "$(migration_script)" ] || return 0
   root="$(player_root)" || return 0
-  [ -f "$root/$MIGRATE_MARK" ] && return 0
-  { mkdir -p "$root" && printf '%s\n' "$1" > "$root/$MIGRATE_MARK.tmp" && mv "$root/$MIGRATE_MARK.tmp" "$root/$MIGRATE_MARK"; } 2>/dev/null ||
-    fail "Could not write $root/$MIGRATE_MARK (needed to move the earlier version's files safely). Check that the folder can be written, then press Try again."
+  m="$root/$MIGRATE_MARK"
+  if [ -e "$m" ] || [ -L "$m" ]; then
+    [ -f "$m" ] && [ -r "$m" ] && version="$(cat "$m" 2>/dev/null)" ||
+      fail "$m cannot be read (it should be a file holding the earlier version, needed to move that version's files safely). Check that it is a readable file, then press Try again."
+  else
+    { mkdir -p "$root" && printf '%s\n' "$1" > "$m.tmp" && mv "$m.tmp" "$m"; } 2>/dev/null &&
+      version="$(cat "$m" 2>/dev/null)" && [ "$version" = "$1" ] ||
+      fail "Could not write $m (needed to move the earlier version's files safely). Check that the folder can be written, then press Try again."
+  fi
+  before="$PORT_KIT/games/$GAME/installer/before_swap.sh"
+  [ ! -f "$before" ] || migration_env "$root" bash "$before" "$version" ||
+    fail "The earlier version's files could not be prepared for the update (see the log). Nothing was changed; press Try again."
 }
 
 migrate_old_layout() {     # <old version>
@@ -217,7 +236,7 @@ migrate_old_layout() {     # <old version>
   [ -f "$script" ] || return 0
   root="$(player_root)" || root=""
   [ -n "$root" ] && [ -f "$root/$MIGRATE_MARK" ] && version="$(cat "$root/$MIGRATE_MARK")"
-  if PLAYER_ROOT="$root" PORT_DATA="$PORT_DATA" PORT_SAVES="$PORT_SAVES" PORT_APP="$PORT_APP" PORT_LOGS="${PORT_LOGS:-}"        PORT_KIT="$PORT_KIT" bash "$script" "$version"; then
+  if migration_env "$root" bash "$script" "$version"; then
     [ -z "$root" ] || rm -f "$root/$MIGRATE_MARK"
   else
     echo "LOG Some files of the earlier version were not moved; the next install or rebuild tries again."
