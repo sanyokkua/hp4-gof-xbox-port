@@ -129,19 +129,26 @@ class LiftStamp(unittest.TestCase):
 
     def translate(self, fail=""):
         # the lifter's tools are faked: each call is logged; tools.recomp writes two C files, or fails when asked to
-        fake = ('lift_py() { echo "$2" >> "%s"; [ "$2" != "%s" ] || return 1; [ "$2" = tools.recomp ] || return 0; '
+        fake = ('lift_py() { echo "$2" >> "%s"; [ "$2" != "%s" ] || return 1; '
+                '[ "$2" != tools.disasm ] || printf "%%s\\n" "$@" > "%s.disasm"; [ "$2" = tools.recomp ] || return 0; '
                 'printf "%%s\\n" "$@" > "%s.args"; '
                 'local g; while [ $# -gt 0 ]; do [ "$1" = --gen-dir ] && g="$2"; shift; done; '
-                'echo a > "$g/recomp_0000.c"; echo d > "$g/recomp_dispatch.c"; }; ') % (self.calls, fail or "-", self.calls)
+                'echo a > "$g/recomp_0000.c"; echo d > "$g/recomp_dispatch.c"; }; ') % (self.calls, fail or "-", self.calls, self.calls)
         code, out = bash(fake + 'translate "%s" g1 "%s" "%s"' % (self.kit, self.xbe, self.work))
         calls = open(self.calls).read().split() if os.path.exists(self.calls) else []
         if os.path.exists(self.calls):
             os.remove(self.calls)
-        args = self.calls + ".args"
-        self.recomp_args = open(args).read().splitlines() if os.path.exists(args) else []
-        if os.path.exists(args):
-            os.remove(args)
+        self.recomp_args, self.disasm_args = self.taken(".args"), self.taken(".disasm")
         return code, out, calls
+
+    def taken(self, suffix):
+        path = self.calls + suffix
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            args = f.read().splitlines()
+        os.remove(path)
+        return args
 
     def done(self):
         path = os.path.join(self.work, "gen", ".done")
@@ -161,6 +168,14 @@ class LiftStamp(unittest.TestCase):
         self.assertEqual(os.path.realpath(self.recomp_args[i + 1]),
                          os.path.realpath(os.path.join(self.kit, "games/g1/lift/icall_caller_pop.json")))
         self.assertIn("--sse-fz", self.recomp_args)
+
+    def test_the_disassembler_gets_the_own_body_setting_as_regen_does(self):
+        self.translate()
+        self.assertIn("--seed-functions", self.disasm_args)
+        self.assertNotIn("--table-entry-own-body", self.disasm_args)
+        self.write("games/g1/lift/lift.env", 'GAME_NAME="G"\nTABLE_ENTRY_OWN_BODY=1\n')
+        self.assertEqual(self.translate()[0], 0)
+        self.assertIn("--table-entry-own-body", self.disasm_args)
 
     def test_the_stamp_follows_every_lift_input(self):
         first = self.stamp()

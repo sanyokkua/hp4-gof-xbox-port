@@ -106,8 +106,12 @@ class FunctionDetector:
     """
 
     def __init__(self, engine: DisasmEngine, image: BinaryImage,
-                 xrefs: XRefTracker, labels: LabelManager):
+                 xrefs: XRefTracker, labels: LabelManager,
+                 table_entry_own_body: bool = False):
         self.engine = engine
+        # Give an entry that only a data table names, in a gap between two
+        # functions, the body measured from it (_pass_data_ptr_targets).
+        self.table_entry_own_body = table_entry_own_body
         self.image = image
         self.xrefs = xrefs
         self.labels = labels
@@ -1090,13 +1094,19 @@ class FunctionDetector:
                 first = self.engine.instructions[target]
                 if first.mnemonic.lower() in ("int3", "nop"):
                     continue
-                if not self.engine.probes_as_function_body(target,
-                                                           max_insns=64):
+                # A body of its own may be long before its first ret or jmp,
+                # so with that setting only decoding decides, not length.
+                walk = {} if self.table_entry_own_body else {"max_insns": 64}
+                if not self.engine.probes_as_function_body(target, **walk):
                     continue
                 i = bisect.bisect_right(starts, target)
                 sec = self.image.get_section_at_va(target)
                 end = starts[i] if i < len(starts) else section_end.get(
                     sec.name if sec else "", target + 4)
+                # Otherwise the entry runs to the next detected function: in a
+                # gap full of such entries each gets all the ones after it.
+                if self.table_entry_own_body:
+                    end = self._find_function_end(target, end, end)
             if end <= target:
                 continue
             self._alias_entries[target] = end

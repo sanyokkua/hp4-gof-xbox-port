@@ -87,6 +87,16 @@ def main():
              "machine-generated ones stay separate files rather than being merged "
              "into each other.",
     )
+    parser.add_argument(
+        "--table-entry-own-body",
+        action="store_true",
+        help="An entry that only a data table names, in a gap between two "
+             "functions, ends where its own body ends, and may be any length "
+             "(lift.env TABLE_ENTRY_OWN_BODY=1). For a title with thousands of "
+             "such entries in one gap, such as static initialisers. Off: it "
+             "runs to the next function, and only one that reaches a ret or a "
+             "jmp within 64 instructions counts.",
+    )
 
     args = parser.parse_args()
 
@@ -119,6 +129,7 @@ def main():
             seed_functions=seed_funcs,
             forced_seeds=forced,
             observed_seeds=observed,
+            table_entry_own_body=args.table_entry_own_body,
         )
         success = disassembler.run()
         sys.exit(0 if success else 1)

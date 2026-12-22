@@ -26,6 +26,7 @@ SCRIPTS = ("tools/build_release.sh", "tools/make_dmg.sh", "engine/tools/regen.sh
 # with EDIT_DURING_LIFT set it edits that file first (an editor saving while the lift runs).
 FAKE_PY = r'''#!/bin/bash
 echo "${2:-$1}" >> "$CALLS"
+[ "$2" != tools.disasm ] || echo "$*" > "$CALLS.disasm"
 if [ "$2" = tools.recomp ]; then
   [ -z "${EDIT_DURING_LIFT:-}" ] || echo "edited" >> "$EDIT_DURING_LIFT"
   sleep "${LIFT_SECONDS:-0}"
@@ -275,6 +276,15 @@ class Relift(unittest.TestCase):
         lift_only(EDIT_DURING_LIFT=os.path.join(self.root, "games/g1/lift.env"))   # edited while it ran, then put back
         self.write("games/g1/lift.env", lift_env)
         self.assertEqual(self.build()[:2], (0, True))
+
+    def test_regen_passes_the_own_body_setting_of_lift_env_to_the_disassembler(self):
+        def disasm():
+            self.assertEqual(self.build(TABLE_ENTRY_OWN_BODY="1")[:2], (0, True))    # the environment does not set it
+            with open(self.calls + ".disasm") as f:
+                return f.read().split()
+        self.assertNotIn("--table-entry-own-body", disasm())
+        self.append("games/g1/lift.env", "TABLE_ENTRY_OWN_BODY=1\n")
+        self.assertIn("--table-entry-own-body", disasm())
 
     def dmg_tree(self):
         """What make_dmg.sh checks first: a committed tree with one ready game."""

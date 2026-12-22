@@ -6,7 +6,8 @@
 #
 # Inputs (games/<id>/): seed_functions.json (entry points the static pass cannot see), hooks.c (the one file of
 # overrides the lifter scans), lift.env (GAME_NAME, MMIO_SECTIONS, optional SSE_FZ=1: apply MXCSR.FZ to the SSE
-# add/sub/mul/div, for a title that sets it; the run log says so), and optionally icall_caller_pop.json (indirect
+# add/sub/mul/div, for a title that sets it; the run log says so; optional TABLE_ENTRY_OWN_BODY=1: a function that only
+# a data table names ends at its own end, not at the next known function), and optionally icall_caller_pop.json (indirect
 # call sites verified to have the caller pop the arguments: a skipped call there pops only its return address;
 # {"xbe_sha1": <sha1 of the XBE they were checked against>, "sites": [...]}, refused for another XBE).
 # Environment:
@@ -55,6 +56,7 @@ else
     drop_old_stamp
 fi
 # lift.env is read under the lock and after the stamp: an edit before this is in both, one after it fails the check
+TABLE_ENTRY_OWN_BODY=0
 # shellcheck source=/dev/null
 . "$GAMEDIR/lift.env"
 
@@ -63,7 +65,10 @@ if [ "${LIFT_ONLY:-0}" != "1" ]; then
     ANALYSIS="$TK/tools/disasm/output/$(basename "${XBE%.*}")_analysis.json"
     mkdir -p "$(dirname "$ANALYSIS")"
     "$PY" -m tools.xbe_parser "$XBE" --json "$ANALYSIS" --quiet
-    "$PY" -m tools.disasm "$XBE" --seed-functions "$GAMEDIR/seed_functions.json" --analysis-json "$ANALYSIS"
+    DISASM_OPTS=()
+    [ "$TABLE_ENTRY_OWN_BODY" = "1" ] && DISASM_OPTS=(--table-entry-own-body)
+    "$PY" -m tools.disasm "$XBE" --seed-functions "$GAMEDIR/seed_functions.json" --analysis-json "$ANALYSIS" \
+        ${DISASM_OPTS[@]+"${DISASM_OPTS[@]}"}
     "$PY" -m tools.func_id "$XBE"
     "$PY" -m tools.abi_analysis "$XBE"
     echo "$ID" > "$TK/tools/disasm/output/.game"

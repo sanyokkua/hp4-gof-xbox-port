@@ -40,7 +40,8 @@ class Disassembler:
                  extra_sections: Optional[list] = None,
                  seed_functions: Optional[list] = None,
                  forced_seeds: Optional[set] = None,
-                 observed_seeds: Optional[set] = None):
+                 observed_seeds: Optional[set] = None,
+                 table_entry_own_body: bool = False):
         self.xbe_path = xbe_path
         self.analysis_json = analysis_json
         self.output_dir = output_dir or config.DEFAULT_OUTPUT_DIR
@@ -54,6 +55,7 @@ class Disassembler:
         # taken even inside a decoded instruction (_place_seed).
         self.forced_seeds = set(forced_seeds or ())
         self.observed_seeds = set(observed_seeds or ())
+        self.table_entry_own_body = table_entry_own_body
 
         # Components (initialized during run)
         self.image: Optional[BinaryImage] = None
@@ -119,7 +121,8 @@ class Disassembler:
             if json_path and cache.is_valid(self.xbe_path, json_path,
                                              self.text_only,
                                              self.extra_sections,
-                                             self._seed_key()):
+                                             self._seed_key(),
+                                             self.table_entry_own_body):
                 last_time = cache.get_last_run_time()
                 print(f"Cache hit - results unchanged (last run: "
                       f"{last_time:.1f}s)")
@@ -205,7 +208,8 @@ class Disassembler:
         if self.verbose:
             print("\nPhase 5: Detecting functions...")
         self.func_detector = FunctionDetector(
-            self.engine, self.image, self.xrefs, self.labels)
+            self.engine, self.image, self.xrefs, self.labels,
+            table_entry_own_body=self.table_entry_own_body)
 
         # Add seed functions from vtable scanner or other sources
         if self.seed_functions:
@@ -270,7 +274,8 @@ class Disassembler:
             json_path = self._find_analysis_json()
             if json_path:
                 cache.save(self.xbe_path, json_path, self.text_only, elapsed,
-                           self.extra_sections, self._seed_key())
+                           self.extra_sections, self._seed_key(),
+                           self.table_entry_own_body)
 
             if self.verbose:
                 print(f"\n  Output written to {self.output_dir}/")

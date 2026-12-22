@@ -88,11 +88,11 @@ lift_status() {
     }'
 }
 
-# GAME_NAME, MMIO_SECTIONS and SSE_FZ of the game, from the lift.env that engine/tools/regen.sh reads too.
+# The game's GAME_NAME, MMIO_SECTIONS, SSE_FZ and TABLE_ENTRY_OWN_BODY: the lift.env engine/tools/regen.sh reads too.
 load_lift_env() {
   local env="$1/games/$2/lift/lift.env"
   [ -f "$env" ] || die "The kit has no lift settings for the game $2."
-  GAME_NAME="" MMIO_SECTIONS="" SSE_FZ=0
+  GAME_NAME="" MMIO_SECTIONS="" SSE_FZ=0 TABLE_ENTRY_OWN_BODY=0
   # shellcheck source=/dev/null
   . "$env"
   [ -n "$GAME_NAME" ] || die "The lift settings of the game $2 name no game."
@@ -138,15 +138,17 @@ translate() {
     LIFT_KIT="$kit"; LIFT_WORK="$work"
     local lift="$kit/games/$game/lift" analysis="$work/tk/tools/disasm/output/default_analysis.json"
     # the per-game lift options, as engine/tools/regen.sh passes them
-    local opts=()
+    local opts=() disasm_opts=()
     [ -f "$lift/icall_caller_pop.json" ] && opts=(--icall-caller-pop "$lift/icall_caller_pop.json")
     [ "${SSE_FZ:-0}" = "1" ] && opts+=(--sse-fz)
+    [ "$TABLE_ENTRY_OWN_BODY" = "1" ] && disasm_opts=(--table-entry-own-body)
     mkdir -p "$(dirname "$analysis")"
     cd "$work/tk" || die "The work folder could not be entered."
     phase "Reading the game's program" other 1 3 \
         lift_py -m tools.xbe_parser "$xbe" --json "$analysis" --quiet &&
     phase "Disassembling the game's program" disasm 3 25 \
-        lift_py -m tools.disasm "$xbe" --seed-functions "$lift/seed_functions.json" --analysis-json "$analysis" -v &&
+        lift_py -m tools.disasm "$xbe" --seed-functions "$lift/seed_functions.json" --analysis-json "$analysis" \
+          ${disasm_opts[@]+"${disasm_opts[@]}"} -v &&
     phase "Identifying the functions" other 25 28 lift_py -m tools.func_id "$xbe" &&
     phase "Analysing the calling conventions" other 28 30 lift_py -m tools.abi_analysis "$xbe" &&
     phase "Translating the game's functions" recomp 30 99 \
