@@ -30,6 +30,32 @@ class StartRule(unittest.TestCase):
         self.assertFalse(immscan.follows_end(b""))
         self.assertFalse(immscan.follows_end(None))
 
+    def test_short_prefix_at_a_section_start(self):
+        secs = [("TEXT", 0x1000, 8, b"\xc3\x55\x8b\xec\x5d\xc3\xcc\x55")]
+        self.assertEqual(immscan.before(secs, 0x1001), b"\xc3")      # only one byte of the section precedes it
+        self.assertEqual(immscan.before(secs, 0x1000), b"")
+        self.assertEqual(immscan.before(secs, 0x1007), b"\x5d\xc3\xcc")
+        self.assertTrue(immscan.follows_end(immscan.before(secs, 0x1001)))
+        self.assertTrue(immscan.follows_end(b"\x90\xcc"))
+        self.assertFalse(immscan.follows_end(b"\x04\x00"))         # a cut-off ret N cannot be told
+
+
+@unittest.skipIf(immscan is None, "needs capstone")
+class RetNDecode(unittest.TestCase):
+    # 0x1000 f: push ebp; mov eax, 0x0004C200 (b8 00 c2 04 00: c2 04 00 is its tail); ret 4 at 0x1006; then 0x1009
+    CODE = bytes.fromhex("55" "b800c20400" "c20400" "55" "c3")
+    SECS = [("TEXT", 0x1000, len(CODE), CODE)]
+    FUNCS = [(0x1000, 0x100B)]
+
+    def test_ret_n_tail_of_a_longer_instruction_is_skipped(self):
+        self.assertFalse(immscan.ret_n_ends_at(self.SECS, self.FUNCS, 0x1006))
+
+    def test_decoded_ret_n_counts(self):
+        self.assertTrue(immscan.ret_n_ends_at(self.SECS, self.FUNCS, 0x1009))
+
+    def test_outside_lifted_functions_it_is_a_byte_heuristic(self):
+        self.assertTrue(immscan.ret_n_ends_at(self.SECS, [], 0x1006))
+
 
 if __name__ == "__main__":
     unittest.main()

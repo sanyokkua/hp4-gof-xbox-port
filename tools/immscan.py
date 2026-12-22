@@ -6,15 +6,40 @@ Also lists every `push func; push name` pair (a script engine's C function regis
 `lua_register`) whose function is no function start, whatever the byte before it: FlatOut's Settings `__newindex`
 followed a jump table, so the padding rule missed it, and every Options change failed as an ICALL miss.
 A hit can be a string kept in a library code section (FlatOut: 0x1C8B04, a printf argument): look before seeding.
+A `ret N` before a target inside a lifted function must be an instruction of that function's linear decode (c2 xx xx
+can be the tail of a longer one); before a target in no lifted function it is a byte heuristic, as int3/ret are.
 Usage: tools/immscan.py [repo root, default this one]."""
 import sys, os, json, struct, re, bisect
 sys.path.insert(0,os.path.dirname(__file__)); from sigmatch import load, read
+from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+
+
+def before(secs, a, n=3):
+    """Up to n bytes before a, from the section a is in (fewer at its start)."""
+    for nm, v, vs, b in secs:
+        if v <= a <= v + len(b):
+            lo = max(v, a - n)
+            return b[lo - v:a - v]
+    return b""
 
 
 def follows_end(p):
-    """p: the 3 bytes before a target. A function can start after int3 padding, a ret, or a ret N (c2 xx xx: a
-    thiscall/stdcall body's end; HP4 GoF's timer callback 0x1EE939 follows a `ret 4`)."""
-    return bool(p) and len(p) == 3 and (p[2] in (0xcc, 0xc3) or p[0] == 0xc2)
+    """p: the (up to) 3 bytes before a target. A function can start after int3 padding, a ret, or a ret N (c2 xx xx:
+    a thiscall/stdcall body's end; HP4 GoF's timer callback 0x1EE939 follows a `ret 4`)."""
+    return bool(p) and (p[-1] in (0xcc, 0xc3) or (len(p) == 3 and p[0] == 0xc2))
+
+
+def ret_n_ends_at(secs, rng, a, md=Cs(CS_ARCH_X86, CS_MODE_32)):
+    """For a target after c2 xx xx: inside a lifted function, true only if that function's linear decode (from its
+    start, as the lifter decodes it) has a `ret N` ending at a; in no lifted function, true (a byte heuristic)."""
+    i = bisect.bisect_right([r[0] for r in rng], a) - 1
+    if i < 0 or not rng[i][0] < a < rng[i][1]:
+        return True
+    start = rng[i][0]
+    for x in md.disasm(read(secs, start, a - start) or b"", start):
+        if x.address + x.size == a:
+            return x.mnemonic == "ret" and x.size == 3
+    return False
 
 
 def main():
@@ -33,7 +58,8 @@ def main():
             if not incode(a): continue
             tot+=1
             if a in starts: continue
-            if follows_end(read(secs,a-3,3)):
+            p=before(secs,a)
+            if follows_end(p) and (p[-1] in (0xcc,0xc3) or ret_n_ends_at(secs,rng,a)):
                 out.setdefault(a,[]).append(v+m.start())
     print('imm refs to code',tot)
     for a in sorted(out): 
