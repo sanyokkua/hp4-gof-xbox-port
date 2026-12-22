@@ -164,7 +164,8 @@ step_finish() {
   find "$PORT_WORK" -mindepth 1 -maxdepth 1 ! -name app.new -exec rm -rf {} +
   [ -d "$PORT_WORK/app.new" ] || fail "The new app was not built."
   local old_version
-  old_version="$(app_version "$PORT_APP")"
+  old_version="$(app_version "$PORT_APP")" ||
+    fail "The installed app's version could not be read ($PORT_APP/Contents/Info.plist is damaged). Nothing was changed."
   mark_migration "$old_version"   # before the swap: a migration that fails or is cut short after it is tried again
   swap_app
   migrate_old_layout "$old_version"
@@ -191,20 +192,23 @@ player_root() {
 MIGRATE_MARK="migrate.pending"
 migration_script() { printf '%s\n' "$PORT_KIT/games/$GAME/installer/migrate.sh"; }
 
-# The version of an installed app ("" when there is none or it has no version).
+# The version of an installed app ("" when there is none or its Info.plist has no version); 1 when the Info.plist is
+# there but cannot be read.
 app_version() {
-  [ -f "$1/Contents/Info.plist" ] || return 0
+  [ -e "$1/Contents/Info.plist" ] || return 0
+  /usr/bin/plutil -lint -s "$1/Contents/Info.plist" >/dev/null 2>&1 || return 1
   /usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null || true
 }
 
-mark_migration() {     # <old version>; an earlier run's mark is kept, with its version
+# Before the swap; an earlier run's mark is kept, with its version. A mark that cannot be written ends the install here
+# (nothing swapped, the installer rolls back): without it a failed migration would never be tried again.
+mark_migration() {     # <old version>
   local root
   [ -f "$(migration_script)" ] || return 0
   root="$(player_root)" || return 0
-  [ -e "$root/$MIGRATE_MARK" ] && return 0
-  { mkdir -p "$root" && printf '%s\n' "$1" > "$root/$MIGRATE_MARK.tmp" && mv "$root/$MIGRATE_MARK.tmp" "$root/$MIGRATE_MARK"; } ||
-    echo "LOG Could not write $root/$MIGRATE_MARK; a failed move of the earlier version's files is not tried again."
-  return 0
+  [ -f "$root/$MIGRATE_MARK" ] && return 0
+  { mkdir -p "$root" && printf '%s\n' "$1" > "$root/$MIGRATE_MARK.tmp" && mv "$root/$MIGRATE_MARK.tmp" "$root/$MIGRATE_MARK"; } 2>/dev/null ||
+    fail "Could not write $root/$MIGRATE_MARK (needed to move the earlier version's files safely). Check that the folder can be written, then press Try again."
 }
 
 migrate_old_layout() {     # <old version>

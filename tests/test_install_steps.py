@@ -260,6 +260,36 @@ class OldLayout(Base):
         self.assertEqual(read(os.path.join(saves, "xboxrecomp", "UDATA", "45410037", "SAVE1", "SaveMeta.xbx")), "save one")
         self.assertFalse(os.path.exists(os.path.join(self.root, "migrate.pending")))
 
+    def hook(self):
+        """HP1's own migration script, run as install_steps.sh runs it; its exit code."""
+        env = dict(os.environ, **self.env, PLAYER_ROOT=self.root)
+        script = os.path.join(self.env["PORT_KIT"], "games", "hp1", "installer", "migrate.sh")
+        r = subprocess.run(["/bin/bash", script, "0.1.5"], env=env, capture_output=True, text=True)
+        return r.returncode, r.stdout.splitlines()
+
+    def test_an_unreadable_save_folder_is_a_failure(self):
+        udata = os.path.join(self.env["PORT_DATA"], "UDATA")
+        write(os.path.join(udata, "45410037", "s.sav"), "s")
+        os.chmod(udata, 0)
+        self.addCleanup(lambda: os.path.exists(udata) and os.chmod(udata, 0o755))
+        if os.access(udata, os.R_OK):
+            self.skipTest("running as root")
+        self.assertEqual(self.hook()[0], 1)
+        os.chmod(udata, 0o755)
+        self.assertEqual(self.hook()[0], 0)
+        self.assertTrue(os.path.exists(os.path.join(self.env["PORT_SAVES"], "xboxrecomp", "UDATA", "45410037", "s.sav")))
+
+    def test_an_old_build_folder_that_cannot_be_removed_is_a_failure(self):
+        locked = os.path.join(self.root, "build", "sub")
+        write(os.path.join(locked, "f.o"), "o")
+        os.chmod(locked, 0o555)
+        self.addCleanup(lambda: os.path.exists(locked) and os.chmod(locked, 0o755))
+        code, out = self.hook()
+        self.assertEqual(code, 1, out)
+        os.chmod(locked, 0o755)
+        self.assertEqual(self.hook()[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "build")))
+
     def test_a_target_inside_the_old_build_folder_keeps_it(self):
         build = os.path.join(self.root, "build")
         write(os.path.join(build, "saves", "s.sav"), "s")
@@ -346,6 +376,36 @@ class Migration(Base):
         self.new_app("0.2.2")
         rc, out = bash("step_finish", self.env)
         self.assertIn("LOG migrating from 0.2.1 in %s" % self.root, out)   # done: the replaced app's own version
+
+    def assert_stopped_before_the_swap(self, rc, out, words):
+        self.assertEqual(rc, 1, out)
+        self.assertTrue(out[-1].startswith("ERROR ") and words in out[-1], out)
+        self.assertFalse([l for l in out if l.startswith("CREATED")])
+        self.assertTrue(os.path.exists(os.path.join(self.env["PORT_APP"], "Contents", "Info.plist")))     # the old app
+        self.assertTrue(os.path.exists(os.path.join(self.env["PORT_WORK"], "app.new", "Contents", "Info.plist")))
+
+    def test_a_mark_that_cannot_be_written_stops_before_the_swap(self):
+        self.hook('echo "LOG migrated"\n')
+        self.app(self.env["PORT_APP"], "0.1.5")
+        self.new_app("0.2.1")
+        write(self.root, "a file where the player folder goes")
+        rc, out = bash("step_finish", self.env)
+        self.assert_stopped_before_the_swap(rc, out, "migrate.pending")
+
+    def test_an_unreadable_old_version_stops_before_the_swap(self):
+        self.hook('echo "LOG migrated from $1"\n')
+        write(os.path.join(self.env["PORT_APP"], "Contents", "Info.plist"), "not a plist")
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assert_stopped_before_the_swap(rc, out, "version")
+
+    def test_an_old_app_with_no_version_is_version_empty(self):
+        self.hook('echo "LOG migrated from [$1]"\n')
+        write(os.path.join(self.env["PORT_APP"], "Contents", "Info.plist"), PLIST.replace("CFBundleShortVersionString", "X"))
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out[-1], "LOG migrated from []")
 
     def test_a_run_cut_short_after_the_swap_is_retried_with_the_marked_version(self):
         self.hook('echo "LOG migrating from $1"\n')

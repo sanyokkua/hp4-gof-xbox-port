@@ -94,9 +94,9 @@ class Migrate(unittest.TestCase):
         self.ini = os.path.join(self.player, "settings.ini")
         self.backup = os.path.join(self.player, "settings-0.1.ini")
 
-    def run_tool(self):
+    def run_tool(self, code=0):
         r = subprocess.run(["/usr/bin/python3", "-IB", TOOL, self.player], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, code, r.stderr)   # 1: an I/O error, the install keeps its pending mark
         return r.stdout.splitlines()
 
     def write(self, text):
@@ -139,11 +139,11 @@ class Migrate(unittest.TestCase):
         self.assertEqual(read(self.backup), OLD_CHANGED)
         self.assertIn("HP1_SCALE=400", read(self.ini))
 
-    def test_a_folder_that_cannot_be_written_logs_and_exits_0(self):
+    def test_a_folder_that_cannot_be_written_logs_and_exits_1(self):
         self.write(OLD_CHANGED)
         os.chmod(self.player, 0o555)
         self.addCleanup(os.chmod, self.player, 0o755)
-        out = self.run_tool()
+        out = self.run_tool(1)
         self.assertEqual(len(out), 1)
         self.assertTrue(out[0].startswith("LOG The settings of the earlier version could not be moved"), out)
         self.assertEqual(read(self.ini), OLD_CHANGED)
@@ -158,7 +158,7 @@ class Migrate(unittest.TestCase):
         failure at any point before leaves the 0.1 file, and the next install moves it."""
         self.write(OLD_CHANGED)
         os.mkdir(self.ini + ".migrate.tmp")         # the new file cannot be written
-        out = self.run_tool()
+        out = self.run_tool(1)
         self.assertTrue(out[0].startswith("LOG The settings of the earlier version could not be moved"), out)
         self.assertEqual(read(self.ini), OLD_CHANGED)
         self.assertEqual(read(self.backup), OLD_CHANGED)
