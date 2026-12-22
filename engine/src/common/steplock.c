@@ -20,6 +20,12 @@
  * the clock with no frame (sl_lock_wait_read) gets one vblank per read while the host sleeps one: as long as on the
  * console, the same in every run.
  *
+ * Other clocks on the same time (steplock.h sl_lock_ms, sl_lock_ticks, sl_lock_tsc): the lock's time in lock units
+ * (steplock_logic.h, 1/60000 s) is max(vblanks x 1001, floor); a title whose scheduler busy-spins with nothing due
+ * raises the floor to its deadline (sl_lock_advance_to_ms / _to_tick) and the host sleeps as long, and chosen guest
+ * functions read the virtual 733 MHz counter through the runtime's per-thread TSC source (sl_lock_tsc_call). A title
+ * that calls none of them runs as before: the floor stays 0 and the time is the vblank grid.
+ *
  * Proof tools (research; each off unless set):
  *   <P>_STEP_LOG=<file>    one line per race batch (the frame's whole solver steps, after them): race batch, the
  *                          world's batch counter, race clock ms, the Mersenne twister's index and a hash of its state,
@@ -53,6 +59,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <pthread.h>
 #include "common/game_api.h"
 #include "xdk/xdk_hooks.h"
 #include "steplock_logic.h"
@@ -60,13 +67,16 @@
 #include "recomp_funcs.h"
 
 extern uint64_t xbox_ReadTimeStampCounter(void);
+extern __thread uint64_t (*xbox_tsc_source)(void);   /* kernel_hal.c */
 
 #define ENV(name) OVERLAY_PREFIX "_" name
 #define A (&game_steplock_addrs)
 
 static int s_mode = -1, s_probe;
 static _Atomic uint64_t s_vblanks;          /* virtual vblanks since the lock started */
+static _Atomic uint64_t s_floor_u;          /* the advance's floor, lock units (steplock_logic.h); 0 = none */
 static _Atomic uint64_t s_last_present_us;
+static _Atomic uint64_t s_last_units;       /* the lock's time at s_last_present_us (an advance's host sleep) */
 static uint64_t s_base_tsc, s_follow_us;     /* guarded by the game's timer calls (main thread) */
 static _Atomic uint32_t s_hist[8], s_presents;
 static _Atomic uint32_t s_spin_waits;        /* vblanks the step spin waited (no present between reads) */
@@ -156,26 +166,32 @@ static int frame_site(uint32_t caller)
     return caller == A->gui_site || caller == A->race_site;
 }
 
-/* The present interval in vblanks as D3D's Swap builds it from the present word (bit 0: 1, bit 1: 2, bit 2: 4; 0 = 1). */
+/* The present interval in vblanks as D3D's Swap builds it from the present word; no word (0): one vblank. */
 static uint32_t present_vblanks(void)
 {
-    uint32_t flags = MEM32(A->present_word), field = 0;
-    if (!flags)
-        flags = 1;
-    if (flags & 1)
-        field |= 1;
-    if (flags & 2)
-        field |= 2;
-    if (flags & 4)
-        field |= 3;
-    return sl_field_vblanks(field);
+    return sl_present_vblanks(A->present_word != 0, A->present_word ? MEM32(A->present_word) : 0);
 }
 
-static uint64_t s_v0;                         /* vblank origin of the counter (the race start resets it) */
+/* The lock's time in lock units: max(vblanks x 1001, floor) (steplock_logic.h). With no advance (floor 0) it is the
+ * vblank grid, as before the floor existed. */
+static uint64_t units_now(void)
+{
+    return sl_units_now(atomic_load(&s_vblanks), atomic_load(&s_floor_u));
+}
+
+/* a lock event (a present, a wait, an advance): the 2 s rule's mark and the host/lock pair an advance sleeps from */
+static void lock_event(uint64_t t)
+{
+    atomic_store(&s_last_units, units_now());
+    atomic_store(&s_last_present_us, t);
+}
+
+static uint64_t s_v0;                         /* vblank origin of the race (step log, pad ms) */
+static uint64_t s_u0;                         /* lock-unit origin of the counter (the race start resets it) */
 
 static uint64_t virtual_tsc(void)
 {
-    return s_base_tsc + sl_vblank_tsc(atomic_load(&s_vblanks) - s_v0);
+    return s_base_tsc + sl_units_tsc(units_now() - s_u0);
 }
 
 static uint32_t s_interval_seen;
@@ -189,7 +205,10 @@ volatile int sl_fps60 = -1;
 volatile int sl_fps60_want = -1;              /* the overlay's choice; taken over outside a race */
 static void fps60_apply(uint32_t caller)
 {
-    uint32_t w = MEM32(A->present_word);            /* e.g. 0x80000002: a flag bit and the vblank count */
+    uint32_t w;
+    if (!A->present_word)
+        return;                                     /* no present word: nothing to read or write */
+    w = MEM32(A->present_word);                     /* e.g. 0x80000002: a flag bit and the vblank count */
     if (sl_fps60_want < 0) {
         const char *e = getenv(ENV("FPS60"));
         sl_fps60_want = e && *e == '1';
@@ -230,7 +249,7 @@ void sl_lock_swap(void)
     if (sl_lock_on()) {
         if (A->swap_frames)
             atomic_fetch_add(&s_vblanks, present_vblanks());   /* the pass's present is its frame */
-        atomic_store(&s_last_present_us, now_us());
+        lock_event(now_us());
     }
 }
 
@@ -240,7 +259,7 @@ void sl_lock_swap_untimed(void)
 {
     s_swaps++;
     if (sl_lock_on())
-        atomic_store(&s_last_present_us, now_us());
+        lock_event(now_us());
 }
 
 void sl_lock_add_vblanks(uint64_t n)
@@ -265,13 +284,35 @@ void sl_lock_wait_read(void)
     depth = xbox_gil_suspend();             /* the other guest threads run meanwhile, as beside a busy loop */
     nanosleep(&d, NULL);
     xbox_gil_resume(depth);
-    atomic_store(&s_last_present_us, now_us());
+    lock_event(now_us());
+}
+
+/* 2 s without a lock event (a present, a wait, an advance): the lock's time follows real time, so no wait can hang. */
+static void follow_real(uint64_t t)
+{
+    static uint32_t follows;
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    uint64_t last = atomic_load(&s_last_present_us), rest;
+    if (t > last && t - last > 2000000u) {
+        pthread_mutex_lock(&mu);
+        {
+            uint64_t from = s_follow_us > last ? s_follow_us : last;
+            uint64_t n = from < t ? sl_us_vblanks(t - from, &rest) : 0;
+            if (n) {
+                atomic_fetch_add(&s_vblanks, n);
+                s_follow_us = t - rest;
+                if (follows++ < 20)
+                    fprintf(stderr, "[lock] no present for %.1f s: the timers follow real time (+%llu vblanks)\n",
+                            (t - last) / 1e6, (unsigned long long)n);
+            }
+        }
+        pthread_mutex_unlock(&mu);
+    }
 }
 
 int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out)
 {
-    static uint32_t follows;
-    uint64_t t, last, rest;
+    uint64_t t;
     if (!sl_lock_on() || (ret != A->qpc_tick_ret && ret != A->qpc_start_ret && ret != A->qpc_reset_ret &&
                              (!A->qpc_extra_ret || ret != A->qpc_extra_ret)))
         return 0;
@@ -280,27 +321,101 @@ int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out)
         fps60_apply(timer_caller);
         atomic_fetch_add(&s_vblanks, present_vblanks());
         atomic_fetch_add(&s_spin_waits, 1);
-        atomic_store(&s_last_present_us, now_us());
+        lock_event(now_us());
     }
     t = now_us();
     if (!s_base_tsc) {
         s_base_tsc = xbox_ReadTimeStampCounter();
-        atomic_store(&s_last_present_us, t);
+        lock_event(t);
     }
-    last = atomic_load(&s_last_present_us);
-    if (t > last && t - last > 2000000u) {   /* 2 s without a present or a wait above: follow real time */
-        uint64_t from = s_follow_us > last ? s_follow_us : last;
-        uint64_t n = sl_us_vblanks(t - from, &rest);
-        if (n) {
-            atomic_fetch_add(&s_vblanks, n);
-            s_follow_us = t - rest;
-            if (follows++ < 20)
-                fprintf(stderr, "[lock] no present for %.1f s: the timers follow real time (+%llu vblanks)\n",
-                        (t - last) / 1e6, (unsigned long long)n);
-        }
-    }
+    follow_real(t);
     *out = virtual_tsc();
     return 1;
+}
+
+/* ---- the ms clock, N Hz counts, the advance and the virtual TSC (steplock.h) ------------------------------------ */
+
+/* The lock's time for a reader; it starts the 2 s rule's mark at the first read before any present. */
+static uint64_t read_units(void)
+{
+    uint64_t t;
+    if (!sl_lock_on())
+        return units_now();
+    t = now_us();
+    if (!atomic_load(&s_last_present_us))
+        lock_event(t);
+    follow_real(t);
+    return units_now();
+}
+
+uint64_t sl_lock_ms(void)
+{
+    return sl_units_ms(read_units());
+}
+
+uint64_t sl_lock_ticks(unsigned hz)
+{
+    return sl_units_ticks(read_units(), hz);
+}
+
+uint64_t sl_lock_tsc(void)
+{
+    return sl_units_tsc(read_units());
+}
+
+static void atomic_max(_Atomic uint64_t *a, uint64_t v)
+{
+    uint64_t old = atomic_load(a);
+    while (old < v && !atomic_compare_exchange_weak(a, &old, v))
+        ;
+}
+
+static int advance_units(uint64_t to_u)
+{
+    static int said;
+    uint64_t v = atomic_load(&s_vblanks), fl = atomic_load(&s_floor_u), from = sl_units_now(v, fl), t, d;
+    int depth;
+    if (!sl_lock_on() || !sl_advance(&v, &fl, to_u))
+        return 0;
+    if (!said++)
+        fprintf(stderr, "[lock] the game waits for its next deadline: the lock's time jumps to it\n");
+    atomic_max(&s_floor_u, fl);
+    atomic_max(&s_vblanks, v);
+    t = now_us();
+    if (!atomic_load(&s_last_present_us))
+        lock_event(t);
+    d = sl_advance_sleep_us(atomic_load(&s_last_present_us), atomic_load(&s_last_units), t, from, to_u);
+    if (d) {
+        struct timespec ts = { (time_t)(d / 1000000u), (long)(d % 1000000u) * 1000L };
+        depth = xbox_gil_suspend();         /* the other guest threads run meanwhile, as beside a busy loop */
+        nanosleep(&ts, NULL);
+        xbox_gil_resume(depth);
+    }
+    lock_event(now_us());
+    return 1;
+}
+
+int sl_lock_advance_to_ms(uint64_t ms)
+{
+    return advance_units(sl_ms_units(ms));
+}
+
+int sl_lock_advance_to_tick(unsigned hz, uint64_t n)
+{
+    return hz ? advance_units(sl_tick_units(hz, n)) : 0;
+}
+
+void sl_lock_tsc_call(void (*fn)(void))
+{
+    uint64_t (*prev)(void);
+    if (!sl_lock_on()) {
+        fn();
+        return;
+    }
+    prev = xbox_tsc_source;
+    xbox_tsc_source = sl_lock_tsc;
+    fn();
+    xbox_tsc_source = prev;
 }
 
 /* Race start: the counter's vblank arithmetic restarts here, and the race timer's (table: race_timer; 0 = none) carry is cleared and its
@@ -313,6 +428,7 @@ static void lock_race_start(void)
     now = virtual_tsc();
     s_base_tsc = now;
     s_v0 = atomic_load(&s_vblanks);
+    s_u0 = units_now();
     {
         uint32_t timer = A->race_timer ? A->race_timer : A->race_timer_ptr ? MEM32(A->race_timer_ptr) : 0;
         if (!timer)
