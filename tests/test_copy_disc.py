@@ -264,6 +264,55 @@ class MergeTests(Base):
         got = tree_files(self.dest)
         self.assertEqual(got["UDATA/save1.dat"], b"SAVE")
 
+    def merge_stopped(self, after):
+        """A merge into the existing game folder stopped (a Stop: SIGTERM as KeyboardInterrupt) after `after` moves."""
+        sys.path.insert(0, os.path.join(ROOT, "mac"))
+        import copy_disc
+        part = self.dest + ".part"
+        copy_disc.copy_into(self.image(), part)
+        real, calls = os.replace, [0]
+
+        def replace(a, b):
+            if calls[0] == after:
+                calls[0] = -10 ** 9                   # once: the undo's own moves go through
+                raise KeyboardInterrupt
+            calls[0] += 1
+            real(a, b)
+        copy_disc.os.replace = replace
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                copy_disc.merge(part, self.dest)
+        finally:
+            copy_disc.os.replace = real
+            import shutil
+            shutil.rmtree(part)                       # run() removes it; here only the merge is under test
+
+    def test_a_stopped_merge_puts_the_game_folder_back_as_it_was(self):
+        self.write("UDATA/4541/save1.dat", b"SAVE")
+        self.write("default.xbe", b"OLD")
+        self.write("MOVIES/intro.xmv", b"OLD")
+        self.write("custom/mod.txt", b"mine")
+        before = tree_files(self.dest)
+        dirs = sorted(r for r, _d, _f in os.walk(self.dest))
+        for after in (1, 2, 3, 4):
+            self.merge_stopped(after)
+            self.assertEqual(tree_files(self.dest), before, after)
+            self.assertEqual(sorted(r for r, _d, _f in os.walk(self.dest)), dirs, after)
+            self.assertFalse(os.path.exists(self.dest + ".merge-old"), after)
+
+    def test_a_stop_signal_during_the_copy_rolls_back(self):
+        """copy_disc.py turns SIGTERM (the installer's Stop) into KeyboardInterrupt, so its cleanup runs."""
+        sys.path.insert(0, os.path.join(ROOT, "mac"))
+        import copy_disc
+        import signal
+        old = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, old)
+        copy_disc.stop_on_term()
+        with self.assertRaises(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGTERM)
+            for _ in range(1000000):                  # the handler runs between two bytecodes
+                pass
+
     def test_dest_is_a_file(self):
         os.makedirs(os.path.dirname(self.dest))
         with open(self.dest, "wb") as f:

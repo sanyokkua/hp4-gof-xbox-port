@@ -20,6 +20,7 @@ $SystemUpdate) are never copied with --game.
 import errno
 import os
 import shutil
+import signal
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -155,21 +156,61 @@ def copy_into(source, part, progress_cb=None, only=None):
 
 
 def merge(part, dest):
-    """Move the files of `part` into the existing `dest`; keep everything else, and never replace a save."""
-    for root, dnames, fnames in os.walk(part):
-        rel_root = os.path.relpath(root, part)
-        target_root = dest if rel_root == "." else os.path.join(dest, rel_root)
-        if os.path.lexists(target_root) and not os.path.isdir(target_root):
-            raise CopyError("%s exists but is not a folder." % rel_root)
-        os.makedirs(target_root, exist_ok=True)
-        saves = rel_root.split(os.sep)[0].lower() in SAVE_DIRS
-        for f in fnames:
-            to = os.path.join(target_root, f)
-            if saves and os.path.lexists(to):
-                continue
-            if os.path.isdir(to) and not os.path.islink(to):
-                raise CopyError("%s is a folder here, but the disc has a file of that name." % f)
-            os.replace(os.path.join(root, f), to)
+    """Move the files of `part` into the existing `dest`; keep everything else, and never replace a save.
+    A file it replaces waits in <dest>.merge-old until the end: a merge that fails or is stopped (SIGTERM, see
+    stop_on_term) is undone, so the game folder is as it was (each step is one rename on the same volume)."""
+    old = dest + ".merge-old"
+    if os.path.lexists(old):        # a merge killed outright: its new files are the disc's, its old ones are not needed
+        shutil.rmtree(old) if os.path.isdir(old) and not os.path.islink(old) else os.remove(old)
+    made, created, replaced = [], [], []      # recorded before each step, so an undo also covers a step cut short
+    try:
+        for root, dnames, fnames in os.walk(part):
+            rel_root = os.path.relpath(root, part)
+            target_root = dest if rel_root == "." else os.path.join(dest, rel_root)
+            if os.path.lexists(target_root) and not os.path.isdir(target_root):
+                raise CopyError("%s exists but is not a folder." % rel_root)
+            if not os.path.isdir(target_root):
+                made.append(target_root)
+                os.mkdir(target_root)
+            saves = rel_root.split(os.sep)[0].lower() in SAVE_DIRS
+            for f in fnames:
+                to = os.path.join(target_root, f)
+                if saves and os.path.lexists(to):
+                    continue
+                if os.path.isdir(to) and not os.path.islink(to):
+                    raise CopyError("%s is a folder here, but the disc has a file of that name." % f)
+                if os.path.lexists(to):
+                    keep = os.path.join(old, os.path.relpath(to, dest))
+                    os.makedirs(os.path.dirname(keep), exist_ok=True)
+                    replaced.append((to, keep))
+                    os.replace(to, keep)
+                else:
+                    created.append(to)
+                os.replace(os.path.join(root, f), to)
+    except BaseException:
+        for to in reversed(created):
+            if os.path.lexists(to):
+                os.remove(to)
+        for to, keep in reversed(replaced):
+            if os.path.lexists(keep):
+                os.replace(keep, to)
+        for d in reversed(made):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+        shutil.rmtree(old, ignore_errors=True)
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+
+
+def stop_on_term():
+    """The installer's Stop (SIGTERM to the group) ends the copy through KeyboardInterrupt, so the cleanup in run()
+    and merge() runs."""
+    def stop(signum, frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)    # one Stop: the cleanup is not cut short by another
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
 
 
 def run(source, dest, only=None):
@@ -201,6 +242,7 @@ def main(argv):
     if len(argv) != 3:
         print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>", flush=True)
         return 1
+    stop_on_term()
     try:
         only = None if game is None else game_copy_list(game)
         if not os.path.exists(argv[1]):
