@@ -151,7 +151,7 @@ int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max)
         c1 = memchr(text, ':', (size_t)(step_end - text));
         c2 = c1 ? memchr(c1 + 1, ':', (size_t)(step_end - c1 - 1)) : NULL;
         if (!c2)
-            break;                              /* malformed: keep what we have */
+            return USB_PAD_SCRIPT_BAD_STEP;     /* a field missing: no prefix runs */
         memset(&s, 0, sizeof s);
         if (!parse_ms(text, c1, &s.t) || !parse_ms(c2 + 1, step_end, &s.hold))
             return USB_PAD_SCRIPT_BAD_TIME;

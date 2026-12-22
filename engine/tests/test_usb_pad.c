@@ -94,8 +94,14 @@ static void test_script(void)
     check(usb_pad_step_active(&s[0], 3149), "inside hold");
     check(!usb_pad_step_active(&s[0], 3150), "at t + hold");
 
-    n = usb_pad_script_parse("100:a:50,200:b,300:x:50", s, 64);
-    check(n == 1, "stops at a step without hold");
+    /* A step missing a field refuses the whole script: no valid prefix runs. */
+    check(usb_pad_script_parse("100:a:50,200:b,300:x:50", s, 64) == USB_PAD_SCRIPT_BAD_STEP,
+          "a step without hold refuses the script");
+    check(usb_pad_script_parse("1:a:1,2147483648:b", s, 64) == USB_PAD_SCRIPT_BAD_STEP,
+          "a valid prefix before a short step is refused");
+    check(usb_pad_script_parse("1:a:1,,2:b:1", s, 64) == USB_PAD_SCRIPT_BAD_STEP, "an empty step refused");
+    check(usb_pad_script_parse("1:a", s, 64) == USB_PAD_SCRIPT_BAD_STEP, "one field missing refused");
+    check(usb_pad_script_parse("1:a:1,", s, 64) == 1, "a trailing comma ends the script");
     n = usb_pad_script_parse("", s, 64);
     check(n == 0, "empty");
     n = usb_pad_script_parse(NULL, s, 64);

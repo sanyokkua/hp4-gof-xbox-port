@@ -342,6 +342,11 @@ static PadScript *script_of(int pad)
                     "the script is not run\n", pad + 1, vars[pad]);
             fflush(stderr);
             ps->count = 0;
+        } else if (ps->count == USB_PAD_SCRIPT_BAD_STEP) {
+            fprintf(stderr, "  PAD%d: ERROR: %s has a step without <t>:<inputs>:<hold>: "
+                    "the script is not run\n", pad + 1, vars[pad]);
+            fflush(stderr);
+            ps->count = 0;
         } else if (ps->count > USB_PAD_SCRIPT_MAX) {
             fprintf(stderr, "  PAD%d: ERROR: %s has %d steps, the limit is %d: the script is not run\n",
                     pad + 1, vars[pad], ps->count, USB_PAD_SCRIPT_MAX);
