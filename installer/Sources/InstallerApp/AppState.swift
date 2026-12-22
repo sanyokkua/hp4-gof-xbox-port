@@ -150,7 +150,7 @@ final class AppState: ObservableObject {
         case "saves": t.saves = dir.appendingPathComponent(leaf(t.saves)).path
         default: t.logs = dir.appendingPathComponent(leaf(t.logs)).path
         }
-        if let why = t.overlap() ?? session.ownFoldersOverlap(t) { notice = why; return }     // keep the earlier choice
+        if let why = t.overlap() ?? session.savesInOwnFolder(t) { notice = why; return }     // keep the earlier choice
         notice = nil
         model.targets = t
         refreshFree()

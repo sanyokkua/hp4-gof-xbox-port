@@ -374,6 +374,58 @@ class MergeTests(Base):
         self.assertEqual(tree_files(self.dest), dict(FILES, **{"UDATA/s.sav": b"SAVE"}))
         self.assertFalse(os.path.exists(old))
 
+    def recover(self):
+        p = subprocess.run(["/usr/bin/python3", "-I", COPY, "--recover", self.dest], capture_output=True, text=True, timeout=60)
+        return p.returncode, p.stdout.splitlines()
+
+    def test_a_folder_that_only_has_the_name_of_a_backup_is_left_alone(self):
+        self.write("default.xbe", b"G")
+        mine = self.dest + ".merge-old"                 # no journal and no commit mark: not from a merge
+        os.makedirs(mine)
+        with open(os.path.join(mine, "my.txt"), "w") as f:
+            f.write("mine")
+        self.assertEqual(self.recover(), (0, []))
+        code, out = self.run_copy(self.image())
+        self.assertEqual(code, 1)                       # it is in the way of the merge's own backups
+        self.assertTrue(out[-1].startswith("ERROR ") and "merge-old" in out[-1], out)
+        self.assertEqual(tree_files(mine), {"my.txt": b"mine"})
+        self.assertEqual(tree_files(self.dest), {"default.xbe": b"G"})
+
+    def test_a_damaged_journal_changes_nothing_and_says_what_to_do(self):
+        outside = self.path("outside")
+        os.makedirs(outside)
+        self.write("default.xbe", b"G")
+        os.symlink(outside, os.path.join(self.dest, "link"))
+        with open(os.path.join(outside, "f"), "w") as f:
+            f.write("mine")
+        old = self.dest + ".merge-old"
+        os.makedirs(old)
+        with open(os.path.join(old, "a.bin"), "w") as f:
+            f.write("backup")
+        for line in ('["created", "../../outside/f"]', '["created", "%s/f"]' % outside, '["created", "link/f"]',
+                     'null', '{bad', '["moved", "a.bin"]', '["replaced"]', '["created", 5]'):
+            with self.subTest(line=line):
+                with open(self.dest + ".merge-log", "w") as f:
+                    f.write('["created", "default.xbe"]\n' + line + "\n")
+                code, out = self.recover()
+                self.assertEqual((code, len(out)), (1, 1), out)
+                self.assertTrue(out[0].startswith("ERROR ") and "merge-log" in out[0], out)
+                self.assertEqual(tree_files(outside), {"f": b"mine"})
+                self.assertTrue(os.path.exists(os.path.join(self.dest, "default.xbe")))
+                self.assertEqual(tree_files(old), {"a.bin": b"backup"})
+
+    def test_backups_of_a_game_folder_that_is_gone_do_not_come_back(self):
+        """Restoring them alone would look like a whole game to the next rebuild."""
+        old = self.dest + ".merge-old"
+        os.makedirs(old)
+        with open(os.path.join(old, "default.xbe"), "w") as f:
+            f.write("X")
+        with open(self.dest + ".merge-log", "w") as f:
+            f.write('["replaced", "default.xbe"]\n')
+        self.assertEqual(self.recover(), (0, []))
+        for p in (self.dest, old, self.dest + ".merge-log"):
+            self.assertFalse(os.path.exists(p), p)
+
     def test_a_merge_killed_half_way_then_run_again_gives_the_new_game(self):
         before, _ = self.old_game()
         self.merge_killed(2)

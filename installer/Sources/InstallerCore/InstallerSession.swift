@@ -130,8 +130,8 @@ public final class InstallerSession {
     public func install(_ request: InstallRequest, sink: (SessionEvent) -> Void) -> RunOutcome {
         let fm = FileManager.default
         let t = request.targets
-        // an existing install keeps the places it has, so its own folders are looked at for a new one only
-        if let why = t.overlap() ?? otherGamesOverlap(t) ?? (request.mode == .install ? ownFoldersOverlap(t) : nil) { sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why) }
+        // an existing install keeps the places it has, so this is looked at for a new one only
+        if let why = t.overlap() ?? otherGamesOverlap(t) ?? (request.mode == .install ? savesInOwnFolder(t) : nil) { sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why) }
         // the folders the targets sit in belong to the player's Mac: made here, never recorded, never removed
         for p in [t.app, t.data, t.saves, t.logs] {
             try? fm.createDirectory(at: URL(fileURLWithPath: p).deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -307,7 +307,7 @@ public final class InstallerSession {
         // settings (player/) and the install script's pending migration mark (migrate.pending: the saves and settings
         // it would still move) only with the tick. Fixed names, never a target the player chose.
         let fm = FileManager.default
-        let cache = ownFolderHolding(m.targets) == "cache" ? [] : ["cache"]     // a target in it: an older install allowed that
+        let cache = !deleteSaves && saves(m.targets, areIn: "cache") ? [] : ["cache"]     // an older install allowed saves in it
         for name in cache + (deleteSaves ? ["player", "migrate.pending", "migrate.pending.tmp"] : []) {
             try? fm.removeItem(at: playerFolder.appendingPathComponent(name))
         }
@@ -318,20 +318,17 @@ public final class InstallerSession {
         return r.kept + r.refused
     }
 
-    /// The folders in the player folder that this installer, or a game's migration, deletes or writes by name.
-    private static let ownFolders = ["build", "cache", "player"]
-
-    /// The first of them that is, or holds, one of the targets.
-    private func ownFolderHolding(_ t: ResolvedTargets) -> String? {
-        let root = PathGuard.normalize(playerFolder.path).lowercased()      // the Mac's disks ignore case
-        return Self.ownFolders.first { name in
-            [t.app, t.data, t.saves, t.logs].contains { (PathGuard.normalize($0).lowercased() + "/").hasPrefix("\(root)/\(name)/") }
+    /// The saves are the one target Remove leaves behind, so they must not be in a folder of the player folder that this
+    /// installer, or a game's migration, deletes or writes by name. A plain message when they are, else nil.
+    public func savesInOwnFolder(_ t: ResolvedTargets) -> String? {
+        ["build", "cache", "player"].first { saves(t, areIn: $0) }.map {
+            "The installer uses the folder \(playerFolder.path)/\($0) itself, so the saves cannot be in it. Choose a different place."
         }
     }
 
-    /// A plain message when a target is in one of them: it would be deleted with the folder. nil when none is.
-    public func ownFoldersOverlap(_ t: ResolvedTargets) -> String? {
-        ownFolderHolding(t).map { "The installer uses the folder \(playerFolder.path)/\($0) itself. Choose a different place." }
+    private func saves(_ t: ResolvedTargets, areIn name: String) -> Bool {
+        let folder = PathGuard.normalize(playerFolder.appendingPathComponent(name).path)
+        return (PathGuard.normalize(t.saves) + "/").lowercased().hasPrefix((folder + "/").lowercased())   // most Mac disks ignore case
     }
 
     // MARK: every game

@@ -163,21 +163,44 @@ def _remove(path):
         os.remove(path)
 
 
+def _journal(dest):
+    """The steps of <dest>.merge-log. Each is checked before any is undone: a kind merge() writes and a path inside
+    the game folder, not through a link. A line cut short was never acted on."""
+    log, steps = dest + ".merge-log", []
+    root = os.path.realpath(dest)
+    try:
+        with open(log, encoding="utf-8") as f:
+            for line in f:
+                if not line.endswith("\n"):
+                    continue
+                kind, rel = json.loads(line)
+                parent = os.path.realpath(os.path.dirname(os.path.join(dest, rel)))
+                if (kind not in ("made", "created", "replaced") or os.path.isabs(rel) or ".." in rel.split("/")
+                        or (parent != root and not parent.startswith(root + os.sep))):
+                    raise ValueError(line)
+                steps.append((kind, rel))
+    except (ValueError, TypeError, AttributeError):
+        raise CopyError("The record of an earlier copy that was cut short is damaged. Move %s and %s.merge-old to "
+                        "another folder, then try again." % (log, dest))
+    return steps
+
+
 def recover(dest):
     """Finish what a merge into `dest` cut short (killed outright, so its own cleanup never ran).
     <dest>.merge-done: the merge was committed, only its replaced files were still being deleted: delete them.
     Else <dest>.merge-log (one JSON line a step, written before the step): undo the steps, newest first, so the game
-    folder is as it was before that merge."""
+    folder is as it was before that merge; when that folder is gone (Remove), its replaced files go too.
+    With neither there was no merge: a folder called <dest>.merge-old is not ours."""
     old, log, done = dest + ".merge-old", dest + ".merge-log", dest + ".merge-done"
-    if not os.path.lexists(done) and os.path.exists(log):
-        with open(log, encoding="utf-8") as f:
-            steps = [json.loads(line) for line in f if line.endswith("\n")]   # a line cut short was never acted on
-        for kind, rel in reversed(steps):
+    if not os.path.lexists(done) and not os.path.lexists(log):
+        return
+    if not os.path.lexists(done) and os.path.isdir(dest):
+        for kind, rel in reversed(_journal(dest)):
             to = os.path.join(dest, rel)
             if kind == "created" and os.path.lexists(to):
                 os.remove(to)
             elif kind == "replaced" and os.path.lexists(os.path.join(old, rel)):
-                os.makedirs(os.path.dirname(to), exist_ok=True)      # Remove may have deleted the game folder since
+                os.makedirs(os.path.dirname(to), exist_ok=True)      # Remove may have deleted it, around the saves
                 os.replace(os.path.join(old, rel), to)
             elif kind == "made":
                 try:
@@ -196,6 +219,8 @@ def merge(part, dest):
     (<dest>.merge-done) and the replaced files are deleted with SIGTERM held back: a Stop then no longer undoes it."""
     recover(dest)
     old, log_path, done = dest + ".merge-old", dest + ".merge-log", dest + ".merge-done"
+    if os.path.lexists(old):
+        raise CopyError("%s is in the way. Move it to another folder, then try again." % old)
     log = open(log_path, "w", encoding="utf-8", buffering=1)     # line-buffered: each step is written before it runs
 
     def step(kind, path):
@@ -276,15 +301,17 @@ def main(argv):
     if len(argv) == 5 and argv[1] == "--game":
         game, argv = argv[2], argv[:1] + argv[3:]
     if len(argv) != 3:
-        print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>\n"
-              "ERROR        copy_disc.py --recover <game folder>   (undo a copy that was cut short)", flush=True)
+        print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>, or --recover <game folder>", flush=True)
         return 1
     if argv[1] == "--recover":          # not stopped by SIGTERM: it is short, and can be run again
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             recover(os.path.abspath(argv[2]))
-        except (OSError, ValueError) as e:
-            say("ERROR", "An earlier copy that was cut short could not be undone: %s" % e)
+        except CopyError as e:
+            say("ERROR", e)
+            return 1
+        except OSError as e:
+            say("ERROR", "An earlier copy that was cut short could not be undone: %s." % e.strerror)
             return 1
         return 0
     stop_on_term()

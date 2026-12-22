@@ -165,13 +165,14 @@ class ReinstallWithoutTheDisc(Base):
         """A .cue whose .bin was moved, or another disc under the same name: there is no picker to choose again."""
         disc = os.path.join(self.t, "disc.cue")
         write(disc, "d")
-        for answer in ('{"verdict": "unreadable", "message": "no bin"}', '{"verdict": "ok", "game_id": "other"}'):
+        for answer in ('{"verdict": "unreadable", "message": "no\\nERROR bin"}', '{"verdict": "ok", "game_id": "other"}'):
             with self.subTest(answer=answer):
                 env = dict(self.kit(), PORT_SOURCE=disc)
                 write(os.path.join(env["PORT_KIT"], "bin", "probe"), "print(%r)\n" % answer)
                 rc, out = bash("run_step disc; run_step copy", env)
                 self.assertEqual(rc, 0, out)
                 self.assertEqual(read(self.calls).split(), ["xbe_check.py"])
+                self.assertFalse([l for l in out if l.startswith("ERROR")], out)      # the reason stays one LOG line
 
     def test_a_copy_that_was_cut_short_is_undone_before_a_rebuild(self):
         """Killed half way through the merge: a file of the game waits in game.merge-old. The rebuild must not go on
@@ -220,10 +221,16 @@ class CopyRecordsTheGameFolder(Base):
     def test_a_folder_with_anything_else_is_the_players(self):
         data = self.env["PORT_DATA"]
         write(os.path.join(data, "UDATA", "s.sav"), "s")
-        for name in ("mine.txt", ".mine"):
+        for name in ("mine.txt", ".mine", "..mine", "a\nUDATA"):
             write(os.path.join(data, name))
             self.assertEqual(self.copy(), [], name)
             os.remove(os.path.join(data, name))
+
+    def test_a_link_to_a_folder_is_not_ours(self):
+        real = os.path.join(self.t, "real")
+        write(os.path.join(real, "UDATA", "s.sav"), "s")
+        os.symlink(real, self.env["PORT_DATA"])
+        self.assertEqual(self.copy(), [])
 
     def test_no_folder_and_an_empty_one(self):
         self.assertEqual(self.copy(), ["CREATED " + self.env["PORT_DATA"]])

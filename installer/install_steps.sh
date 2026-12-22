@@ -116,11 +116,11 @@ step_disc() {
     # Reinstall uses the disc image of the first install and never asks for one. When it cannot be used (or was never
     # known: an install the 0.1.x installer made), the installed game files do; step_copy then has nothing to copy.
     [ "$PORT_MODE" = reinstall ] || fail "$disc_problem"
-    echo "LOG The disc image of the first install cannot be used ($disc_problem) Using the installed game files."
+    echo "LOG The disc image of the first install cannot be used (${disc_problem//[[:cntrl:]]/ }) Using the installed game files."
     PORT_MODE=rebuild
   fi
   # a copy that was killed half way is undone first, so the build never goes on with a file missing
-  if [ -e "$PORT_DATA.merge-log" ] || [ -e "$PORT_DATA.merge-old" ] || [ -e "$PORT_DATA.merge-done" ]; then
+  if [ -e "$PORT_DATA.merge-log" ] || [ -e "$PORT_DATA.merge-done" ]; then
     run_relayed "An earlier copy of the game files that was cut short could not be undone." \
       /usr/bin/python3 -IB "$PORT_KIT/mac/copy_disc.py" --recover "$PORT_DATA"
   fi
@@ -130,15 +130,19 @@ step_disc() {
 }
 
 # True when the game folder holds nothing but the kept saves (PORT_KEEP, installer.json legacy_install.keep, one a
-# line): what Remove leaves. Rollback and Remove never delete those.
+# line): what Remove leaves. Rollback and Remove never delete those, but they do delete all else in a folder that was
+# announced, so any doubt (another name, other letter case, a link) means no.
 only_kept_saves() {
-  local entry found=1
-  for entry in "$PORT_DATA"/* "$PORT_DATA"/.[!.]*; do
-    [ -e "$entry" ] || [ -L "$entry" ] || continue
-    [ "${entry##*/}" = .DS_Store ] && continue
-    printf '%s\n' "${PORT_KEEP:-}" | grep -qxF -- "${entry##*/}" || return 1
-    found=0
-  done
+  local entry name found=1
+  [ -d "$PORT_DATA" ] && [ ! -L "$PORT_DATA" ] || return 1
+  while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    case "$name" in
+      .DS_Store) continue ;;
+      ""|*$'\n'*) return 1 ;;
+    esac
+    case $'\n'"${PORT_KEEP:-}"$'\n' in *$'\n'"$name"$'\n'*) found=0 ;; *) return 1 ;; esac
+  done < <(find "$PORT_DATA" -mindepth 1 -maxdepth 1 -print0 2>/dev/null || printf '/\0')     # unreadable: no
   return "$found"
 }
 
