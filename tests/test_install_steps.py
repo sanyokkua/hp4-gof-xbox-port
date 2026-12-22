@@ -161,6 +161,35 @@ class ReinstallWithoutTheDisc(Base):
         self.assertEqual(rc, 1)
         self.assertTrue(out[-1].startswith("ERROR ") and "Remove" in out[-1], out)
 
+    def test_a_disc_that_cannot_be_used_any_more_uses_the_installed_files(self):
+        """A .cue whose .bin was moved, or another disc under the same name: there is no picker to choose again."""
+        disc = os.path.join(self.t, "disc.cue")
+        write(disc, "d")
+        for answer in ('{"verdict": "unreadable", "message": "no bin"}', '{"verdict": "ok", "game_id": "other"}'):
+            with self.subTest(answer=answer):
+                env = dict(self.kit(), PORT_SOURCE=disc)
+                write(os.path.join(env["PORT_KIT"], "bin", "probe"), "print(%r)\n" % answer)
+                rc, out = bash("run_step disc; run_step copy", env)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(read(self.calls).split(), ["xbe_check.py"])
+
+    def test_a_copy_that_was_cut_short_is_undone_before_a_rebuild(self):
+        """Killed half way through the merge: a file of the game waits in game.merge-old. The rebuild must not go on
+        without it. Runs the real copy_disc.py."""
+        for mode in ("rebuild", "reinstall"):
+            with self.subTest(mode=mode):
+                env = dict(self.kit(), PORT_MODE=mode, PORT_SOURCE="")
+                for name in ("copy_disc.py", "xdvdfs.py"):
+                    shutil.copy(os.path.join(os.path.dirname(SCRIPT), "..", "mac", name), os.path.join(env["PORT_KIT"], "mac"))
+                write(os.path.join(env["PORT_KIT"], "mac", "xbe_check.py"), "def load_games():\n    return []\n")
+                data = env["PORT_DATA"]
+                write(os.path.join(data + ".merge-old", "movies", "m.xmv"), "movie")
+                write(data + ".merge-log", '["replaced", "movies/m.xmv"]\n')
+                rc, out = bash("run_step disc; run_step copy", env)
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(read(os.path.join(data, "movies", "m.xmv")), "movie")
+                self.assertFalse(os.path.exists(data + ".merge-log") or os.path.exists(data + ".merge-old"))
+
     def test_a_first_install_without_its_disc_still_fails(self):
         env = dict(self.kit(), PORT_MODE="install", PORT_SOURCE=os.path.join(self.t, "moved.iso"))
         write(os.path.join(env["PORT_KIT"], "bin", "probe"),
@@ -169,6 +198,37 @@ class ReinstallWithoutTheDisc(Base):
         self.assertEqual(rc, 1)
         self.assertEqual(out[-1], "ERROR not found")
         self.assertEqual(read(self.calls), "")
+
+
+class CopyRecordsTheGameFolder(Base):
+    """The copy announces the game folder when it makes it, also when only kept saves are in it (after Remove): then a
+    rollback or a later Remove takes the game files away again, around the saves."""
+
+    def copy(self, keep="UDATA\nTDATA"):
+        kit = os.path.join(self.t, "kit")
+        write(os.path.join(kit, "mac", "copy_disc.py"), "")
+        return bash("step_copy", dict(self.env, PORT_KIT=kit, PORT_MODE="install", PORT_KEEP=keep,
+                                      PORT_SOURCE="d.iso"))[1]
+
+    def test_only_kept_saves(self):
+        data = self.env["PORT_DATA"]
+        write(os.path.join(data, "UDATA", "s.sav"), "s")
+        write(os.path.join(data, ".DS_Store"))
+        self.assertEqual(self.copy(), ["CREATED " + data])
+        self.assertEqual(self.copy(keep=""), [])              # nothing protects them: not announced
+
+    def test_a_folder_with_anything_else_is_the_players(self):
+        data = self.env["PORT_DATA"]
+        write(os.path.join(data, "UDATA", "s.sav"), "s")
+        for name in ("mine.txt", ".mine"):
+            write(os.path.join(data, name))
+            self.assertEqual(self.copy(), [], name)
+            os.remove(os.path.join(data, name))
+
+    def test_no_folder_and_an_empty_one(self):
+        self.assertEqual(self.copy(), ["CREATED " + self.env["PORT_DATA"]])
+        os.makedirs(self.env["PORT_DATA"])
+        self.assertEqual(self.copy(), [])
 
 
 class GameChoice(Base):

@@ -177,6 +177,7 @@ def recover(dest):
             if kind == "created" and os.path.lexists(to):
                 os.remove(to)
             elif kind == "replaced" and os.path.lexists(os.path.join(old, rel)):
+                os.makedirs(os.path.dirname(to), exist_ok=True)      # Remove may have deleted the game folder since
                 os.replace(os.path.join(old, rel), to)
             elif kind == "made":
                 try:
@@ -275,8 +276,17 @@ def main(argv):
     if len(argv) == 5 and argv[1] == "--game":
         game, argv = argv[2], argv[:1] + argv[3:]
     if len(argv) != 3:
-        print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>", flush=True)
+        print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>\n"
+              "ERROR        copy_disc.py --recover <game folder>   (undo a copy that was cut short)", flush=True)
         return 1
+    if argv[1] == "--recover":          # not stopped by SIGTERM: it is short, and can be run again
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            recover(os.path.abspath(argv[2]))
+        except (OSError, ValueError) as e:
+            say("ERROR", "An earlier copy that was cut short could not be undone: %s" % e)
+            return 1
+        return 0
     stop_on_term()
     try:
         only = None if game is None else game_copy_list(game)

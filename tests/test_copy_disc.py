@@ -360,6 +360,20 @@ class MergeTests(Base):
             import shutil
             shutil.rmtree(self.dest + ".part", ignore_errors=True)
 
+    def test_recovery_works_when_the_game_folder_was_removed_since(self):
+        """Killed half way, then Remove (which knows nothing of the merge's files): the next install still copies."""
+        self.write("UDATA/s.sav", b"SAVE")
+        old = self.dest + ".merge-old"
+        os.makedirs(os.path.join(old, "MOVIES"))
+        with open(os.path.join(old, "MOVIES", "intro.xmv"), "wb") as f:
+            f.write(b"OLD")
+        with open(self.dest + ".merge-log", "w") as f:
+            f.write('["replaced", "MOVIES/intro.xmv"]\n')
+        code, out = self.run_copy(self.image())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(tree_files(self.dest), dict(FILES, **{"UDATA/s.sav": b"SAVE"}))
+        self.assertFalse(os.path.exists(old))
+
     def test_a_merge_killed_half_way_then_run_again_gives_the_new_game(self):
         before, _ = self.old_game()
         self.merge_killed(2)

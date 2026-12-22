@@ -91,40 +91,62 @@ wait_for_game() {
   done
 }
 
-step_disc() {
-  game_running && fail "$(quit_message)"
-  # Reinstall uses the disc image of the first install and never asks for one. When it is gone (or was never known: an
-  # install the 0.1.x installer made), the installed game files do; step_copy then has nothing to copy either.
-  if [ "$PORT_MODE" = reinstall ] && [ ! -e "${PORT_SOURCE:-}" ]; then
-    echo "LOG The disc image of the first install was not found; using the installed game files."
-    PORT_MODE=rebuild
-  fi
-  if [ "$PORT_MODE" = rebuild ]; then
-    # the game's files are already in place: check the program the build starts from
-    /usr/bin/python3 -IB "$PORT_KIT/mac/xbe_check.py" ${GAME_ARGS[@]+"${GAME_ARGS[@]}"} "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
-      fail "The game files in $PORT_DATA are missing or damaged. Choose Remove (your saves are kept), then install again from your disc image."
-    return 0
-  fi
-  # the probe already said ok when the disc was chosen; the player may have swapped the file since
-  local answer verdict message game
-  answer="$(/usr/bin/python3 -IB "$PORT_KIT/bin/probe" "$PORT_SOURCE")" ||
-    fail "The disc image could not be read. Check that the file is still there and try again."
+# Why the disc image cannot be used, in `disc_problem`; empty when it can.
+check_disc() {
+  local answer verdict game
+  disc_problem=""
+  answer="$(/usr/bin/python3 -IB "$PORT_KIT/bin/probe" "${PORT_SOURCE:-}")" ||
+    { disc_problem="The disc image could not be read. Check that the file is still there and try again."; return; }
   verdict="$(printf '%s' "$answer" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin)["verdict"])')"
   game="$(printf '%s' "$answer" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get("game_id", ""))')"
-  if [ -n "${PORT_GAME:-}" ] && [ "$verdict" = ok ] && [ "$game" != "$PORT_GAME" ]; then
-    fail "This disc image now holds another game than the one chosen. Start the installer again and pick your disc image."
-  fi
   if [ "$verdict" != ok ]; then
-    message="$(printf '%s' "$answer" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get("message", ""))')"
-    fail "${message:-That disc image is not the one this port supports.}"
+    disc_problem="$(printf '%s' "$answer" | /usr/bin/python3 -IB -c 'import json,sys; print(json.load(sys.stdin).get("message", ""))')"
+    disc_problem="${disc_problem:-That disc image is not the one this port supports.}"
+  elif [ -n "${PORT_GAME:-}" ] && [ "$game" != "$PORT_GAME" ]; then
+    disc_problem="This disc image now holds another game than the one chosen. Start the installer again and pick your disc image."
   fi
+}
+
+step_disc() {
+  game_running && fail "$(quit_message)"
+  if [ "$PORT_MODE" != rebuild ]; then
+    # the probe already said ok when the disc was chosen; the player may have moved or swapped the file since
+    if [ -e "${PORT_SOURCE:-}" ] || [ "$PORT_MODE" = install ]; then check_disc; else disc_problem="It was not found."; fi
+    [ -n "$disc_problem" ] || return 0
+    # Reinstall uses the disc image of the first install and never asks for one. When it cannot be used (or was never
+    # known: an install the 0.1.x installer made), the installed game files do; step_copy then has nothing to copy.
+    [ "$PORT_MODE" = reinstall ] || fail "$disc_problem"
+    echo "LOG The disc image of the first install cannot be used ($disc_problem) Using the installed game files."
+    PORT_MODE=rebuild
+  fi
+  # a copy that was killed half way is undone first, so the build never goes on with a file missing
+  if [ -e "$PORT_DATA.merge-log" ] || [ -e "$PORT_DATA.merge-old" ] || [ -e "$PORT_DATA.merge-done" ]; then
+    run_relayed "An earlier copy of the game files that was cut short could not be undone." \
+      /usr/bin/python3 -IB "$PORT_KIT/mac/copy_disc.py" --recover "$PORT_DATA"
+  fi
+  # the game's files are already in place: check the program the build starts from
+  /usr/bin/python3 -IB "$PORT_KIT/mac/xbe_check.py" ${GAME_ARGS[@]+"${GAME_ARGS[@]}"} "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
+    fail "The game files in $PORT_DATA are missing or damaged. Close this window and open the installer again, choose Remove (your saves are kept), then install from your disc image."
+}
+
+# True when the game folder holds nothing but the kept saves (PORT_KEEP, installer.json legacy_install.keep, one a
+# line): what Remove leaves. Rollback and Remove never delete those.
+only_kept_saves() {
+  local entry found=1
+  for entry in "$PORT_DATA"/* "$PORT_DATA"/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    [ "${entry##*/}" = .DS_Store ] && continue
+    printf '%s\n' "${PORT_KEEP:-}" | grep -qxF -- "${entry##*/}" || return 1
+    found=0
+  done
+  return "$found"
 }
 
 step_copy() {
   [ "$PORT_MODE" = rebuild ] && return 0
   # copy_disc.py fills "<data>.part" and renames it, or merges it into an existing folder (UDATA and TDATA stay)
   trap 'rm -rf "$PORT_DATA.part"; exit 143' TERM INT
-  [ -e "$PORT_DATA" ] || created "$PORT_DATA"
+  if [ ! -e "$PORT_DATA" ] || only_kept_saves; then created "$PORT_DATA"; fi
   run_relayed "The game files could not be copied from the disc image." \
     /usr/bin/python3 -IB "$PORT_KIT/mac/copy_disc.py" ${GAME_ARGS[@]+"${GAME_ARGS[@]}"} "$PORT_SOURCE" "$PORT_DATA"
   trap - TERM INT
