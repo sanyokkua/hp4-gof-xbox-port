@@ -1,1 +1,6 @@
-{"0x1D4DDB": "the owner thread's service table call (call ecx in 0x1D4D95): cb(param, late) with two pushed arguments that the caller pops (pop ecx x2 at 0x1D4DE9); the callbacks 0x1E0A2F and 0x1F0D60 end with a plain ret"}
+{
+ "xbe_sha1": "494e91e24b789a2f87698d7b987b7b44a20301aa",
+ "sites": [
+  {"address": "0x1D4DDB", "note": "the owner thread's service table call (call ecx in 0x1D4D95): cb(param, late) with two pushed arguments that the caller pops (pop ecx x2 at 0x1D4DE9); the callbacks 0x1E0A2F and 0x1F0D60 end with a plain ret"}
+ ]
+}
