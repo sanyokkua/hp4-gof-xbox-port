@@ -154,7 +154,7 @@ class LiftStamp(unittest.TestCase):
         self.translate()
         self.assertNotIn("--icall-caller-pop", self.recomp_args)
         self.assertNotIn("--sse-fz", self.recomp_args)
-        self.write("games/g1/lift/icall_caller_pop.json", "[]")
+        self.write("games/g1/lift/icall_caller_pop.json", '{"xbe_sha1": "00", "sites": []}')
         self.write("games/g1/lift/lift.env", 'GAME_NAME="G"\nSSE_FZ=1\n')
         self.assertEqual(self.translate()[0], 0)
         i = self.recomp_args.index("--icall-caller-pop")
