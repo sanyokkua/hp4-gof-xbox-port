@@ -393,6 +393,19 @@ class PackedRootTest(unittest.TestCase):
                     pre=["ebx = 0x700u;", "xmm0 = XMM_ZERO();"])
         p.run(self)
 
+    def test_scalar_forms_have_the_same_special_cases(self):
+        # rsqrtss/rcpss: lane 0 from the source's low float, lanes 1-3 of the destination kept.
+        p = _Program()
+        keep = [0x11111111, 0x22222222, 0x33333333]
+        for m, fn in (("rsqrtss", _rsqrt), ("rcpss", _rcp)):
+            rows = [([u] + keep, [fn(u)] + keep) for u in ROOT_INPUTS]
+            p.table(_lift(m, _reg("xmm0"), _reg("xmm1")), ["xmm1.u[0]", "xmm0.u[1]", "xmm0.u[2]", "xmm0.u[3]"],
+                    _lanes("xmm0"), rows, nan_ok=True, pre=["xmm0 = XMM_ZERO();"])
+            p.table(_lift(m, _reg("xmm0"), _mem("ebx", size=4)), ["MEM32(0x700u)", "xmm0.u[1]", "xmm0.u[2]",
+                                                                    "xmm0.u[3]"],
+                    _lanes("xmm0"), rows, nan_ok=True, pre=["ebx = 0x700u;", "xmm0 = XMM_ZERO();"])
+        p.run(self)
+
 
 class MmxPmulhuwTest(unittest.TestCase):
     def test_unsigned_high_word(self):

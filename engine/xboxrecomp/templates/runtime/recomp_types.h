@@ -741,7 +741,8 @@ static inline RecompXmm XMM_CMPSS(RecompXmm a, float b, uint32_t pred) {
     return a;
 }
 
-/* sqrtps / rsqrtps / rcpps on all four lanes. sqrtps is exact on the
+/* sqrtps / rsqrtps / rcpps on all four lanes (rsqrtss / rcpss use the lane
+ * helpers on lane 0). sqrtps is exact on the
  * console too. rsqrtps and rcpps are 12-bit estimates there; the exact value
  * is used here (estimate precision is not modelled), with the SDM's special
  * cases: a denormal source counts as 0.0 of its sign, +-0 gives +-inf, and
@@ -750,12 +751,14 @@ static inline RecompXmm XMM_CMPSS(RecompXmm a, float b, uint32_t pred) {
 static inline RecompXmm XMM_SQRT_PS(RecompXmm a) {
     int i; for (i = 0; i < 4; ++i) a.f[i] = sqrtf(a.f[i]); return a;
 }
-static inline float recomp_rsqrt_lane(float x, uint32_t bits) {
+static inline float recomp_rsqrt_lane(float x) {
+    uint32_t bits; memcpy(&bits, &x, 4);
     if ((bits & 0x7F800000u) == 0)              /* +-0 or denormal: +-inf */
         return (bits >> 31) ? -INFINITY : INFINITY;
     return 1.0f / sqrtf(x);                     /* negative -> NaN, +inf -> +0 */
 }
-static inline float recomp_rcp_lane(float x, uint32_t bits) {
+static inline float recomp_rcp_lane(float x) {
+    uint32_t bits; memcpy(&bits, &x, 4);
     if ((bits & 0x7F800000u) == 0)
         return (bits >> 31) ? -INFINITY : INFINITY;
     if (x == x && fabsf(x) >= 0x1p126f)         /* tiny result (and +-inf): +-0 */
@@ -763,10 +766,10 @@ static inline float recomp_rcp_lane(float x, uint32_t bits) {
     return 1.0f / x;
 }
 static inline RecompXmm XMM_RSQRT_PS(RecompXmm a) {
-    int i; for (i = 0; i < 4; ++i) a.f[i] = recomp_rsqrt_lane(a.f[i], a.u[i]); return a;
+    int i; for (i = 0; i < 4; ++i) a.f[i] = recomp_rsqrt_lane(a.f[i]); return a;
 }
 static inline RecompXmm XMM_RCP_PS(RecompXmm a) {
-    int i; for (i = 0; i < 4; ++i) a.f[i] = recomp_rcp_lane(a.f[i], a.u[i]); return a;
+    int i; for (i = 0; i < 4; ++i) a.f[i] = recomp_rcp_lane(a.f[i]); return a;
 }
 
 /* SSE2 integer word ops on xmm: eight 16-bit lanes, wrapping (no

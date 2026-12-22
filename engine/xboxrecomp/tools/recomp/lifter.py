@@ -3802,13 +3802,13 @@ class Lifter:
                 return lifted
             return [f"/* {m} {insn.op_str} */"]
 
-        # ── Reciprocal / rsqrt ──
+        # ── Reciprocal / rsqrt (SDM special cases: recomp_types.h) ──
         if m == "rsqrtss":
             if nops >= 2:
-                return [_sse_write(ops[0], f"1.0f / sqrtf({_sse_read(ops[1])})") + " /* rsqrtss */"]
+                return [_sse_write(ops[0], f"recomp_rsqrt_lane({_sse_read(ops[1])})") + " /* rsqrtss */"]
         if m == "rcpss":
             if nops >= 2:
-                return [_sse_write(ops[0], f"1.0f / {_sse_read(ops[1])}") + " /* rcpss */"]
+                return [_sse_write(ops[0], f"recomp_rcp_lane({_sse_read(ops[1])})") + " /* rcpss */"]
 
         # ── Packed sqrt / reciprocal / rsqrt, all four lanes ──
         # These once did lane 0 only (like sqrtss), which left lanes 1-3 of
