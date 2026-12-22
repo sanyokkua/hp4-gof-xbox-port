@@ -37,6 +37,7 @@ GEN="${RECOMP_GEN_DIR:-$HERE/gen/$ID}"
 
 cd "$TK"
 if [ "${LIFT_ONLY:-0}" != "1" ]; then
+    rm -f "$GEN/.lift_stamp"      # written again only when this full lift has finished
     ANALYSIS="$TK/tools/disasm/output/$(basename "${XBE%.*}")_analysis.json"
     mkdir -p "$(dirname "$ANALYSIS")"
     "$PY" -m tools.xbe_parser "$XBE" --json "$ANALYSIS" --quiet
@@ -58,3 +59,5 @@ LIFT_OPTS=()
 "$PY" -m tools.recomp "$XBE" --game-name "$GAME_NAME" --all --split 250 \
     --gen-dir "$GEN" --exclude-manual "$GAMEDIR/hooks.c" \
     --mmio-sections "$MMIO_SECTIONS" ${LIFT_OPTS[@]+"${LIFT_OPTS[@]}"}
+# A full lift records what it was made from (seeds, lift.env, lifter): tools/build_release.sh lifts again when that changes.
+[ "${LIFT_ONLY:-0}" = "1" ] || bash "$HERE/tools/lift_stamp.sh" "$ID" > "$GEN/.lift_stamp"

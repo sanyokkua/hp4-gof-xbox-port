@@ -7,7 +7,8 @@
 #   build_game.sh compile   <kit> <game id> <libs dir> <work> <out binary>
 #
 # <kit> is the folder made by tools/kit.py (lift/, py/, games/<id>/lift, games/<id>/lib). <libs dir> holds the SDL dylibs.
-# translate: the lifter turns the program into C files in <work>/gen. A finished run leaves <work>/gen/.done.
+# translate: the lifter turns the program into C files in <work>/gen. A finished run leaves <work>/gen/.done (the digest
+#            of the kit's lifter and the game's lift files, lift_stamp).
 # compile:   clang builds every C file into <work>/obj, then the runtime objects are linked in; the result is <out>.
 #            RECOMP_BUILD_JOBS sets the number of parallel compiles (default: the performance cores).
 # stdout:    "PROGRESS <0-100> <text>" lines for the current phase (every 2 s while a tool runs), "LOG <text>" lines (the tools'
@@ -97,13 +98,23 @@ load_lift_env() {
   [ -n "$GAME_NAME" ] || die "The lift settings of the game $2 name no game."
 }
 
+# The digest of every lift input in the kit: the lifter (lift/: its tools and the register-model headers) and the game's
+# seed_functions.json, hooks.c and lift.env. A lift made from other inputs (an earlier kit) is not this kit's lift.
+lift_stamp() {
+  (cd "$1" && find lift "games/$2/lift" -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256) |
+    shasum -a 256 | cut -d' ' -f1
+}
+
 translate() {
   local kit="$1" game="$2" xbe="$3" work="$4"
   [ -f "$xbe" ] || die "The game's program (default.xbe) is missing."
   mkdir -p "$work"
   work="$(absolute "$work")"; kit="$(absolute "$kit")"; xbe="$(absolute "$xbe")"
   load_lift_env "$kit" "$game"
-  if [ ! -f "$work/gen/.done" ]; then
+  # .done holds the lift_stamp of the kit that made the lift: a lift of an earlier kit (another register model, other
+  # seeds or another lifter) is made again, as it may not link against this kit's runtime or may miss functions.
+  local stamp; stamp="$(lift_stamp "$kit" "$game")" && [ -n "$stamp" ] || die "The kit's lifter could not be read."
+  if [ "$(cat "$work/gen/.done" 2>/dev/null)" != "$stamp" ]; then
     say 1 "Translating the game's program to C"
     rm -rf "$work/gen" "$work/tk"
     mkdir -p "$work/gen" "$work/tk"
@@ -127,7 +138,7 @@ translate() {
         lift_py -m tools.recomp "$xbe" --game-name "$GAME_NAME" --all --split 250 --gen-dir "$work/gen" \
           --exclude-manual "$lift/hooks.c" --mmio-sections "$MMIO_SECTIONS" -v ||
       die "The game's program could not be translated. Details: $(lift_lines | tail -n 2 | tr '\n' ' ')"
-    touch "$work/gen/.done"
+    echo "$stamp" > "$work/gen/.done"
   fi
   say 100 "Translated"
 }
