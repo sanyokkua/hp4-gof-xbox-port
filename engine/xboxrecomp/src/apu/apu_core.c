@@ -22,6 +22,7 @@
 #include <stdatomic.h>
 #include "apu_state.h"
 #include "apu.h"
+#include "apu_ff.h"
 #include "apu_xaudio2.h"
 #include "fpconv.h"
 
@@ -433,7 +434,8 @@ int mcpx_apu_pacing_stats(char *buf, int cap)
  * step with the game as they would at its own speed (a game that waits for a sound to end waits as many passes).
  * The title waits on mcpx_apu_ff_behind_us to keep the APU with it. 0: the wall clock. */
 static _Atomic int64_t g_ff_now_us, g_ff_done_us;
-static _Atomic int g_ff_rebase, g_ff_align;
+static _Atomic int g_ff_align;
+static int s_ff_deadline;           /* APU thread: next_frame_time_us is on the title's clock (apu_ff.h) */
 
 void mcpx_apu_ff_start(void)
 {
@@ -465,30 +467,24 @@ int mcpx_apu_ff_ready(void)
 
 void mcpx_apu_ff_stop(void)
 {
-    atomic_store(&g_ff_now_us, 0);
-    atomic_store(&g_ff_rebase, 1);   /* the deadline back on the wall clock (it ran ahead of it) */
+    atomic_store(&g_ff_now_us, 0);   /* the APU thread puts its deadline back on the wall clock (apu_ff.h) */
 }
 
 /* The fast-forward's pacing: one block once the title's clock has passed its deadline. */
 static int ff_throttle(MCPXAPUState *d)
 {
-    int64_t now;
-    if (atomic_exchange(&g_ff_rebase, 0)) {
-        d->next_frame_time_us = 0;
+    do {
+        if (apu_ff_wall(&s_ff_deadline, atomic_load(&g_ff_now_us), &d->next_frame_time_us))
+            return 0;
+        if (atomic_exchange(&g_ff_align, 0) || !d->next_frame_time_us)   /* the blocks on the title's clock from its start */
+            d->next_frame_time_us = atomic_load(&g_ff_done_us);
+        atomic_store(&g_ff_done_us, d->next_frame_time_us);   /* every block before this one is out */
+        while (!pause_req(d) &&
+               apu_ff_wait(atomic_load(&g_ff_now_us), atomic_load(&g_ff_align), d->next_frame_time_us))
+            qemu_cond_timedwait(&d->cond, &d->lock, 1);
+    } while (atomic_load(&g_ff_align));                       /* started again while waiting */
+    if (apu_ff_wall(&s_ff_deadline, atomic_load(&g_ff_now_us), &d->next_frame_time_us))    /* stopped while waiting */
         return 0;
-    }
-    if (!(now = atomic_load(&g_ff_now_us)))
-        return 0;
-    if (atomic_exchange(&g_ff_align, 0) || !d->next_frame_time_us)   /* the blocks on the title's clock from its start */
-        d->next_frame_time_us = atomic_load(&g_ff_done_us);
-    atomic_store(&g_ff_done_us, d->next_frame_time_us);   /* every block before this one is out */
-    while (!pause_req(d) && (now = atomic_load(&g_ff_now_us)) && d->next_frame_time_us > now)
-        qemu_cond_timedwait(&d->cond, &d->lock, 1);
-    if (!now) {                      /* stopped while waiting */
-        atomic_store(&g_ff_rebase, 0);
-        d->next_frame_time_us = 0;
-        return 0;
-    }
     d->next_frame_time_us += EP_FRAME_US;
     return 1;
 }

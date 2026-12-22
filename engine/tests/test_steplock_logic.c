@@ -276,6 +276,24 @@ int main(void)
         CHECK(sl_follow(6000000u, &f, 4000000u) == 0 && f == 0);                 /* a 5 s jump asleep (anchor ahead) */
         CHECK(sl_follow(6000000u, &f, 7900000u) == 0);                              /* woken, under 2 s */
     }
+    {   /* an advance, then a stall: the vblanks of real time come on top of the time the advance reached, not on top
+         * of the vblank grid below it (up to two vblanks were lost) */
+        uint64_t v = 10, fl = 0, n, now, f = 0;
+        CHECK(sl_advance(&v, &fl, 12500) && v == 11);                           /* 1489 units ahead of the grid */
+        n = sl_follow(1000000u, &f, 3500000u);
+        CHECK(n == 149);
+        fl = sl_follow_floor(v, fl, n);
+        v += n;
+        now = sl_units_now(v, fl);
+        CHECK(now == 12500u + 149u * 1001u);
+        fl = sl_follow_floor(v, fl, 1);                                          /* and again, vblank by vblank */
+        v += 1;
+        CHECK(sl_units_now(v, fl) == now + 1001u);
+        CHECK(fl - v * 1001u < 2u * 1001u);                                      /* the lead sl_advance allows */
+        CHECK(sl_follow_floor(10, 0, 149) == 0 && sl_follow_floor(10, 10010, 149) == 10010 &&
+              sl_follow_floor(10, 9000, 149) == 9000);                           /* no lead: the floor stays */
+        CHECK(sl_follow_floor(0, UINT64_MAX - 1, 5) == UINT64_MAX);
+    }
     {   /* conversions in 128 bits: no rate wraps */
         CHECK(sl_tick_units(UINT64_MAX, 1) == 1 && sl_tick_units(UINT64_MAX, UINT64_MAX) == 60000u);
         CHECK(sl_units_ticks(UINT64_MAX, 60000u) == UINT64_MAX && sl_units_ticks(60000u, UINT64_MAX) == UINT64_MAX);

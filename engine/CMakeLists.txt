@@ -194,6 +194,14 @@ target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)
 set_source_files_properties(tests/test_mtl_translate.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 target_link_libraries(test_mtl_translate PRIVATE "-framework Metal" "-framework Foundation")
 add_test(NAME mtl_translate COMMAND test_mtl_translate)
+# Shader programs and pipelines: what a draw starts and waits for, failures, the record file (skips itself likewise).
+add_executable(test_mtl_pipes tests/test_mtl_pipes.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_pipes.m
+               ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_cachefile.c)
+target_include_directories(test_mtl_pipes PRIVATE ${XBOXRECOMP_DIR}/src)
+set_source_files_properties(tests/test_mtl_pipes.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_pipes.m
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc;-Wno-unguarded-availability-new;-Wno-unguarded-availability")
+target_link_libraries(test_mtl_pipes PRIVATE "-framework Metal" "-framework Foundation")
+add_test(NAME mtl_pipes COMMAND test_mtl_pipes)
 add_executable(test_mtl_cachefile tests/test_mtl_cachefile.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_cachefile.c)
 target_include_directories(test_mtl_cachefile PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME mtl_cachefile COMMAND test_mtl_cachefile)
@@ -237,6 +245,10 @@ add_executable(test_apu_mixmath tests/test_apu_mixmath.c)
 target_include_directories(test_apu_mixmath PRIVATE ${XBOXRECOMP_DIR}/src/apu)
 target_link_libraries(test_apu_mixmath PRIVATE m)
 add_test(NAME apu_mixmath COMMAND test_apu_mixmath)
+# The end of a title's fast-forward: whose clock the APU's deadline is on (apu_ff.h).
+add_executable(test_apu_ff tests/test_apu_ff.c)
+target_include_directories(test_apu_ff PRIVATE ${XBOXRECOMP_DIR}/src/apu)
+add_test(NAME apu_ff COMMAND test_apu_ff)
 
 # The front end's idle-voice trap as DirectSound's ISR sees it: one FETINTSTS per trap, and a second idle voice in a
 # frame waits for the trap to end (apu_core.c, apu_vp.c).

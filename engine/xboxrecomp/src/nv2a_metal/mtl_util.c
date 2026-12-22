@@ -405,6 +405,15 @@ void mu_offscreen_size(double drawable_w, double drawable_h, uint32_t pic_w, uin
     }
 }
 
+double mu_gpu_busy_ms(double *busy_until, double start, double end)
+{
+    double from = fmax(start, *busy_until);
+    if (end <= from)
+        return 0.0;
+    *busy_until = end;
+    return (end - from) * 1e3;
+}
+
 int mu_fps_counter_env(const char *value)
 {
     return value && value[0] == '1';

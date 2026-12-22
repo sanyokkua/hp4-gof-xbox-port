@@ -337,25 +337,44 @@ static void test_setter(void)
     CHECK(mr_repeat_layer_requested() == 0);
 }
 
+/* Stage 1 is something else and writes r1; stage 2 repeats tex0. */
+static void later_case(Case *p)
+{
+    base_case(p);
+    p->cs.w[XL_CS_CONTROL] = 3;
+    p->cs.w[XL_CS_STAGES] = 1u | 1u << 5 | 1u << 10;
+    p->cs.w[XL_CS_COLOR_IN(1)] = IN(R_R0, R_DIFFUSE, 0, 0);
+    p->cs.w[XL_CS_COLOR_OUT(1)] = 0x0Du << 8;
+    p->cs.w[XL_CS_ALPHA_OUT(1)] = 0x0Du << 8;
+    p->cs.w[XL_CS_COLOR_IN(2)] = IN(R_T2, R_R0, 0, 0);
+    p->cs.w[XL_CS_COLOR_OUT(2)] = OUT_SUM_R0_X2;
+    p->b.tex_va[1] = 0x00200000u;
+    p->b.tex_va[2] = p->b.tex_va[0];
+    p->b.attr_present |= 1u << 11;
+    p->b.attr_direct |= 1u << 11;
+    p->b.direct[11] = p->b.direct[9];
+    memcpy(&p->regs[0x1B80 / 4], &p->regs[0x1B00 / 4], 0x40);
+    p->regs[0x1B40 / 4] = 0x00200000u;
+}
+
 static void test_later_stage(void)
 {
+    static const uint32_t to_r0[] = { 0x0Cu << 8, 0x0Cu << 4, 0x0Cu };    /* the sum, A x B, C x D */
     Case c;
-    base_case(&c);                       /* stage 1 is something else, stage 2 repeats tex0: the first match is 2 */
-    c.cs.w[XL_CS_CONTROL] = 3;
-    c.cs.w[XL_CS_STAGES] = 1u | 1u << 5 | 1u << 10;
-    c.cs.w[XL_CS_COLOR_IN(1)] = IN(R_R0, R_DIFFUSE, 0, 0);
-    c.cs.w[XL_CS_COLOR_IN(2)] = IN(R_T2, R_R0, 0, 0);
-    c.cs.w[XL_CS_COLOR_OUT(2)] = OUT_SUM_R0_X2;
-    c.b.tex_va[1] = 0x00200000u;
-    c.b.tex_va[2] = c.b.tex_va[0];
-    c.b.attr_present |= 1u << 11;
-    c.b.attr_direct |= 1u << 11;
-    c.b.direct[11] = c.b.direct[9];
-    memcpy(&c.regs[0x1B80 / 4], &c.regs[0x1B00 / 4], 0x40);
-    c.regs[0x1B40 / 4] = 0x00200000u;
+    later_case(&c);
     CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 2);
     c.cs.w[XL_CS_CONTROL] = 2;           /* stage 2 not run */
     CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+
+    /* stage 1 writes r0, colour or alpha: stage 2 multiplies something else than stage 0's layer */
+    for (unsigned i = 0; i < sizeof to_r0 / sizeof to_r0[0]; i++) {
+        later_case(&c);
+        c.cs.w[XL_CS_COLOR_OUT(1)] = to_r0[i];
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+        later_case(&c);
+        c.cs.w[XL_CS_ALPHA_OUT(1)] = to_r0[i];
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    }
 }
 
 static void test_apply(void)

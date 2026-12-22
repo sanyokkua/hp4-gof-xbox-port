@@ -8,11 +8,14 @@ take turns (engine/tools/lift_lock.sh). make_dmg.sh refuses a stale lift. The li
 the scripts are the repo's own.
 Run: /usr/bin/python3 -IB -m unittest discover -s tests -p 'test_*.py'
 """
+import fcntl
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -68,7 +71,7 @@ class Relift(unittest.TestCase):
 
     def env(self, xbe=True, **extra):
         env = dict(os.environ, CALLS=self.calls, FAKE_TPL=os.path.join(self.root, "engine/xboxrecomp/templates/runtime"))
-        for k in ("GAME_XBE", "XBOXRECOMP_DIR", "LIFT_LOCK_HELD"):
+        for k in ("GAME_XBE", "XBOXRECOMP_DIR", "LIFT_LOCK_HELD", "LIFT_LOCKS"):
             env.pop(k, None)
         if xbe:
             env["GAME_XBE"] = os.path.join(self.root, "default.xbe")
@@ -153,39 +156,95 @@ class Relift(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.gen, ".lift_stamp")))
         self.assertEqual(self.build()[:2], (0, True))                         # the next build lifts them
 
-    def test_a_held_lock_is_waited_for_and_a_dead_ones_is_taken(self):
+    def hold(self):
+        """The gen folder's lock, held by this process until the file is closed."""
+        os.makedirs(self.gen, exist_ok=True)
+        f = open(os.path.join(self.gen, ".lift.flock"), "a")
+        self.addCleanup(f.close)
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return f
+
+    def test_a_held_lock_is_waited_for(self):
         self.build()
-        lock = os.path.join(self.gen, ".lift.lock")
-        holder = subprocess.Popen(["/bin/sleep", "3"])
-        self.addCleanup(holder.kill)
-        os.mkdir(lock)
-        self.write(os.path.relpath(os.path.join(lock, "pid"), self.root), str(holder.pid))
+        held = self.hold()
         t0 = time.monotonic()
-        threading_free = subprocess.Popen(["/bin/bash", "-c", "sleep 1.5; rm -rf '%s'" % lock])
+        threading.Timer(1.5, held.close).start()
         code, _, err = self.build()
-        threading_free.wait()
         self.assertEqual(code, 0, err)
         self.assertGreaterEqual(time.monotonic() - t0, 1.4)
         self.assertIn("waiting", err)
-        holder.kill(); holder.wait()
-        os.mkdir(lock)                                                         # a lock left by a process that died
-        self.write(os.path.relpath(os.path.join(lock, "pid"), self.root), str(holder.pid))
-        t0 = time.monotonic()
-        self.assertEqual(self.build()[0], 0)
-        self.assertLess(time.monotonic() - t0, 5)
-        self.assertFalse(os.path.exists(lock))
+
+    def test_a_killed_holders_lock_goes_to_one_waiter_at_a_time(self):
+        """The old lock (a folder with the holder's pid) could be taken by two waiters once its holder had died."""
+        log, script = os.path.join(self.root, "log"), os.path.join(self.root, "engine/tools/lift_lock.sh")
+
+        def locker(name, then):
+            return subprocess.Popen(["/bin/bash", "-c", 'set -e; . "$1"; lift_lock "$2"; echo "in $3" >> "$4"; ' + then,
+                                     "_", script, self.gen, name, log], env=self.env(), stderr=subprocess.DEVNULL)
+
+        def lines():
+            if not os.path.exists(log):
+                return []
+            with open(log) as f:
+                return f.read().split("\n")[:-1]
+        holder = locker("holder", "exec /bin/sleep 60")
+        self.addCleanup(holder.kill)
+        for _ in range(100):
+            if lines():
+                break
+            time.sleep(0.1)
+        self.assertEqual(lines(), ["in holder"])
+        waiters = [locker("w%d" % i, 'sleep 0.3; echo "out $3" >> "$4"') for i in range(4)]
+        time.sleep(1)
+        self.assertEqual(lines(), ["in holder"])
+        holder.kill()
+        holder.wait()
+        for w in waiters:
+            self.assertEqual(w.wait(timeout=30), 0)
+        rest = lines()[1:]
+        self.assertEqual(len(rest), 8)
+        for a, b in zip(rest[::2], rest[1::2]):                               # each one out before the next is in
+            self.assertEqual((a[:3], b), ("in ", "out " + a[3:]))
+
+    def test_a_script_holds_several_locks_and_its_children_know(self):
+        other = os.path.join(self.root, "build/gen/g2")
+        script = os.path.join(self.root, "engine/tools/lift_lock.sh")
+        r = subprocess.run(["/bin/bash", "-c", 'set -e; . "$1"; lift_lock "$2"; lift_lock "$3"; '
+                            '/bin/bash -c \'set -e; . "$1"; lift_lock "$2"; lift_lock "$3"\' _ "$@"; '
+                            '/usr/bin/python3 -IB -c "$4" "$2" "$3"', "_", script, self.gen, other,
+                            "import fcntl, sys\n"
+                            "for gen in sys.argv[1:]:\n"
+                            "    try: fcntl.flock(open(gen + '/.lift.flock', 'a'), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                            "    except BlockingIOError: print('held')\n"],
+                           env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (0, "held\nheld\n"), r.stderr)
+
+    def test_a_childs_own_lock_leaves_the_inherited_one_open(self):
+        """A child that outlives its parent still holds the parent's lock, also after it took another."""
+        script = os.path.join(self.root, "engine/tools/lift_lock.sh")
+        child = 'set -e; . "$1"; lift_lock "$2"; lift_lock "$3"; echo ready; exec /bin/sleep 60'
+        r = subprocess.Popen(["/bin/bash", "-c", 'set -e; . "$1"; lift_lock "$2"; echo $$; /bin/bash -c "$4" _ "$1" "$2" "$3" & '
+                              'echo $!; wait', "_", script, self.gen, os.path.join(self.root, "build/gen/g2"), child],
+                             env=self.env(), stdout=subprocess.PIPE, text=True)
+        self.addCleanup(r.stdout.close)
+        r.stdout.readline()
+        said = sorted([r.stdout.readline().strip(), r.stdout.readline().strip()])      # the child's pid, "ready"
+        self.addCleanup(os.kill, int(said[0]), signal.SIGKILL)
+        self.assertEqual(said[1], "ready")
+        r.kill()
+        r.wait()
+        with open(os.path.join(self.gen, ".lift.flock"), "a") as f, self.assertRaises(BlockingIOError):
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_regen_reads_lift_env_once_it_holds_the_lock(self):
         self.build()
-        lock = os.path.join(self.gen, ".lift.lock")
-        os.mkdir(lock)
-        self.write(os.path.relpath(os.path.join(lock, "pid"), self.root), str(os.getpid()))   # a live holder
+        held = self.hold()
         regen = subprocess.Popen(["/bin/bash", os.path.join(self.root, "engine/tools/regen.sh"), "g1"],
                                  env=self.env(RECOMP_GEN_DIR=self.gen, PYTHON=os.path.join(self.root, ".venv/bin/python3")),
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         time.sleep(1.5)                                                        # regen waits for the lock
         self.write("games/g1/lift.env", 'GAME_NAME="G2"\nMMIO_SECTIONS=""\n')   # the holder's last edit
-        shutil.rmtree(lock)
+        held.close()
         out, err = regen.communicate(timeout=60)
         self.assertEqual(regen.returncode, 0, err)
         with open(self.calls + ".name") as f:
@@ -193,8 +252,32 @@ class Relift(unittest.TestCase):
         os.remove(self.calls)
         self.assertEqual(self.build()[:2], (0, False))                         # its stamp is that lift.env's
 
-    def test_make_dmg_refuses_a_stale_lift(self):
+    def test_a_lift_only_run_with_other_lift_settings_takes_the_stamp_away(self):
+        """LIFT_ONLY=1 writes no stamp of its own; the old one stays only while it still names the lift's inputs."""
+        def lift_only(**extra):
+            r = subprocess.run(["/bin/bash", os.path.join(self.root, "engine/tools/regen.sh"), "g1"],
+                               env=self.env(LIFT_ONLY="1", RECOMP_GEN_DIR=self.gen,
+                                            PYTHON=os.path.join(self.root, ".venv/bin/python3"), **extra),
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            os.remove(self.calls)
         self.build()
+        self.append("games/g1/hooks.c", "/* a body edit */\n")
+        lift_only()
+        self.assertEqual(self.build()[:2], (0, False))                         # the same settings: still valid
+        lift_only(RECOMP_REG_LOCALS="0")
+        self.assertEqual(self.build()[:2], (0, True))                          # the default build lifts again
+        lift_env = 'GAME_NAME="G"\nMMIO_SECTIONS=""\n'
+        self.write("games/g1/lift.env", lift_env + "SSE_FZ=1\n")
+        lift_only()
+        self.write("games/g1/lift.env", lift_env)                              # tried, then put back
+        self.assertEqual(self.build()[:2], (0, True))
+        lift_only(EDIT_DURING_LIFT=os.path.join(self.root, "games/g1/lift.env"))   # edited while it ran, then put back
+        self.write("games/g1/lift.env", lift_env)
+        self.assertEqual(self.build()[:2], (0, True))
+
+    def dmg_tree(self):
+        """What make_dmg.sh checks first: a committed tree with one ready game."""
         for rel, text in (("VERSION", "1.0\n"), ("installer/installer.json", '{"title": "T", "version": "1.0"}'),
                           ("games/g1/game.json", '{"id": "g1", "ready": true}'), ("build/deps/lib/libSDL3.0.dylib", "")):
             self.write(rel, text)
@@ -202,6 +285,28 @@ class Relift(unittest.TestCase):
         subprocess.run(["git", "-C", self.root, "add", "-A"], check=True)
         subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "t"],
                        check=True)
+
+    def test_make_dmg_waits_for_a_lift_or_build_of_its_games(self):
+        self.build()
+        self.dmg_tree()
+        self.append("games/g1/seed_functions.json")            # stale: it ends at the stamp check, after the lock
+        subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "t"],
+                       check=True)
+        held = self.hold()
+        dmg = subprocess.Popen(["/bin/bash", os.path.join(self.root, "tools/make_dmg.sh"), "disc"],
+                               env=self.env(xbe=False, PATH="/usr/bin:/bin"), stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(dmg.kill)
+        time.sleep(3)
+        self.assertIsNone(dmg.poll())
+        held.close()
+        out, _ = dmg.communicate(timeout=60)
+        self.assertIn("waiting", out)
+        self.assertIn("lift of g1 is older than its inputs", out)
+
+    def test_make_dmg_refuses_a_stale_lift(self):
+        self.build()
+        self.dmg_tree()
 
         def dmg():
             return subprocess.run(["/bin/bash", os.path.join(self.root, "tools/make_dmg.sh"), "disc"],

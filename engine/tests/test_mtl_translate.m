@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "nv2a_metal/mtl_translate.h"
+#include "fixed_vertex_ref.h"
 
 static id<MTLDevice> gpu;
 static id<MTLCommandQueue> queue;
@@ -1044,7 +1045,7 @@ typedef struct {
     float pos[4], col[4], tc[4][4];
 } Vtx;
 
-static unsigned draw_projected;            /* xl_emit_pixel_projected's mask for draw() */
+static unsigned draw_projected;            /* the XL_VAR_PROJECTED mask for draw() */
 static unsigned draw_var;                  /* the vertex shader variant (XL_VAR_*) for draw() */
 static XlFogParams draw_fog;               /* its fog unit state (XL_VAR_FOG) */
 static float draw_depth[16];               /* XL_VAR_WDEPTH: the depth buffer after the draw (cleared to 1) */
@@ -1067,13 +1068,14 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     id<MTLCommandBuffer> cb;
     id<MTLRenderCommandEncoder> e;
     XlVertexParams vp;
+    XlFixedParams fixed;
     float zero[16][4];
     id<MTLBuffer> vb, kb;
     MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
     id<MTLSamplerState> near;
 
     if (!xl_emit_vertex_var(&vtext, prog, plen, draw_var) ||
-        !xl_emit_pixel_var(&ftext, cs, 1, draw_projected, draw_var & XL_VAR_WDEPTH))
+        !xl_emit_pixel_var(&ftext, cs, 1, (draw_var & XL_VAR_WDEPTH) | XL_VAR_PROJECTED(draw_projected)))
         return 0;
     vert_lib = build(&vtext, NULL);
     frag_lib = build(&ftext, NULL);
@@ -1153,6 +1155,8 @@ static int draw(const XlCombState *cs, const XlPixelParams *pp, id<MTLTexture> c
     }
     [e setVertexBytes:&vp length:sizeof vp atIndex:16];
     [e setVertexBuffer:kb offset:0 atIndex:17];
+    memset(&fixed, 0, sizeof fixed);
+    [e setVertexBytes:&fixed length:sizeof fixed atIndex:18];
     if (draw_var & XL_VAR_FOG)
         [e setVertexBytes:&draw_fog length:sizeof draw_fog atIndex:19];
     [e setFragmentBytes:pp length:sizeof *pp atIndex:0];
@@ -1570,12 +1574,12 @@ static int fixed_run(const float in[8][4], float out[5][4])
     float a[8][4];
     void *data[3] = { a, &F, out };
     size_t size[3] = { sizeof a, sizeof F, 5 * 16 };
-    if (!xl_fixed_capture(fx_regs, 0xF, &fs) || !xl_emit_fixed_vertex(&t, &fs)) {
+    if (!xl_fixed_capture(fx_regs, 0xF, &fs) || !xl_emit_vertex(&t, NULL, 0)) {
         failures++;
         xl_text_release(&t);
         return 0;
     }
-    xl_fixed_fill(fx_regs, &F);
+    xl_fixed_fill(fx_regs, &fs, &F);
     memcpy(a, in, sizeof a);
     lib = build(&t, kFixedKernel);
     xl_text_release(&t);
@@ -1664,17 +1668,15 @@ static void test_fixed_lighting(void)
             EXPECT(same4(o[1], 0, 1, 0, 1));
         }
     }
-    /* F1.4: lighting off and no texgen / matrix: no feature, the shared shader text */
+    /* F1.4: lighting off and no texgen / matrix: no feature, all parameters zero */
     fx_reset();
     {
         XlFixedState fs;
-        XlText a = { 0 }, b = { 0 };
+        XlFixedParams F, zero;
+        memset(&zero, 0, sizeof zero);
         EXPECT(!xl_fixed_capture(fx_regs, 0xF, &fs));
-        EXPECT(xl_fixed_key(&fs) == 0);
-        EXPECT(xl_emit_fixed_vertex(&a, &fs) && xl_emit_vertex(&b, NULL, 0));
-        EXPECT(a.len == b.len && !memcmp(a.buf, b.buf, a.len));
-        xl_text_release(&a);
-        xl_text_release(&b);
+        xl_fixed_fill(fx_regs, &fs, &F);
+        EXPECT(!memcmp(&F, &zero, sizeof F));
     }
 }
 
@@ -1715,6 +1717,7 @@ static void test_fixed_emission(void)
 
 static void test_fixed_texgen(void)
 {
+    XlCombState project2d = { { 0x1u | 0x1u << 5 | 0x1u << 10 | 0x1u << 15 } };
     float o[5][4];
     float in[8][4] = { { 4, 5, 6, 1 }, { 0, 0, 1, 0 }, { 0 }, { 0 }, { 7, 8, 9, 1 } };
     /* F3.1: S, T eye linear, R, Q passed; model-view translate (1, 2, 3) */
@@ -1748,7 +1751,7 @@ static void test_fixed_texgen(void)
         EXPECT(!xl_fixed_capture(fx_regs, 0xE, &fs));                          /* stage 0 not used: nothing */
         fx_set(0x06C0 + 4 * 14, 0.0f); fx_set(0x06C0 + 4 * 15, 1.0f);
         EXPECT(xl_fixed_capture(fx_regs, 0xF, &fs) && fs.matrix == 0x1u);       /* last row (0 0 0 1) */
-        EXPECT(xl_fixed_projected(&fs) == 0);
+        EXPECT(xl_fixed_projected(&fs, &project2d) == 0);
     }
     /* F3.4: matrix enable 0 with a matrix written: no feature at all */
     fx_regs[0x0420 / 4] = 0;
@@ -1777,11 +1780,371 @@ static void test_fixed_texgen(void)
     /* projected stages: matrix or a generated q */
     {
         XlFixedState fs = { 0, { 0x1000u, 0 }, 0x44u };
-        EXPECT(xl_fixed_projected(&fs) == 0x5u);
+        XlCombState plain = { { 0 } };
+        EXPECT(xl_fixed_projected(&fs, &project2d) == 0x5u);
+        EXPECT(xl_fixed_projected(&fs, &plain) == 0);           /* no projective stage: the same pixel shader */
         fs.matrix = 0x4u;
-        EXPECT(xl_fixed_projected(&fs) == 0x1u);
-        EXPECT(xl_fixed_key(&fs) != 0);
+        EXPECT(xl_fixed_projected(&fs, &project2d) == 0x1u);
     }
+}
+
+/* ======================================================================
+ * The one fixed-function vertex shader against the per-state texts it replaced (fixed_vertex_ref.h): every output of
+ * the real vertex function, bit for bit
+ * ====================================================================== */
+
+typedef struct {
+    float pos[4], normal[4], dif[4], spec[4], fog[4], tc[4][4];
+} FixVtx;
+
+#define FIX_COUNT 256
+#define FIX_OUT 9                           /* float4 per vertex written by kFixFragment */
+
+static uint32_t fix_rng = 0x9E3779B9u;
+static uint32_t fix_next(void)
+{
+    fix_rng ^= fix_rng << 13;
+    fix_rng ^= fix_rng >> 17;
+    fix_rng ^= fix_rng << 5;
+    return fix_rng;
+}
+
+/* A number of random size and sign, now and then exactly 0 or 1. */
+static float fix_num(void)
+{
+    static const float size[8] = { 1e-6f, 1e-2f, 1, 1, 1, 10, 100, 1e4f };
+    uint32_t r = fix_next();
+    float f = (float)(fix_next() & 0xFFFFFF) / 8388608.0f - 1.0f;
+    if (r % 13 == 0)
+        return 0;
+    if (r % 17 == 0)
+        return 1;
+    return f * size[(r >> 8) & 7];
+}
+
+static void fix_fill(float *f, size_t n)
+{
+    for (size_t i = 0; i < n; i++)
+        f[i] = fix_num();
+}
+
+static float fix_unit(void) { return (float)(fix_next() & 0xFFFF) / 65535.0f; }
+
+/* One point a vertex; the fragment copies what the vertex function gave, flat, to the vertex's place in `out`. */
+static NSString *const kFixFragment = @
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct In {\n"
+    "    float4 pos [[position]];\n"
+    "    float4 col0 [[user(xl_col0), flat]]; float4 col1 [[user(xl_col1), flat]];\n"
+    "    float4 tc0 [[user(xl_tc0), flat]]; float4 tc1 [[user(xl_tc1), flat]];\n"
+    "    float4 tc2 [[user(xl_tc2), flat]]; float4 tc3 [[user(xl_tc3), flat]];\n"
+    "    float fogv [[user(xl_fogv), flat]]; float2 zw [[user(xl_zw), flat]];\n"
+    "};\n"
+    "fragment void f(In in [[stage_in]], uint id [[primitive_id]], device float4 *out [[buffer(0)]]) {\n"
+    "    device float4 *o = out + 9 * id;\n"
+    "    o[0] = in.pos; o[1] = in.col0; o[2] = in.col1; o[3] = in.tc0; o[4] = in.tc1; o[5] = in.tc2; o[6] = in.tc3;\n"
+    "    o[7] = float4(in.fogv, in.zw, 1.0); o[8] = float4(1.0);\n"
+    "}\n";
+
+static id<MTLRenderPipelineState> fix_pipeline(const XlText *t, id<MTLFunction> frag)
+{
+    static const int offs[16] = { 0, -1, 16, 32, 48, 64, -1, -1, -1, 80, 96, 112, 128, -1, -1, -1 };
+    NSError *err = nil;
+    id<MTLLibrary> lib = build(t, NULL);
+    MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+    MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
+    id<MTLRenderPipelineState> ps;
+    if (!lib)
+        return nil;
+    for (NSUInteger a = 0; a < 16; a++) {
+        vd.attributes[a].bufferIndex = 0;
+        vd.attributes[a].format = MTLVertexFormatFloat4;
+        vd.attributes[a].offset = offs[a] < 0 ? 0 : (NSUInteger)offs[a];
+    }
+    vd.layouts[0].stride = sizeof(FixVtx);
+    d.vertexFunction = [lib newFunctionWithName:@"xl_vertex"];
+    d.fragmentFunction = frag;
+    d.vertexDescriptor = vd;
+    d.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+    d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+    d.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+    ps = [gpu newRenderPipelineStateWithDescriptor:d error:&err];
+    if (!ps)
+        fprintf(stderr, "fixed pipeline: %s\n", err.localizedDescription.UTF8String);
+    return ps;
+}
+
+/* Draw `count` points; GPU time in ms. out: FIX_OUT x float4 a vertex. */
+static double fix_draw(id<MTLRenderPipelineState> ps, id<MTLBuffer> vb, NSUInteger count, const XlVertexParams *vp,
+                       const XlFixedParams *F, const XlFogParams *G, id<MTLBuffer> out)
+{
+    static id<MTLTexture> target;
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    id<MTLCommandBuffer> cb = [queue commandBuffer];
+    id<MTLRenderCommandEncoder> e;
+    if (!target) {
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                      width:64 height:64 mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget;
+        td.storageMode = MTLStorageModePrivate;
+        target = [gpu newTextureWithDescriptor:td];
+    }
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    e = [cb renderCommandEncoderWithDescriptor:pass];
+    [e setRenderPipelineState:ps];
+    [e setDepthClipMode:MTLDepthClipModeClamp];
+    [e setVertexBuffer:vb offset:0 atIndex:0];
+    [e setVertexBytes:vp length:sizeof *vp atIndex:16];
+    [e setVertexBytes:F length:sizeof *F atIndex:18];
+    [e setVertexBytes:G length:sizeof *G atIndex:19];
+    [e setFragmentBuffer:out offset:0 atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypePoint vertexStart:0 vertexCount:count];
+    [e endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    EXPECT(cb.status == MTLCommandBufferStatusCompleted);
+    return (cb.GPUEndTime - cb.GPUStartTime) * 1e3;
+}
+
+/* A state as xl_fixed_capture can give it: colour sources 0..2, texgen XL_GEN_*, light kinds 0..3. */
+static XlFixedState fix_state(int i)
+{
+    XlFixedState fs = { 0 };
+    static const uint32_t light[] = {
+        0, 0x1u, 0x3u, 0x00010001u, 0x00010003u, 0x00020003u, 0x00030003u, 0x002A0003u, 0x02AA0001u, 0xFFFF0003u,
+        0x55550001u, 0x80000003u, 0x001A0003u, 0x00011101u, 0x002A1103u, 0x00020101u, 0x00020403u, 0x00020503u,
+        0x00020903u, 0x00021003u, 0x00022003u, 0x00022A03u, 0x00020603u, 0x00021503u,
+    };
+    const int named = (int)(sizeof light / sizeof light[0]);
+    if (i < named) {
+        fs.light = light[i];
+        return fs;
+    }
+    if (i < named + 5) {                    /* one texgen mode on all components of every stage */
+        fs.texgen[0] = fs.texgen[1] = 0x11111111u * (uint32_t)(i - named + 1);
+        return fs;
+    }
+    if (i == named + 5) {                   /* texture matrices alone */
+        fs.matrix = 0xFF;
+        return fs;
+    }
+    if (fix_next() % 5) {
+        fs.light = XL_FX_LIGHT | (fix_next() & XL_FX_NORMALIZE);
+        for (int k = 0; k < 4; k++)
+            fs.light |= (fix_next() % 3) << (8 + 2 * k);
+        for (int l = 0; l < 8; l++)
+            if (fix_next() % 3 == 0)
+                fs.light |= (fix_next() & 3) << (16 + 2 * l);
+    }
+    if (fix_next() % 3)
+        for (int c = 0; c < 16; c++)
+            if (fix_next() & 1)
+                fs.texgen[c >> 3] |= (fix_next() % 6) << (4 * (c & 7));
+    if (fix_next() & 1)
+        fs.matrix = fix_next() & 0xFF;
+    return fs;
+}
+
+static void fix_params(const XlFixedState *fs, int set, XlFixedParams *F)
+{
+    uint32_t w[4] = { fs->light, fs->texgen[0], fs->texgen[1], fs->matrix };
+    fix_fill((float *)F, offsetof(XlFixedParams, state) / 4);
+    if (set == 0) {                          /* a plain scene: identity transforms, colours 0..1, sane attenuation */
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j < 4; j++) {
+                F->mv[i][j] = F->nm[i][j] = i == j;
+                for (int t = 0; t < 4; t++)
+                    F->tm[4 * t + i][j] = i == j;
+            }
+        for (int k = 0; k < 4; k++)
+            F->scene[k] = fix_unit(), F->emission[k] = 1;
+        for (int l = 0; l < 8; l++)
+            for (int k = 0; k < 4; k++) {
+                F->light[l].amb[k] = fix_unit() * 0.2f;
+                F->light[l].dif[k] = fix_unit();
+                F->light[l].dir[k] = k == 2;
+                F->light[l].att[k] = k == 0 ? 1 : 0.01f;
+            }
+    }
+    if (set == 1)                            /* no attenuation terms: k is 0 */
+        for (int l = 0; l < 8; l++)
+            memset(F->light[l].att, 0, 16);
+    memcpy(F->state, w, 16);
+}
+
+static void bench_fixed(id<MTLFunction> frag);
+
+static void test_fixed_equals_reference(void)
+{
+    static const char marker[] = "struct XlLightParams";
+    const unsigned vars[2] = { 0, XL_VAR_FOG };
+    enum { STATES = 150, SETS = 3 };
+    NSError *err = nil;
+    id<MTLLibrary> flib = [gpu newLibraryWithSource:kFixFragment options:opts() error:&err];
+    id<MTLFunction> frag = [flib newFunctionWithName:@"f"];
+    id<MTLBuffer> vb = [gpu newBufferWithLength:FIX_COUNT * sizeof(FixVtx) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> out[2];
+    id<MTLRenderPipelineState> one[2];
+    XlText text[2] = { { 0 }, { 0 } };
+    size_t common[2] = { 0, 0 };
+    FixVtx *v = vb.contents;
+    int bad_states = 0;
+    long shown = 0, compared = 0;
+    if (!frag) {
+        failures++;
+        fprintf(stderr, "fixed fragment: %s\n", err.localizedDescription.UTF8String);
+        return;
+    }
+    for (int k = 0; k < 2; k++) {
+        const char *m;
+        out[k] = [gpu newBufferWithLength:FIX_COUNT * FIX_OUT * 16 options:MTLResourceStorageModeShared];
+        EXPECT(xl_emit_vertex_var(&text[k], NULL, 0, vars[k]));
+        m = strstr(text[k].buf, marker);
+        EXPECT(m != NULL);
+        one[k] = m ? fix_pipeline(&text[k], frag) : nil;
+        if (!one[k]) {
+            failures++;
+            return;
+        }
+        common[k] = (size_t)(m - text[k].buf);
+    }
+    for (int i = 0; i < STATES; i++) {
+        int k = i % 4 == 3, bad = 0;
+        XlFixedState fs = fix_state(i);
+        XlText rt = { 0 };
+        id<MTLRenderPipelineState> ref;
+        EXPECT(ref_emit_fixed_vertex(&rt, text[k].buf, common[k], &fs, vars[k]));
+        ref = fix_pipeline(&rt, frag);
+        xl_text_release(&rt);
+        if (!ref) {
+            failures++;
+            continue;
+        }
+        for (int set = 0; set < SETS; set++) {
+            /* a pre-transformed batch reaches the shader with an all-zero state only */
+            int pre = set == 2 && !(fs.light | fs.texgen[0] | fs.texgen[1] | fs.matrix);
+            XlFixedParams F;
+            XlFogParams G;
+            XlVertexParams vp;
+            fix_params(&fs, set, &F);
+            memset(&vp, 0, sizeof vp);
+            fix_fill(vp.xf[0], 8);
+            for (int c = 0; c < 8; c++)
+                vp.xf[c >> 2][c & 3] *= 1e-4f;   /* near the middle of the 64 x 64 target */
+            vp.xf[2][2] = 0.5f;
+            vp.xf[3][3] = 1;
+            vp.xf_off[0] = vp.xf_off[1] = 32;
+            vp.target[0] = vp.target[1] = 2.0f / 64;
+            vp.target[2] = 1.0f / 0xFFFFFF;
+            vp.target[3] = pre ? XL_PATH_PRETRANSFORMED : XL_PATH_FIXED;
+            vp.pix[0] = vp.pix[1] = 1;
+            vp.pix[2] = vp.pix[3] = 0.5f;
+            memset(&G, 0, sizeof G);
+            fix_fill(G.plane, 20);
+            G.k[0] = 1 + (float)(fix_next() % 3);
+            G.k[1] = (float)(fix_next() & 1);
+            G.k[2] = 1.5f;
+            G.k[3] = -0.01f;
+            G.gen[0] = (float)(fix_next() % 7);
+            for (int n = 0; n < FIX_COUNT; n++) {
+                FixVtx *q = &v[n];
+                fix_fill((float *)q, sizeof *q / 4);
+                q->pos[3] = 1;
+                for (int c = 0; c < 4; c++) {
+                    q->dif[c] = fix_unit();
+                    q->spec[c] = fix_unit();
+                }
+                if (pre) {
+                    q->pos[0] = 64 * fix_unit();
+                    q->pos[1] = 64 * fix_unit();
+                }
+                if (n % 16 == 0)
+                    memset(q->normal, 0, 16);            /* no normal */
+                if (n % 16 == 1)
+                    memcpy(q->pos, F.light[n % 8].pos, 12);   /* at a light (identity model-view) */
+                if (n % 16 == 2)
+                    q->pos[0] = q->pos[1] = q->pos[2] = 0;    /* at the eye */
+                if (n % 16 == 3)
+                    memset(q->tc, 0, sizeof q->tc);
+            }
+            memset(out[0].contents, 0, out[0].length);
+            memset(out[1].contents, 0, out[1].length);
+            fix_draw(ref, vb, FIX_COUNT, &vp, &F, &G, out[0]);
+            fix_draw(one[k], vb, FIX_COUNT, &vp, &F, &G, out[1]);
+            for (int n = 0; n < FIX_COUNT; n++) {
+                const uint32_t *a = (const uint32_t *)out[0].contents + n * FIX_OUT * 4;
+                const uint32_t *b = (const uint32_t *)out[1].contents + n * FIX_OUT * 4;
+                compared++;
+                shown += a[FIX_OUT * 4 - 1] != 0;
+                for (int c = 0; c < FIX_OUT * 4 && !bad; c++)
+                    if (a[c] != b[c]) {
+                        fprintf(stderr, "  state %d (light %08X texgen %08X %08X matrix %02X var %u) set %d vertex %d out "
+                                "%d.%d: %08X, want %08X\n", i, fs.light, fs.texgen[0], fs.texgen[1], fs.matrix, vars[k],
+                                set, n, c / 4, c % 4, b[c], a[c]);
+                        bad++;
+                    }
+            }
+        }
+        bad_states += bad != 0;
+    }
+    printf("fixed-function shader against the per-state texts: %d states, %ld of %ld vertices drawn, %d states differ\n",
+           (int)STATES, shown, compared, bad_states);
+    EXPECT(bad_states == 0);
+    EXPECT(shown > compared * 9 / 10);       /* the comparison saw the vertices */
+    xl_text_release(&text[0]);
+    xl_text_release(&text[1]);
+    bench_fixed(frag);
+}
+
+/* MTL_FIXED_BENCH=1: vertex time of the one shader and of the per-state text (4M vertices, all off the target). */
+static void bench_fixed(id<MTLFunction> frag)
+{
+    static const struct { const char *name; XlFixedState fs; } kind[] = {
+        { "no feature", { 0 } },
+        { "1 infinite light", { 0x00010003u, { 0, 0 }, 0 } },
+        { "3 local lights", { 0x002A0003u, { 0, 0 }, 0 } },
+        { "8 local lights", { 0xAAAA0003u, { 0, 0 }, 0 } },
+        { "3 local lights, reflection, matrix", { 0x002A0003u, { 0x555u, 0 }, 1 } },
+    };
+    enum { N = 4000000 };
+    XlText t = { 0 };
+    id<MTLBuffer> vb, none;
+    id<MTLRenderPipelineState> one;
+    size_t common;
+    XlVertexParams vp;
+    XlFogParams G;
+    if (!getenv("MTL_FIXED_BENCH") || !xl_emit_vertex(&t, NULL, 0))
+        return;
+    vb = [gpu newBufferWithLength:(NSUInteger)N * sizeof(FixVtx) options:MTLResourceStorageModeShared];
+    fix_fill(vb.contents, (size_t)N * sizeof(FixVtx) / 4);
+    memset(&vp, 0, sizeof vp);
+    memset(&G, 0, sizeof G);
+    vp.xf_off[0] = 1e5f;                     /* w is 1e-6 (the matrix is 0), x far to the right */
+    vp.pix[0] = vp.pix[1] = 1;
+    vp.target[0] = vp.target[1] = 2.0f / 64;
+    vp.target[3] = XL_PATH_FIXED;
+    common = (size_t)(strstr(t.buf, "struct XlLightParams") - t.buf);
+    none = [gpu newBufferWithLength:FIX_OUT * 16 options:MTLResourceStorageModePrivate];
+    one = fix_pipeline(&t, frag);
+    for (size_t i = 0; i < sizeof kind / sizeof kind[0]; i++) {
+        XlText rt = { 0 };
+        id<MTLRenderPipelineState> ref;
+        XlFixedParams F;
+        double best[2] = { 1e9, 1e9 };
+        ref_emit_fixed_vertex(&rt, t.buf, common, &kind[i].fs, 0);
+        ref = fix_pipeline(&rt, frag);
+        xl_text_release(&rt);
+        fix_params(&kind[i].fs, 0, &F);
+        for (int r = 0; r < 12; r++) {
+            best[0] = fmin(best[0], fix_draw(ref, vb, N, &vp, &F, &G, none));
+            best[1] = fmin(best[1], fix_draw(one, vb, N, &vp, &F, &G, none));
+        }
+        printf("bench %-36s per-state %.2f ms, one shader %.2f ms (4M vertices)\n", kind[i].name, best[0], best[1]);
+    }
+    xl_text_release(&t);
 }
 
 static void test_projected_q(void)
@@ -1946,8 +2309,8 @@ static void test_wdepth(void)
     /* the plain pixel shader is the variant-0 text; W changes only the W text */
     {
         XlText a = { 0 }, b = { 0 }, c = { 0 };
-        EXPECT(xl_emit_pixel(&a, &cs, 1) && xl_emit_pixel_var(&b, &cs, 1, 0, 0) &&
-               xl_emit_pixel_var(&c, &cs, 1, 0, XL_VAR_WDEPTH));
+        EXPECT(xl_emit_pixel(&a, &cs, 1) && xl_emit_pixel_var(&b, &cs, 1, 0) &&
+               xl_emit_pixel_var(&c, &cs, 1, XL_VAR_WDEPTH));
         EXPECT(a.len == b.len && !memcmp(a.buf, b.buf, a.len));
         EXPECT(c.len != a.len);
         xl_text_release(&a);
@@ -1978,19 +2341,48 @@ static uint64_t golden_mix(uint64_t h, const XlText *t)
 
 /* Digests recorded at commit e6de144 (before the fixed-function lighting, texgen and projective-q work). The pixel
  * digest was recorded again (the water fix branch) for two intended text changes: the bump-environment modes (6, 7 on stages
- * 1..3) and PROJECT3D (2) dividing by q like PROJECT2D. */
-#define GOLDEN_VERTEX 0x11F4825D95A691C0ull
+ * 1..3) and PROJECT3D (2) dividing by q like PROJECT2D. The vertex digest was recorded again at commit 736e19e over the
+ * vertex programs alone, when the fixed-function shader became one text (test_fixed_equals_reference covers that one). */
+#define GOLDEN_VERTEX 0x53292EDEF39A9C4Full
 #define GOLDEN_PIXEL 0x9ABA96DB44B7C74Aull
+
+/* The cold-measurement number: in the text of every kind of shader, and no pixel changes. */
+static void test_cold_nonce(void)
+{
+    static const uint32_t img[4] = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu };
+    id<MTLTexture> t2 = tex2d(2, 2, img);
+    id<MTLTexture> tex[4] = { t2, t2, t2, t2 };
+    const uint32_t nop[1][4] = { { 0, 0, 0, 1 } };
+    XlCombState cs;
+    XlPixelParams pp;
+    Vtx v[4];
+    uint32_t px[2][16];
+    XlText t[3] = { { 0 } };
+    memset(&cs, 0, sizeof cs);
+    cs.w[XL_CS_STAGES] = 1;
+    final_passes(&cs, R_T0);
+    memset(&pp, 0, sizeof pp);
+    pp.test[0] = 0x207;
+    pp.coord[0][0] = pp.coord[0][1] = 1;
+    strip(v, (float[]){ 1.5f, 0.5f, 0, 2 });
+    EXPECT(draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px[0], 1, NULL, 0, NULL));
+    xl_set_cold_nonce(1234567);
+    EXPECT(xl_emit_vertex(&t[0], NULL, 0) && xl_emit_vertex(&t[1], nop, 1) && xl_emit_pixel(&t[2], &cs, 1));
+    for (int i = 0; i < 3; i++) {
+        EXPECT(strstr(t[i].buf, "== 1234567.0") != NULL);
+        xl_text_release(&t[i]);
+    }
+    EXPECT(draw(&cs, &pp, tex, v, 4, MTLPrimitiveTypeTriangleStrip, px[1], 1, NULL, 0, NULL));
+    EXPECT(!memcmp(px[0], px[1], sizeof px[0]));
+    xl_set_cold_nonce(0);
+}
 
 static void test_golden_text(void)
 {
     uint64_t hv = 0xcbf29ce484222325ull, hp = 0xcbf29ce484222325ull;
     XlText t = { 0 };
     golden_rng = 0x2545F491u;
-    /* the shared fixed-function / pre-transformed shader, then 300 programs of 1..40 random instructions */
-    EXPECT(xl_emit_vertex(&t, NULL, 0));
-    hv = golden_mix(hv, &t);
-    xl_text_release(&t);
+    /* 300 programs of 1..40 random instructions */
     for (int p = 0; p < 300; p++) {
         uint32_t ins[40][4];
         unsigned n = 1 + golden_next() % 40;
@@ -2043,9 +2435,11 @@ int main(void)
         test_fixed_lighting();
         test_fixed_emission();
         test_fixed_texgen();
+        test_fixed_equals_reference();
         test_projected_q();
         test_fog_unit();
         test_wdepth();
+        test_cold_nonce();
     }
     printf("mtl_translate: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

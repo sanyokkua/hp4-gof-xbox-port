@@ -160,6 +160,13 @@ static inline uint64_t sl_follow(uint64_t event_us, uint64_t *follow_us, uint64_
     return n;
 }
 
+/* The floor once the 2 s rule adds `n` vblanks to `vblanks`: a floor ahead of the grid (an advance's target) moves on
+ * as far, so the lock's time grows by the whole n vblanks; one the grid has reached stays. */
+static inline uint64_t sl_follow_floor(uint64_t vblanks, uint64_t floor_u, uint64_t n)
+{
+    return floor_u > vblanks * SL_VBLANK_UNITS ? sl_sat_add(floor_u, n * SL_VBLANK_UNITS) : floor_u;
+}
+
 /* The lock's host clock (one per lock, under its lock):
  *   base     the anchor: a host instant (ns) and the lock's time then (units); the units are always the lock's time at
  *            that host instant, so host time to lock time is exact (base + units x 50000/3 ns, no rounding carried);

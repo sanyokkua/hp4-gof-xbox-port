@@ -321,6 +321,13 @@ void sl_lock_wait_read(void)
     lock_event(now_ns());
 }
 
+static void atomic_max(_Atomic uint64_t *a, uint64_t v)
+{
+    uint64_t old = atomic_load(a);
+    while (old < v && !atomic_compare_exchange_weak(a, &old, v))
+        ;
+}
+
 /* 2 s without a lock event (a present, a wait, an advance's deadline): the lock's time follows real time, so no
  * wait can hang (a load's stall on the game thread, as always). While an advance sleeps its anchor is ahead of the
  * host, so nothing is added on top of the jump. */
@@ -331,8 +338,10 @@ static void follow_real(uint64_t t_ns)
     pthread_mutex_lock(&s_tmu);
     last = s_clk.event_ns;
     n = sl_clock_follow(&s_clk, t_ns);
-    if (n)
+    if (n) {
+        atomic_max(&s_floor_u, sl_follow_floor(atomic_load(&s_vblanks), atomic_load(&s_floor_u), n));
         atomic_fetch_add(&s_vblanks, n);
+    }
     pthread_mutex_unlock(&s_tmu);
     if (n && atomic_fetch_add(&follows, 1) < 20)
         fprintf(stderr, "[lock] no present for %.1f s: the timers follow real time (+%llu vblanks)\n",
@@ -385,13 +394,6 @@ uint64_t sl_lock_ticks(unsigned hz)
 uint64_t sl_lock_tsc(void)
 {
     return sl_units_tsc(read_units());
-}
-
-static void atomic_max(_Atomic uint64_t *a, uint64_t v)
-{
-    uint64_t old = atomic_load(a);
-    while (old < v && !atomic_compare_exchange_weak(a, &old, v))
-        ;
 }
 
 /* The jump and its deadline are published together under the clock's lock: the floor, then the deadline as the lock

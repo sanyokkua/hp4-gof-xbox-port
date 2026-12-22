@@ -289,6 +289,29 @@ static void test_attr_reader(void)
     CHECK(mu_attr_type_known(5) && !mu_attr_type_known(3) && !mu_attr_type_known(6));
 }
 
+/* GPU time of command buffers in the order they are reported (seconds): what each adds. */
+static void test_gpu_busy(void)
+{
+    static const struct { double start, end, ms; } rows[] = {
+        { 1.000, 1.010, 10 },       /* the first */
+        { 1.020, 1.035, 15 },       /* no overlap: all of it, not the gap before */
+        { 1.030, 1.050, 15 },       /* overlaps the one before by 5 ms */
+        { 1.050, 1.060, 10 },       /* starts where the one before ended */
+        { 1.052, 1.058, 0 },        /* inside the one before */
+        { 1.055, 1.070, 10 },       /* after that: still counted from 1.060 */
+        { 1.090, 1.100, 10 },
+        { 1.075, 1.085, 0 },        /* reported late, after a later one: nothing, and the next is not counted twice */
+        { 1.095, 1.110, 10 } };
+    double until = 0, sum = 0;
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        double ms = mu_gpu_busy_ms(&until, rows[i].start, rows[i].end);
+        CHECK(fabs(ms - rows[i].ms) < 1e-6);
+        sum += ms;
+    }
+    CHECK(sum <= (1.110 - 1.000) * 1e3);         /* never more than the time that passed */
+    CHECK(until == 1.110);
+}
+
 int main(void)
 {
     test_prims();
@@ -303,6 +326,7 @@ int main(void)
     test_movie_hold();
     test_attr_reader();
     test_present_plan();
+    test_gpu_busy();
     printf("mtl_util: %d checks, %d failed\n", s_checks, s_fail);
     return s_fail != 0;
 }

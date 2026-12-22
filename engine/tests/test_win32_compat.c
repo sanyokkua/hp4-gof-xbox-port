@@ -459,6 +459,7 @@ extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
 extern BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns);
 /* Test hook: called with no lock held each time a wait on a timer wakes from its sleep, before it re-tests. */
 extern void (*w32_test_timer_wake_hook)(void);
+extern int w32_test_object_exists(HANDLE h);
 /* Due time in NT form (negative relative, positive absolute against system_time(), both in 100 ns). */
 extern BOOL w32_waitable_timer_set_ex(HANDLE h, LONGLONG due100ns, LONGLONG (*system_time)(void), LONG period,
                                       int *prevSignaled);
@@ -900,7 +901,41 @@ static void test_timer_terminated_waiter(void)
     CHECK(atomic_load(&s_term_ok) == 1);
     CloseHandle(u);
     CloseHandle(v);
-    CloseHandle(s_term_timer);
+    CHECK(w32_test_object_exists(s_term_timer));
+    CloseHandle(s_term_timer);                           /* the terminated wait's reference went with it: freed */
+    CHECK(!w32_test_object_exists(s_term_timer));
+}
+
+/* A wait for all takes the signals only once every object has one: a wait that does not end leaves each as it was. */
+static void test_wait_all(void)
+{
+    enum { TIMER, EVENT, SEM, MUTEX, LATE, N };
+    HANDLE h[N], two[2];
+    LARGE_INTEGER d = rel_ms(1);
+    LONG prev = -1;
+    h[TIMER] = CreateWaitableTimerW(NULL, FALSE, NULL);
+    h[EVENT] = CreateEventA(NULL, FALSE, TRUE, NULL);
+    h[SEM]   = CreateSemaphoreA(NULL, 1, 10, NULL);
+    h[MUTEX] = CreateMutexA(NULL, FALSE, NULL);
+    h[LATE]  = CreateEventA(NULL, FALSE, FALSE, NULL);
+    CHECK(SetWaitableTimer(h[TIMER], &d, 0, NULL, NULL, FALSE));     /* one-shot */
+    usleep(5000);
+    CHECK(WaitForMultipleObjects(N, h, TRUE, 0) == WAIT_TIMEOUT);
+    CHECK(WaitForMultipleObjects(N, h, TRUE, 20) == WAIT_TIMEOUT);   /* several polls */
+    CHECK(!ReleaseMutex(h[MUTEX]));                                  /* not taken */
+    SetEvent(h[LATE]);
+    CHECK(WaitForMultipleObjects(N, h, TRUE, 1000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(h[TIMER], 0) == WAIT_TIMEOUT);         /* each taken, once */
+    CHECK(WaitForSingleObject(h[EVENT], 0) == WAIT_TIMEOUT);
+    CHECK(WaitForSingleObject(h[LATE], 0) == WAIT_TIMEOUT);
+    CHECK(ReleaseSemaphore(h[SEM], 1, &prev) && prev == 0);
+    CHECK(ReleaseMutex(h[MUTEX]));
+    CHECK(!ReleaseMutex(h[MUTEX]));
+
+    two[0] = two[1] = h[SEM];                                        /* the same object twice: locked and taken once */
+    CHECK(WaitForMultipleObjects(2, two, TRUE, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(h[SEM], 0) == WAIT_TIMEOUT);
+    for (int i = 0; i < N; i++) CloseHandle(h[i]);
 }
 
 /* A source clock that stands still, so a due time against it is exact. */
@@ -972,6 +1007,7 @@ int main(void)
     test_timer_release_keeps_new_signal();
     test_timer_release_beats_timeout();
     test_timer_terminated_waiter();
+    test_wait_all();
     test_registry();
     test_held_fd();
     test_delete_on_close();

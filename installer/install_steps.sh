@@ -15,6 +15,11 @@ set -u
 
 APP_VERSION_FILE="VERSION"
 
+# A folder given with a slash at its end: the names made from it ("<data>.merge-log", "<app>/Contents/") would miss.
+# mac/copy_disc.py drops it too.
+while [[ "${PORT_DATA:-}" == ?*/ ]]; do PORT_DATA="${PORT_DATA%/}"; done
+while [[ "${PORT_APP:-}" == ?*/ ]]; do PORT_APP="${PORT_APP%/}"; done
+
 fail() { echo "ERROR $1"; exit 1; }
 created() { echo "CREATED $1"; }
 make_dir() { [ -d "$1" ] || { created "$1"; mkdir -p "$1" || fail "Could not create $1."; }; }
@@ -199,7 +204,8 @@ step_finish() {
   find "$PORT_WORK" -mindepth 1 -maxdepth 1 ! -name app.new -exec rm -rf {} +
   [ -d "$PORT_WORK/app.new" ] || fail "The new app was not built."
   local old_version
-  old_version="$(app_version "$PORT_APP")" ||
+  # only a game's own migration needs the version: without one, a damaged app is simply replaced
+  old_version="$(app_version "$PORT_APP")" || [ ! -f "$(migration_script)" ] ||
     fail "The installed app's version could not be read ($PORT_APP/Contents/Info.plist is damaged). Nothing was changed."
   mark_migration "$old_version"   # before the swap: a migration that fails or is cut short after it is tried again
   swap_app

@@ -740,6 +740,42 @@ static LONGLONG timespec_left_ns(const struct timespec *ts)
  * re-tests, so a test can put a set between the due time and the waiter's re-test. */
 void (*w32_test_timer_wake_hook)(void);
 
+/* Tests only: 1 while the object behind h is not freed, its handles closed or not. */
+int w32_test_object_exists(HANDLE h)
+{
+    int found;
+    pthread_mutex_lock(&s_objset_mu);
+    found = objset_find(h) >= 0;
+    pthread_mutex_unlock(&s_objset_mu);
+    return found;
+}
+
+/* An object's signal state for the calling thread, and what a wait that ends on it takes. Caller holds o->lock. */
+static int obj_signalled(w32_object *o)
+{
+    switch (o->kind) {
+    case K_EVENT:          return o->signaled;
+    case K_THREAD:         return o->exited;
+    case K_SEM:            return o->sem_count > 0;
+    case K_MUTEX:          return o->mtx_owner == 0 || o->mtx_owner == GetCurrentThreadId();
+    case K_WAITABLE_TIMER: return waitable_due(o);
+    default:               return 1;
+    }
+}
+
+static void obj_take(w32_object *o)
+{
+    switch (o->kind) {
+    case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
+    case K_SEM:   o->sem_count--; break;
+    case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
+    case K_WAITABLE_TIMER:   /* a synchronization timer's wait takes the signal; a period stays armed */
+        if (!o->waitable_manual_reset) o->waitable_triggered = 0;
+        break;
+    default: break;
+    }
+}
+
 /*
  * Wait on a single object. The object lock must NOT be held.
  * Returns WAIT_OBJECT_0 / WAIT_TIMEOUT.
@@ -761,7 +797,8 @@ static void timer_waiter_unlink(w32_object *o, struct timer_waiter *me)
 
 /* TerminateThread cancels the thread (pthread_cancel) at its condvar wait, which returns holding o->lock: take the
  * waiter's record (it lives on the dying stack) off the timer and let the lock go, or the next set or wait on that
- * timer would block for ever. Other kinds keep their old behaviour (a known gap, outside the timer package). */
+ * timer would block for ever; then drop the wait's reference (WaitForSingleObject's obj_get), or the timer would never
+ * be freed. Other kinds keep their old behaviour (a known gap, outside the timer package). */
 static void timer_wait_cancelled(void *arg)
 {
     struct timer_wait_cancel *c = arg;
@@ -772,6 +809,7 @@ static void timer_wait_cancelled(void *arg)
     if (c->linked)
         timer_waiter_unlink(c->o, c->me);
     pthread_mutex_unlock(&c->o->lock);
+    obj_release(c->o);
 }
 
 static DWORD wait_single(w32_object *o, DWORD ms)
@@ -790,29 +828,16 @@ static DWORD wait_single(w32_object *o, DWORD ms)
     seq0 = o->pulse_seq;
 
     for (;;) {
-        int ready = 0;
-        switch (o->kind) {
-        case K_EVENT:
-            ready = o->signaled;
-            if (!ready && o->pulse_seq != seq0 && o->pulse_left > 0) {
-                o->pulse_left--;
-                ready = pulsed = 1;
-            }
+        if (me.released) {              /* the expiration a set re-armed over: only that, never the new signal */
+            pulsed = 1;
             break;
-        case K_THREAD: ready = o->exited;   break;
-        case K_SEM:    ready = (o->sem_count > 0); break;
-        case K_MUTEX:
-            ready = (o->mtx_owner == 0 || o->mtx_owner == GetCurrentThreadId());
-            break;
-        case K_WAITABLE_TIMER:
-            if (me.released)                /* the expiration a set re-armed over: only that, never the new signal */
-                ready = pulsed = 1;
-            else
-                ready = waitable_due(o);
-            break;
-        default:       ready = 1; break;
         }
-        if (ready) break;
+        if (obj_signalled(o)) break;
+        if (o->kind == K_EVENT && o->pulse_seq != seq0 && o->pulse_left > 0) {
+            o->pulse_left--;
+            pulsed = 1;
+            break;
+        }
         if (ms == 0) { result = WAIT_TIMEOUT; break; }   /* a poll never blocks */
         if (o->kind == K_EVENT && !counted) {
             o->event_waiters++;
@@ -874,21 +899,10 @@ static DWORD wait_single(w32_object *o, DWORD ms)
         o->event_waiters--;
     if (counted && o->kind == K_WAITABLE_TIMER)
         timer_waiter_unlink(o, &me);
-    if (result == WAIT_OBJECT_0) {
-        switch (o->kind) {
-        /* A pulse leaves the event unsignaled; only a set state is consumed. */
-        case K_EVENT:
-            if (!pulsed && !o->manual_reset) o->signaled = 0;
-            if (counted && !pulsed && o->set_seq != set0)
-                o->event_wakes++;           /* a waiter the set found blocked has left: the hand-off's mark */
-            break;
-        case K_WAITABLE_TIMER:   /* a synchronization timer's wait takes the signal; a period stays armed */
-            if (!pulsed && !o->waitable_manual_reset) o->waitable_triggered = 0;
-            break;
-        case K_SEM:   o->sem_count--; break;
-        case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
-        default: break;
-        }
+    if (result == WAIT_OBJECT_0 && !pulsed) {   /* a pulse leaves the event unsignaled; only a set state is taken */
+        obj_take(o);
+        if (o->kind == K_EVENT && counted && o->set_seq != set0)
+            o->event_wakes++;               /* a waiter the set found blocked has left: the hand-off's mark */
     }
     pthread_cleanup_pop(0);
     pthread_mutex_unlock(&o->lock);
@@ -970,6 +984,45 @@ static int handles_all_known(DWORD count, const HANDLE *handles)
     return 1;
 }
 
+/* One poll of a wait for all: with every object's lock held (in address order, one listed twice once), takes all of
+ * them if all are signalled, else none. A handle closed before the poll counts as not signalled. */
+static int take_all(DWORD count, const HANDLE *handles)
+{
+    w32_object *held[MAXIMUM_WAIT_OBJECTS];
+    DWORD n = 0, i;
+    int ready = 1, cancel;
+
+    for (i = 0; i < count && ready; i++) {
+        HANDLE h = handles[i];
+        w32_object *o;
+        DWORD at;
+        if (!h || h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS)
+            continue;                       /* always signalled, as in WaitForSingleObject */
+        if (!(o = obj_get(h))) {
+            ready = 0;
+            break;
+        }
+        for (at = n; at > 0 && (uintptr_t)held[at - 1] > (uintptr_t)o; at--)
+            ;
+        if (at > 0 && held[at - 1] == o) {
+            obj_release(o);
+            continue;
+        }
+        memmove(held + at + 1, held + at, (n - at) * sizeof held[0]);
+        held[at] = o;
+        n++;
+    }
+    for (i = 0; i < n; i++) pthread_mutex_lock(&held[i]->lock);
+    for (i = 0; i < n && ready; i++) ready = obj_signalled(held[i]);
+    for (i = 0; i < n && ready; i++) obj_take(held[i]);
+    for (i = 0; i < n; i++) pthread_mutex_unlock(&held[i]->lock);
+    /* a last reference closes a file, where a pthread_cancel would leave the other references behind */
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel);
+    for (i = 0; i < n; i++) obj_release(held[i]);
+    pthread_setcancelstate(cancel, NULL);
+    return ready;
+}
+
 DWORD WaitForMultipleObjects(DWORD count, const HANDLE *handles, BOOL waitAll, DWORD ms)
 {
     return WaitForMultipleObjectsEx(count, handles, waitAll, ms, FALSE);
@@ -982,6 +1035,10 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
     int timed = (ms != INFINITE);
     if (timed) deadline_from_ms(ms, &ts);
 
+    if (waitAll && count > MAXIMUM_WAIT_OBJECTS) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return WAIT_FAILED;
+    }
     if (!handles_all_known(count, handles))
         return WAIT_FAILED;
     for (;;) {
@@ -989,10 +1046,7 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
             return WAIT_IO_COMPLETION;
 
         if (waitAll) {
-            DWORD got = 0;
-            for (DWORD i = 0; i < count; i++)
-                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0) got++;
-            if (got == count) return WAIT_OBJECT_0;
+            if (take_all(count, handles)) return WAIT_OBJECT_0;
         } else {
             for (DWORD i = 0; i < count; i++)
                 if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0)

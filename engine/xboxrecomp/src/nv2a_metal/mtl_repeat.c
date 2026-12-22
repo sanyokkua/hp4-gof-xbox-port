@@ -113,15 +113,24 @@ static int stage_repeats(const XlCombState *cs, const Nv2aRawBatch *b, int s)
     return coords_plain(b, s) && same_coords(b, s);
 }
 
+/* One of an output word's three destinations (C x D, A x B, the sum) is r0. */
+static int writes_r0(uint32_t out)
+{
+    return (out & 0xFu) == REG_R0 || ((out >> 4) & 0xFu) == REG_R0 || ((out >> 8) & 0xFu) == REG_R0;
+}
+
 int mr_repeat_layer_find(const XlCombState *cs, const Nv2aRawBatch *b, int quad_clamped)
 {
     unsigned stages = cs->w[XL_CS_CONTROL] & 0xFFu;
     if (quad_clamped || b->xform != 1 || !b->regs || stages < 2 || !b->tex_va[0] ||
         xl_stage_mode(cs, 0) != MODE_2D || !stage0_exact(cs) || !coords_plain(b, 0))
         return 0;
-    for (int s = 1; s <= 3 && (unsigned)s < stages; s++)
+    for (int s = 1; s <= 3 && (unsigned)s < stages; s++) {
         if (stage_repeats(cs, b, s))
             return s;
+        if (writes_r0(cs->w[XL_CS_COLOR_OUT(s)]) || writes_r0(cs->w[XL_CS_ALPHA_OUT(s)]))
+            return 0;                   /* r0 is no longer stage 0's layer */
+    }
     return 0;
 }
 

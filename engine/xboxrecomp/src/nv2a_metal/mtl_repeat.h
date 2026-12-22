@@ -27,6 +27,7 @@ extern "C" {
  *     (format, wrap, control, pitch, filter and LOD bias, size, palette, border); colour exactly tex_s.rgb x r0.rgb
  *     (either order, C and D zero), the sum to r0 alone, no dot product, no mux, scale x2; texgen and texture matrix
  *     off; its coordinates the same stored vertex array as stage 0's (address, type, size, stride);
+ *   - no stage between them writes r0, colour or alpha (r0 is still stage 0's layer when stage s reads it);
  *   - not when the quad-clamp override applies to the draw (quad_clamped). */
 int mr_repeat_layer_find(const XlCombState *cs, const Nv2aRawBatch *b, int quad_clamped);
 

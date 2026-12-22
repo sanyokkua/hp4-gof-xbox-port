@@ -178,8 +178,8 @@ class ReinstallWithoutTheDisc(Base):
     def test_a_copy_that_was_cut_short_is_undone_before_a_rebuild(self):
         """Killed half way through the merge: a file of the game waits in game.merge-old. The rebuild must not go on
         without it. Runs the real copy_disc.py."""
-        for mode in ("rebuild", "reinstall"):
-            with self.subTest(mode=mode):
+        for mode, slash in (("rebuild", ""), ("reinstall", ""), ("rebuild", "/"), ("reinstall", "//")):
+            with self.subTest(mode=mode, slash=slash):              # a folder given with a slash at its end too
                 env = dict(self.kit(), PORT_MODE=mode, PORT_SOURCE="")
                 for name in ("copy_disc.py", "xdvdfs.py"):
                     shutil.copy(os.path.join(os.path.dirname(SCRIPT), "..", "mac", name), os.path.join(env["PORT_KIT"], "mac"))
@@ -187,10 +187,16 @@ class ReinstallWithoutTheDisc(Base):
                 data = env["PORT_DATA"]
                 write(os.path.join(data + ".merge-old", "movies", "m.xmv"), "movie")
                 write(data + ".merge-log", '["replaced", "movies/m.xmv"]\n')
-                rc, out = bash("run_step disc; run_step copy", env)
+                rc, out = bash("run_step disc; run_step copy", dict(env, PORT_DATA=data + slash))
                 self.assertEqual(rc, 0, out)
                 self.assertEqual(read(os.path.join(data, "movies", "m.xmv")), "movie")
                 self.assertFalse(os.path.exists(data + ".merge-log") or os.path.exists(data + ".merge-old"))
+                shutil.rmtree(data)
+
+    def test_slashes_at_the_end_of_a_folder_are_dropped(self):
+        for given, used in (("/a/b", "/a/b"), ("/a/b/", "/a/b"), ("/a/b//", "/a/b"), ("/", "/"), ("", ""), ("/a\n", "/a\n")):
+            rc, out = bash('echo "$PORT_DATA|$PORT_APP|"', dict(self.env, PORT_DATA=given, PORT_APP=given))
+            self.assertEqual((rc, "\n".join(out)), (0, used + "|" + used + "|"))
 
     def test_missing_game_folders_are_not_reported_as_a_good_install(self):
         """default.xbe is fine but a folder of the game is gone, and there is no disc to copy it from."""
@@ -552,6 +558,13 @@ class Migration(Base):
         self.new_app("0.2.1")
         rc, out = bash("step_finish", self.env)
         self.assert_stopped_before_the_swap(rc, out, "version")
+
+    def test_a_damaged_old_app_is_replaced_when_the_game_has_nothing_to_move(self):
+        write(os.path.join(self.env["PORT_APP"], "Contents", "Info.plist"), "not a plist")
+        self.new_app("0.2.1")
+        rc, out = bash("step_finish", self.env)
+        self.assertEqual((rc, out), (0, ["CREATED " + self.env["PORT_APP"]]))
+        self.assertIn("0.2.1", read(os.path.join(self.env["PORT_APP"], "Contents", "Info.plist")))
 
     def test_an_old_app_with_no_version_is_version_empty(self):
         self.hook('echo "LOG migrated from [$1]"\n')

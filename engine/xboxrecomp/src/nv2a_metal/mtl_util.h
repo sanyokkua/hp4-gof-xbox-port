@@ -166,6 +166,12 @@ MuRect mu_scissor_rect(uint32_t horiz, uint32_t vert, uint32_t aa_x, uint32_t aa
 /* Half a stored pixel in title pixels, for the vertex snap of one axis: 0.5 * title / stored. */
 float mu_snap_half(uint32_t title, uint32_t stored);
 
+/* ---- GPU time ----
+ * Milliseconds the GPU worked on a command buffer that ran from start to end (seconds), without the time already counted
+ * for the buffers before it: buffers of consecutive frames overlap on the GPU (one's vertex work runs beside the other's
+ * pixel work). *busy_until: the latest end so far, 0 at first. One reported after a later one counts what lies past it: 0. */
+double mu_gpu_busy_ms(double *busy_until, double start, double end);
+
 /* ---- BMP: 24-bit, rows bottom-up, from BGRA rows top-first ---- */
 int mu_write_bmp(const char *path, const uint8_t *bgra, uint32_t w, uint32_t h, size_t row_bytes);
 

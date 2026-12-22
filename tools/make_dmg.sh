@@ -30,6 +30,10 @@ for f in games/*/game.json; do
   [ "$(json "$f" ready)" = True ] && READY+=("$(json "$f" id)")
 done
 [ "${#READY[@]}" -gt 0 ] || { echo "no game is ready (games/*/game.json)"; exit 1; }
+# no lift or build of these games runs from the check of their lifts to the end of this script (the kit is packed from them)
+# shellcheck source=../engine/tools/lift_lock.sh
+. engine/tools/lift_lock.sh
+for id in "${READY[@]}"; do lift_lock "$ROOT/build/gen/$id"; done
 # each kit is made from the lift of its game's current inputs (engine/tools/lift_stamp.py; the XBE is the player's)
 for id in "${READY[@]}"; do
   /usr/bin/python3 -IB engine/tools/lift_stamp.py "$id" --check "build/gen/$id" ||

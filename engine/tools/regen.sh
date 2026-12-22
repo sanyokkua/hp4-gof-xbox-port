@@ -15,7 +15,8 @@
 #   GAME_XBE        default.xbe        (default: <repo>/game/<id>/default.xbe)
 #   RECOMP_GEN_DIR  output directory   (default: <repo>/engine/gen/<id>)
 #   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing hooks.c; seeds need the full run); the lift stamp
-#                   (engine/tools/lift_stamp.py, <gen>/.lift_stamp) is written by a full run only
+#                   (engine/tools/lift_stamp.py, <gen>/.lift_stamp) is written by a full run only, and removed here when
+#                   it is not that of these inputs and lifter switches
 #
 # The toolkit's tools/*/output/ folders hold the last game lifted (stamped in tools/disasm/output/.game); lift one
 # game at a time. Grow the seeds with python -m tools.seed_from_log and review every addition: a seed inside a
@@ -42,9 +43,15 @@ XBE="$(cd "$(dirname "$XBE")" && pwd)/$(basename "$XBE")"
 . "$HERE/tools/lift_lock.sh"
 lift_lock "$GEN"
 STAMP=""
+# LIFT_ONLY: the last full lift's stamp goes when it does not name the inputs of what is lifted now
+drop_old_stamp() {
+    /usr/bin/python3 -IB "$HERE/tools/lift_stamp.py" "$ID" --check "$GEN" --xbe "$XBE" || rm -f "$GEN/.lift_stamp"
+}
 if [ "${LIFT_ONLY:-0}" != "1" ]; then
     rm -f "$GEN/.lift_stamp"
     STAMP="$(/usr/bin/python3 -IB "$HERE/tools/lift_stamp.py" "$ID" --xbe "$XBE")"
+else
+    drop_old_stamp
 fi
 # lift.env is read under the lock and after the stamp: an edit before this is in both, one after it fails the check
 # shellcheck source=/dev/null
@@ -73,12 +80,14 @@ LIFT_OPTS=()
 "$PY" -m tools.recomp "$XBE" --game-name "$GAME_NAME" --all --split 250 \
     --gen-dir "$GEN" --exclude-manual "$GAMEDIR/hooks.c" \
     --mmio-sections "$MMIO_SECTIONS" ${LIFT_OPTS[@]+"${LIFT_OPTS[@]}"}
-# A full lift records what it was made from; LIFT_ONLY=1 (the lift step alone, after a hooks.c edit) leaves the stamp
-# as it was, so a later build lifts in full if anything else changed.
+# A full lift records what it was made from; LIFT_ONLY=1 (the lift step alone, after a hooks.c edit) keeps a stamp that
+# still holds before and after it and removes any other, so a later build lifts in full if anything else changed.
 if [ -n "$STAMP" ]; then
     if [ "$(/usr/bin/python3 -IB "$HERE/tools/lift_stamp.py" "$ID" --xbe "$XBE")" != "$STAMP" ]; then
         echo "regen: the seeds, lift.env, hooks, lifter or XBE changed while the lift ran; no stamp written: run again" >&2
         exit 1
     fi
     printf '%s\n' "$STAMP" > "$GEN/.lift_stamp"
+else
+    drop_old_stamp                # an input edited while it ran
 fi

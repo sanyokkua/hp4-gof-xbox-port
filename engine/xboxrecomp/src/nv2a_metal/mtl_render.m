@@ -474,8 +474,7 @@ static void slot_buffer_done(int i, id<MTLCommandBuffer> cb, int is_frame)
     if (is_frame && Opt.fps_log) {
         double gs = cb.GPUStartTime, ge = cb.GPUEndTime;
         if (ge > gs && gs > 0) {
-            double ms = (ge - gs) * 1e3;
-            nv2a_ft_gpu_done(gs, ge);
+            double ms = nv2a_ft_gpu_done(gs, ge);
             pthread_mutex_lock(&R.gpu_lock);
             R.gpu_total_ms += ms;
             R.gpu_peak_ms = fmax(R.gpu_peak_ms, ms);
@@ -2688,8 +2687,7 @@ static void draw_one(const Nv2aRawBatch *b)
     uint8_t fmts[16], feed[16];
     uint64_t prog_id = 0;
     unsigned prog_len = 0;
-    XlFixedState fx;
-    int fixed_features = 0;
+    XlFixedState fx = { 0 };             /* lighting, texgen, texture matrix of a fixed-function batch */
     unsigned var = 0;                    /* XL_VAR_* */
     RenderTarget *t;
     id<MTLRenderCommandEncoder> e;
@@ -2754,7 +2752,8 @@ static void draw_one(const Nv2aRawBatch *b)
         for (int t = 0; t < 4; t++)
             if (xl_stage_mode(&cs, t))
                 used |= 1u << t;
-        fixed_features = xl_fixed_capture(regs, used, &fx);   /* lighting, texgen, texture matrix */
+        if (xl_fixed_capture(regs, used, &fx))
+            var |= XL_VAR_PROJECTED(xl_fixed_projected(&fx, &cs));
     }
     if (atomic_load_explicit(&g_repeat_on, memory_order_relaxed))
         repeat_layer_fix(b, &cs);        /* before the program: the rewritten state is its own program key */
@@ -2763,8 +2762,7 @@ static void draw_one(const Nv2aRawBatch *b)
     if (Opt.wdepth && di >= 0 && regs[0x30C / 4] && ((regs[0x290 / 4] >> 16) & 1)) {
         var |= XL_VAR_WDEPTH;
     }
-    prog = fixed_features ? mp_program_fixed(&cs, &fx, var)
-                          : mp_program(&cs, prog_id, prog_len ? b->vp_program + b->vp_start : NULL, prog_len, var);
+    prog = mp_program(&cs, prog_id, prog_len ? b->vp_program + b->vp_start : NULL, prog_len, var);
     if (!prog)
         return;
 
@@ -2855,9 +2853,9 @@ static void draw_one(const Nv2aRawBatch *b)
         Enc.vparams = vp;
         Enc.vparams_known = 1;
     }
-    if (fixed_features) {
+    if (b->xform != 2) {                  /* the fixed-function / pre-transformed shader reads its state here */
         XlFixedParams fp;
-        xl_fixed_fill(regs, &fp);
+        xl_fixed_fill(regs, &fx, &fp);
         if (!Enc.fxparams_known || memcmp(&fp, &Enc.fxparams, sizeof fp)) {
             [e setVertexBytes:&fp length:sizeof fp atIndex:18];
             Enc.fxparams = fp;
@@ -3169,6 +3167,14 @@ static void set_compile_options(void)
         R.copts.preprocessorMacros = @{ @"XL_POS_INVARIANT" : @"[[invariant]]" };
     }
     SAY("invariant positions %s\n", Opt.invariant ? "on" : "off");
+    /* RECOMP_MTL_COLD=1: compile as on a Mac that never ran the game (macOS keeps one cache of compiled shaders for all
+     * unbundled programs, so a new HOME alone is not a first session). For measurements only.
+     * Always with a new HOME and no XDG_CACHE_HOME or RECOMP_PROG_CACHE: a record file from before is still prewarmed. */
+    if (env_flag("RECOMP_MTL_COLD", 0)) {
+        uint32_t nonce = 1 + arc4random_uniform(0xFFFFFFu);
+        xl_set_cold_nonce(nonce);
+        SAY("cold shaders: nothing compiled before fits this run (%u)\n", nonce);
+    }
 }
 
 static int setup(void)
