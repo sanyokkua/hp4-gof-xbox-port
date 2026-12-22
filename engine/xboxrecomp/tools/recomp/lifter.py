@@ -1601,6 +1601,8 @@ class Lifter:
         # setter's flags for a count of 0, and those whose previous setter has no expression ({address: (setter,
         # flags)}): set and read per function by the translator.
         self.shift_zero_sites = frozenset()
+        # Indirect calls whose caller pops the arguments (translator _icall_caller_pop_sites): set per function.
+        self.icall_caller_pop_sites = frozenset()
         self.shift_zero_kept = set()
         self.shift_zero_misses = {}
         # Flag consumers seen while lifting, for the translator's join plan:
@@ -2889,7 +2891,12 @@ class Lifter:
             site = insn.address
             head = (f"{{ uint32_t _icall_target = {target}; "
                     f"PUSH32(esp, 0x{ret_va:08X}u); ")
-            fallback = (f"RECOMP_ICALL_SAFE_AT(_icall_target, _icall_esp, "
+            # The esp a skipped call leaves: before the pushes (the callee would
+            # have popped them), or, where the caller pops them itself, above the
+            # return address only (translator _icall_caller_pop_sites).
+            saved = ("(esp + 4u) /* the caller pops the arguments */"
+                     if site in self.icall_caller_pop_sites else "_icall_esp")
+            fallback = (f"RECOMP_ICALL_SAFE_AT(_icall_target, {saved}, "
                         f"0x{site:08X}u); }}")
             recorded = self.icall_site_targets.get(site)
             guards = [t for t in (recorded or [])
