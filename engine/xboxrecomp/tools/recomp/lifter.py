@@ -3703,18 +3703,14 @@ class Lifter:
             return [f"/* movd {insn.op_str} */"]
 
         # ── Arithmetic ──
-        if m in ("addss", "addsd"):
-            if nops >= 2:
-                return [_sse_write(ops[0], f"{_sse_read(ops[0])} + {_sse_read(ops[1])}") + f" /* {m} */"]
-        if m in ("subss", "subsd"):
-            if nops >= 2:
-                return [_sse_write(ops[0], f"{_sse_read(ops[0])} - {_sse_read(ops[1])}") + f" /* {m} */"]
-        if m in ("mulss", "mulsd"):
-            if nops >= 2:
-                return [_sse_write(ops[0], f"{_sse_read(ops[0])} * {_sse_read(ops[1])}") + f" /* {m} */"]
-        if m in ("divss", "divsd"):
-            if nops >= 2:
-                return [_sse_write(ops[0], f"{_sse_read(ops[0])} / {_sse_read(ops[1])}") + f" /* {m} */"]
+        # The ss forms go through MXCSR.FZ (recomp_fz_f); the sd forms are
+        # SSE2, which the Xbox CPU does not have, and stay as they were.
+        _SCALAR_OP = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
+        if m[:3] in _SCALAR_OP and m[3:] in ("ss", "sd") and nops >= 2:
+            val = f"{_sse_read(ops[0])} {_SCALAR_OP[m[:3]]} {_sse_read(ops[1])}"
+            if m.endswith("ss"):
+                val = f"recomp_fz_f({val})"
+            return [_sse_write(ops[0], val) + f" /* {m} */"]
         if m in ("sqrtss", "sqrtsd"):
             if nops >= 2:
                 return [_sse_write(ops[0], f"sqrtf({_sse_read(ops[1])})") + f" /* {m} */"]
@@ -3853,7 +3849,7 @@ class Lifter:
                 return self._unimplemented(insn, m)
             a = _fmt_mem(ops[0])
             if m == "ldmxcsr":
-                return [f"g_mxcsr = MEM32({a}); /* ldmxcsr */"]
+                return [f"recomp_ldmxcsr(MEM32({a})); /* ldmxcsr */"]
             return [f"MEM32({a}) = g_mxcsr; /* stmxcsr */"]
 
         # ── SSE2 integer on xmm: 128-bit moves, word arithmetic ──

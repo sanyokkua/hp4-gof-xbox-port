@@ -1507,6 +1507,7 @@ RECOMP_TLS RecompCpu g_recomp_cpu = {
     .r_fp_control_word = 0x037Fu,
     .r_fp_cc = 0x4000,
     .r_mxcsr = 0x1F80u,   /* SSE reset value: exceptions masked, round to nearest, FZ/DAZ off */
+    .r_sse_fz = 0u,       /* FZ off (recomp_ldmxcsr keeps it in step with r_mxcsr) */
 };
 
 /* The shape of the TLS block the loader built, so a new thread can be

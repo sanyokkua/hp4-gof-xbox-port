@@ -676,6 +676,35 @@ static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b) {
     RecompXmm r; r.q[0] = b.q[1]; r.q[1] = a.q[1]; return r;
 }
 
+/* -- MXCSR flush-to-zero --
+ * SDM Vol. 1 10.2.3.3: with MXCSR.FZ (bit 15) set and underflow masked (UM,
+ * bit 11), a tiny (denormal) SSE result becomes a zero with the sign of the
+ * true result. g_sse_fz caches "FZ and UM" (set by ldmxcsr), so each helper
+ * pays one predictable branch on that flag. Applied to the SSE ops that can
+ * underflow: add/sub/mul/div, scalar and packed. sqrt, rcp and rsqrt cannot
+ * give a denormal result, min/max raise no underflow, and the SSE1
+ * conversions are int -> float: nothing to flush there. Not the host
+ * FPCR.FZ: that would also flush the lifted x87 code, which MXCSR does not
+ * touch. DAZ (bit 6) does not exist on the Pentium III (SDM Vol. 1 10.2.3.4,
+ * 11.6.3): ignored. Rounding control and exception flags are not applied.
+ * The host result (rounded with a bounded exponent) decides "denormal"; a
+ * result that rounds up to FLT_MIN is kept (whether the console flushes that
+ * one is not checked). */
+static inline void recomp_ldmxcsr(uint32_t v) {
+    g_mxcsr = v;
+    g_sse_fz = (v & 0x8800u) == 0x8800u;
+}
+static inline float recomp_fz_flush(float x) {
+    uint32_t bits; memcpy(&bits, &x, 4);
+    if ((bits & 0x7F800000u) == 0) bits &= 0x80000000u;   /* denormal -> +-0 */
+    memcpy(&x, &bits, 4);
+    return x;
+}
+static inline float recomp_fz_f(float x) {
+    if (__builtin_expect(g_sse_fz != 0, 0)) return recomp_fz_flush(x);
+    return x;
+}
+
 /* -- packed arithmetic -- */
 
 #define RECOMP_XMM_LANEWISE(name, expr)                                   \
@@ -684,11 +713,20 @@ static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b) {
         for (i = 0; i < 4; ++i) { (void)a; (void)b; r.f[i] = (expr); }    \
         return r;                                                         \
     }
+/* The same, then the FZ flush of the four lanes (one branch per vector). */
+#define RECOMP_XMM_LANEWISE_FZ(name, expr)                                \
+    static inline RecompXmm name(RecompXmm a, RecompXmm b) {              \
+        RecompXmm r; int i;                                               \
+        for (i = 0; i < 4; ++i) r.f[i] = (expr);                          \
+        if (__builtin_expect(g_sse_fz != 0, 0))                           \
+            for (i = 0; i < 4; ++i) r.f[i] = recomp_fz_flush(r.f[i]);     \
+        return r;                                                         \
+    }
 
-RECOMP_XMM_LANEWISE(XMM_ADD, a.f[i] + b.f[i])
-RECOMP_XMM_LANEWISE(XMM_SUB, a.f[i] - b.f[i])
-RECOMP_XMM_LANEWISE(XMM_MUL, a.f[i] * b.f[i])
-RECOMP_XMM_LANEWISE(XMM_DIV, a.f[i] / b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_ADD, a.f[i] + b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_SUB, a.f[i] - b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_MUL, a.f[i] * b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_DIV, a.f[i] / b.f[i])
 /* MINPS/MAXPS return the second operand when the lanes are unordered or
  * equal -- that is the hardware's tie-break, not a C fmin/fmax. */
 RECOMP_XMM_LANEWISE(XMM_MIN, (a.f[i] < b.f[i]) ? a.f[i] : b.f[i])

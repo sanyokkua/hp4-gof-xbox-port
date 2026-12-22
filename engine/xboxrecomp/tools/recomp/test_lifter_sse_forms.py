@@ -4,7 +4,8 @@ lifted C against answers taken from the Intel SDM (Vol. 2) definitions.
 
 - cmpps/cmpss: all eight predicates (imm8[2:0]: EQ_OQ, LT_OS, LE_OS, UNORD_Q, NEQ_UQ, NLT_US, NLE_US, ORD_Q), the
   alias spellings capstone prints (cmpnleps, cmpltss, ...) and the raw three-operand form. cmpss writes lane 0 only.
-- ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80); its FZ/DAZ/rounding bits are stored, not applied.
+- ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80). FZ (with UM masked) flushes denormal results of
+  add/sub/mul/div ss/ps to a signed zero; DAZ is not on the Pentium III; rounding control and exceptions are not applied.
 - movdqa/movdqu, paddw/psubw/pmulhuw/psraw on xmm (word lanes), pxor/pand/pandn/por on xmm (were a bare comment).
 - sqrtps/rsqrtps/rcpps on all four lanes (the lane-0-only form left lanes 1-3 stale). rsqrtps/rcpps follow the SDM's
   special cases (denormal source as 0.0, +-0 -> +-inf, rcp's tiny results flushed to 0.0); otherwise the exact value is
@@ -233,6 +234,70 @@ class MxcsrTest(unittest.TestCase):
         block = src[src.index("RECOMP_TLS RecompCpu g_recomp_cpu = {"):]
         block = block[:block.index("};")]
         self.assertIn(".r_mxcsr = 0x1F80u", block)
+
+
+# Flush-to-zero. SDM Vol. 1 10.2.3.3: with MXCSR.FZ (bit 15) set and the underflow exception masked (UM, bit 11), a
+# tiny (denormal) result is returned as a zero with the sign of the true result; with UM unmasked FZ is ignored.
+# DAZ (bit 6): SDM Vol. 1 10.2.3.4 and 11.6.3: introduced with SSE2 on the Pentium 4 / Xeon; on earlier IA-32
+# processors bit 6 is reserved (MXCSR_MASK bit 6 clear; setting it raises #GP). The Xbox CPU is a Pentium III-class
+# Celeron (SSE only), so a set bit 6 must not change any result here (the #GP itself is not modelled).
+FZ_MXCSR = [(0x1F80, False), (0x9F80, True), (0x9780, False), (0x1FC0, False), (0x9FC0, True)]
+P2 = lambda e: f2u(2.0 ** e)                                        # noqa: E731
+N2 = lambda e: f2u(-(2.0 ** e))                                     # noqa: E731
+FZ_CASES = [   # (a, b) pairs whose exact result is representable, so only FZ decides
+    (0x00800001, 0x00800000), (0x80800000, 0x80800001), (0x80800001, 0x80800000),  # sub: +-2^-149 (denormal)
+    (P2(-70), P2(-70)), (N2(-70), P2(-70)), (P2(-126), f2u(4.0)), (N2(-126), f2u(4.0)),
+    (f2u(1.5), f2u(2.0)), (P2(-126), P2(-126)), (0x00000001, P2(100)), (f2u(3.0), f2u(3.0)),
+]
+FZ_OPS = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b, "div": lambda a, b: a / b}
+
+
+def _fz_golden(op, ua, ub, fz):
+    # The inputs are powers of two or one ulp apart: the double result is exact, f32() is the IEEE single rounding.
+    # A denormal source is used as is (no DAZ on the Pentium III), even with bit 6 set.
+    r = f2u(f32(FZ_OPS[op](u2f(ua), u2f(ub))))
+    if fz and (r & 0x7F800000) == 0 and (r & 0x007FFFFF) != 0:
+        return r & 0x80000000
+    return r
+
+
+class FlushToZeroTest(unittest.TestCase):
+    def _rows(self, op, mxcsr, fz):
+        return [([mxcsr, a, b], [_fz_golden(op, a, b, fz)]) for a, b in FZ_CASES]
+
+    def test_scalar_forms(self):
+        p = _Program()
+        ld = _lift("ldmxcsr", _mem("esi", size=4))
+        for op in FZ_OPS:
+            for mxcsr, fz in FZ_MXCSR:
+                p.table(ld + _lift(op + "ss", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)", "xmm1.u[0]",
+                        "xmm2.u[0]"], ["xmm1.u[0]"], self._rows(op, mxcsr, fz), pre=["esi = 0x300u;"])
+        p.run(self)
+
+    def test_packed_forms_all_lanes(self):
+        p = _Program()
+        ld = _lift("ldmxcsr", _mem("esi", size=4))
+        for op in FZ_OPS:
+            for mxcsr, fz in FZ_MXCSR:
+                for a, b in FZ_CASES:
+                    lanes = [(a, b), (b, a), (a, a), (b, b)]
+                    want = [_fz_golden(op, x, y, fz) for x, y in lanes]
+                    p.table(ld + _lift(op + "ps", _reg("xmm1"), _reg("xmm2")),
+                            ["MEM32(0x300u)"] + _lanes("xmm1") + _lanes("xmm2"), _lanes("xmm1"),
+                            [([mxcsr] + [x for x, _ in lanes] + [y for _, y in lanes], want)], pre=["esi = 0x300u;"])
+        p.run(self)
+
+    def test_flush_is_per_thread_state_reset_off(self):
+        # The cached FZ flag starts clear with the reset MXCSR, and stmxcsr still returns the loaded word.
+        with open(MEMORY_LAYOUT_C, encoding="utf-8") as fh:
+            src = fh.read()
+        block = src[src.index("RECOMP_TLS RecompCpu g_recomp_cpu = {"):]
+        self.assertIn(".r_sse_fz = 0u", block[:block.index("};")])
+        p = _Program()
+        p.table(_lift("ldmxcsr", _mem("esi", size=4)) + _lift("stmxcsr", _mem("esi", 4, size=4)), ["MEM32(0x300u)"],
+                ["MEM32(0x304u)", "g_sse_fz"], [([0x9F80], [0x9F80, 1]), ([0x9780], [0x9780, 0]),
+                                                 ([0x1FC0], [0x1FC0, 0])], pre=["esi = 0x300u;"])
+        p.run(self)
 
 
 W_A = [0x0000, 0x0001, 0x7FFF, 0x8000, 0xFFFF, 0x1234, 0xFFFE, 0x8001]

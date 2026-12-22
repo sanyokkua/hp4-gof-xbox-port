@@ -73,7 +73,8 @@ typedef struct RecompCpu {
     uint32_t r_call_sp, r_call_in_sp;
     RecompXmm r_xmm0, r_xmm1, r_xmm2, r_xmm3, r_xmm4, r_xmm5, r_xmm6, r_xmm7;
     RecompMmx r_mm0, r_mm1, r_mm2, r_mm3, r_mm4, r_mm5, r_mm6, r_mm7;
-    uint32_t r_mxcsr;             /* ldmxcsr/stmxcsr; reset 0x1F80. Stored only: FZ/DAZ/RC are not applied */
+    uint32_t r_mxcsr;             /* ldmxcsr/stmxcsr; reset 0x1F80. FZ applied (r_sse_fz); DAZ, RC, exceptions not */
+    uint32_t r_sse_fz;            /* cached: MXCSR.FZ and UM both set (recomp_ldmxcsr) */
 } RecompCpu;
 
 extern RECOMP_TLS RecompCpu g_recomp_cpu;
@@ -118,5 +119,6 @@ extern RECOMP_TLS RecompCpu g_recomp_cpu;
 #define g_mm6             (g_recomp_cpu.r_mm6)
 #define g_mm7             (g_recomp_cpu.r_mm7)
 #define g_mxcsr           (g_recomp_cpu.r_mxcsr)
+#define g_sse_fz          (g_recomp_cpu.r_sse_fz)
 
 #endif /* RECOMP_CPU_H */
