@@ -946,7 +946,15 @@ class FunctionDetector:
         branch.
         """
         added = False
-        for insn in self.engine.instructions.values():
+        decoded = sorted(self.engine.instructions)
+        streams = {}
+
+        def final_decode(body):
+            if body not in streams:
+                streams[body] = self._final_decode(body[0], body[1], decoded)
+            return streams[body]
+
+        for insn in list(self.engine.instructions.values()):
             if not insn.is_cond_jump:
                 continue
             target = insn.jump_target
@@ -963,6 +971,11 @@ class FunctionDetector:
                 continue                    # not inside any known function
             if body_start <= target < body_end:
                 continue                    # ordinary intra-function branch
+            # Only a jcc the body really holds: one on its final decode, not
+            # an obsolete stream the sweep decoded out of phase (HP1's `loop`
+            # at 0x2EC01, one byte into a mov, made a dead alias).
+            if insn.address not in final_decode(bodies[i]):
+                continue
 
             j = bisect.bisect_right(starts, target) - 1
             if j >= 0 and bodies[j][0] <= target < bodies[j][1]:
@@ -974,11 +987,10 @@ class FunctionDetector:
                 # then skipped the epilogue's four pops, so its caller's caller
                 # got esi = 1. An alias cannot clamp a body, so this is as safe
                 # as for jmp; the jcc is a branch, so _build_alias_entries keeps
-                # it even where the target reads flags first. Not from a jcc
-                # the sweep decoded inside another instruction (out of phase):
-                # HP1's `loop` at 0x2EC01, one byte into a mov.
-                if (target in self.engine.instructions
-                        and self.engine.instruction_covering(insn.address) is None):
+                # it even where the target reads flags first. The target must
+                # start an instruction of that body's final decode, not sit
+                # inside one.
+                if target in final_decode(bodies[j]):
                     self._alias_entries[target] = bodies[j][1]
                     added = True
                 continue
@@ -1021,6 +1033,28 @@ class FunctionDetector:
         if added:
             print("  conditional-branch orphans recovered as alias entries")
         return added
+
+    def _final_decode(self, start: int, end: int, decoded) -> set:
+        """The instruction starts of a body as the translator decodes it: from
+        its start, one instruction after another; where nothing was decoded at
+        an instruction's end (data the sweep skipped), from the next decoded
+        address. engine.instructions also keeps obsolete decodes that overlap
+        these (decode_at leaves the stream it realigned over in place); they
+        are not on it. `decoded` is the sorted list of decoded addresses."""
+        out = set()
+        insns = self.engine.instructions
+        addr = start
+        while addr < end:
+            insn = insns.get(addr)
+            if insn is None:
+                k = bisect.bisect_left(decoded, addr)
+                if k == len(decoded) or decoded[k] >= end:
+                    break
+                addr = decoded[k]
+                continue
+            out.add(addr)
+            addr = insn.end_address
+        return out
 
     def _reads_flags_on_entry(self, addr: int, max_insns: int = 32) -> bool:
         """Whether straight-line code from `addr` reads a flag before setting
