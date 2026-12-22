@@ -6,6 +6,7 @@ The script only defines functions when it is sourced, so each test sources it in
 temporary folder. Run: /usr/bin/python3 -IB -m unittest discover -s tests -p 'test_*.py'
 """
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
