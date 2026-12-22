@@ -395,4 +395,23 @@ static inline size_t sl_pad_replay_take(const SlPadRow *rows, size_t n, size_t n
     return next;
 }
 
+/* What a replay read gives the title, in `x` (its 18 pad bytes): 2 once a row applied (rows[next - 1]'s pad); before
+ * the first row is due (the recorder logged none of those reads), 1 and a neutral pad (no buttons, sticks centred)
+ * once the level started (race_no >= 1) for a title keyed by poll, or always for the other keys; else 0, the pad
+ * left as read (a by-poll title's menus before its first level, which record_play drives live). */
+static inline int sl_pad_replay_pad(const SlPadRow *rows, size_t next, int by_poll, long race_no, uint8_t x[18])
+{
+    size_t i;
+    if (next) {
+        for (i = 0; i < 18; i++)
+            x[i] = rows[next - 1].pad[i];
+        return 2;
+    }
+    if (by_poll && race_no < 1)
+        return 0;
+    for (i = 0; i < 18; i++)
+        x[i] = 0;
+    return 1;
+}
+
 #endif

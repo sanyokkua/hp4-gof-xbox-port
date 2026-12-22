@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 sanyokkua and contributors. MIT License (see LICENSES/MIT.txt). */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "steplock_logic.h"
 
 static int fails;
@@ -465,6 +466,26 @@ int main(void)
         /* by ms: the first row (0 ms, the first change) at the first read, one menu row a read */
         CHECK(sl_pad_replay_take(by_ms, 2, 0, 0, SL_MENU_BY_MS, 0, -1, 0) == 1);
         CHECK(sl_pad_replay_take(by_ms, 2, 1, 0, SL_MENU_BY_MS, 0, -1, 0) == 2);
+    }
+
+    /* The gap before the first row is due: the recorder logged none of those reads, so a press there (the real pad,
+     * a RECOMP_PAD_SCRIPT Start) must not reach the game. Once the level started (by poll) or the replay runs
+     * (other keys) such a read gets a neutral pad; before the level start a by-poll title's menus stay live. */
+    {
+        static const SlPadRow rows[] = { { 5, 0, 1, { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x79, 0xf9 } } };
+        static const uint8_t zero[18];
+        uint8_t x[18];
+        memset(x, 0, sizeof x);
+        x[0] = 0x10;                                                     /* Start held, a stick pushed */
+        x[10] = 0xff;
+        CHECK(sl_pad_replay_pad(rows, 0, 1, 0, x) == 0 && x[0] == 0x10);  /* by poll, before the level: live */
+        CHECK(sl_pad_replay_pad(rows, 0, 1, 1, x) == 1 && !memcmp(x, zero, 18));   /* level started: neutral */
+        x[0] = 0x10;
+        CHECK(sl_pad_replay_pad(rows, 0, 0, 0, x) == 1 && !memcmp(x, zero, 18));   /* by frame or reads: neutral */
+        x[0] = 0x10;
+        CHECK(sl_pad_replay_pad(rows, 1, 1, 1, x) == 2 && !memcmp(x, rows[0].pad, 18));   /* a row applied: its pad */
+        x[0] = 0x10;
+        CHECK(sl_pad_replay_pad(rows, 1, 0, 0, x) == 2 && !memcmp(x, rows[0].pad, 18));
     }
 
     /* The recorder writes a row only when the pad changed, across race starts too (its last pad is kept): a race

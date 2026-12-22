@@ -58,7 +58,9 @@
  *                          race batch, 18 bytes hex.
  *   <P>_PAD_REPLAY=<file>  play such a file back instead of the pad: by GUI frame (or the menu key) outside a race, by
  *                          race batch in one. Every row applies only once due, the first one too: before it the
- *                          title's own pad is left as read (steplock_logic.h sl_pad_replay_take).
+ *                          title reads a neutral pad (none of those reads was recorded), except a pad_by_poll
+ *                          title's reads before its first level, which stay live (steplock_logic.h
+ *                          sl_pad_replay_take, sl_pad_replay_pad).
  *   <P>_STALL=<batch>:<ms> sleep that long on the host after that race batch (a deterministic hitch, for proofs).
  *   <P>_SHOT_STEPS=<b,...> with <P>_SHOT_DIR: a picture after each listed race batch.
  *   <P>_CAR_DUMP=<b>:<file> the first car's bytes (car_hash_bytes) after that batch.
@@ -807,7 +809,7 @@ void sl_pad_state(uint32_t state)
         replay_load();
     if (s_play_on) {
         /* the newest change at or before now: by race frame in a race, else by the menu key; the first row too only
-         * once it is due (before it the title's own pad is left as read) */
+         * once it is due (sl_pad_replay_pad: before it a neutral pad, or live in a by-poll title's menus) */
         long at = A->pad_by_poll ? s_polls : sl_pad_race_at(menu, s_race_frame, s_reads, s_batch_read);
         /* the host clock is read only for menu_by_ms: the other keys are counts, the same in every run */
         uint64_t t_now = menu == SL_MENU_BY_MS ? now_us() : 0;
@@ -820,10 +822,9 @@ void sl_pad_state(uint32_t state)
             if (s_play_next != was)
                 s_row_us = t_now;
         }
-        if (s_play_next) {
-            memcpy(x, s_play[s_play_next - 1].pad, 18);
-            changed = 1;
-        }
+        /* a row's pad (and the packet when it changed); before the first row is due a neutral pad, the packet as
+         * read: a press in that gap (none of its reads is recorded) does not reach the game */
+        changed = sl_pad_replay_pad(s_play, s_play_next, A->pad_by_poll, s_race_no, x) == 2;
     } else if (s_pad_n > 0 && s_race_frame >= 0) {
         static int by_ms = -1;
         long now;
