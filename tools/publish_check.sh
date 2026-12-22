@@ -11,18 +11,21 @@ n=0
 # extensions match whatever their case.
 shopt -s nocasematch
 list=$(mktemp); trap 'rm -f "$list"' EXIT
-# Each game's own disc layout, from games/<id>/game.json: its "copy" entries (the disc's top files and folders, refused
-# at the top of the repo, where a copied disc would land) and its "data_files" patterns (refused anywhere).
+# Each game's own disc layout (tools/game_patterns.py, from games/<id>/game.json; it fails closed): its "copy" entries
+# (the disc's top files and folders, refused at the top of the repo, where a copied disc would land) and its
+# "data_files" patterns (refused anywhere).
+pats=$(mktemp); trap 'rm -f "$list" "$pats"' EXIT
+if ! /usr/bin/python3 -IB tools/game_patterns.py . > "$pats"; then
+  echo "publish_check: FAILED (games/<id>/game.json: see above)"; exit 1
+fi
 GAME_PATTERNS=()
-while IFS= read -r p; do [ -n "$p" ] && GAME_PATTERNS+=("$p"); done < <(/usr/bin/python3 -IB -c '
-import glob, json, sys
-for path in sorted(glob.glob("games/*/game.json")):
-    info = json.load(open(path))
-    for name in info.get("copy", ()):
-        print(name); print(name + "/*")
-    for pat in info.get("data_files", ()):
-        print(pat)
-') || { echo "publish_check: FAILED (games/*/game.json)"; exit 1; }
+while IFS=' ' read -r kind p; do
+  case "$kind" in
+    top) GAME_PATTERNS+=("$p" "$p/*") ;;
+    data) GAME_PATTERNS+=("$p") ;;
+    *) echo "publish_check: FAILED (tools/game_patterns.py printed: $kind $p)"; exit 1 ;;
+  esac
+done < "$pats"
 git ls-files -z --cached --others --exclude-standard > "$list" || { echo "publish_check: FAILED (git ls-files)"; exit 1; }
 while IFS= read -r -d '' f; do
   [ -n "$f" ] || continue

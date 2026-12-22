@@ -64,6 +64,20 @@ class Scan(unittest.TestCase):
         self.assertTrue(failed)
         self.assertIn("games/g/lib/link.txt", out)
 
+    def test_a_ready_games_own_install_files_must_be_in_the_kit(self):
+        repo = os.path.join(self._tmp.name, "repo")
+        for rel in ("games/g/installer/migrate.sh", "games/g/installer/sub/tool.py"):
+            os.makedirs(os.path.dirname(os.path.join(repo, rel)), exist_ok=True)
+            open(os.path.join(repo, rel), "w").close()
+        self.kit()
+        self.put("games/g/installer/migrate.sh")
+        failed, out = self.run_check(scan.check_kit_layout, repo)
+        self.assertTrue(failed)
+        self.assertIn("games/g/installer/sub/tool.py", out)
+        scan.failed = False
+        self.put("games/g/installer/sub/tool.py")
+        self.assertEqual(self.run_check(scan.check_kit_layout, repo), (False, ""))
+
     def test_a_game_that_is_not_ready_needs_only_its_game_json_but_a_kit_needs_one_ready_game(self):
         self.kit(ready=False)
         failed, out = self.run_check(scan.check_kit_layout)
@@ -80,28 +94,29 @@ class Scan(unittest.TestCase):
             self.assertIn(name, out)
             os.remove(os.path.join(self.top, APP, "extra", name))
 
-    def test_each_games_own_disc_names_come_from_its_game_json(self):
-        repo = os.path.join(self._tmp.name, "repo")
-        os.makedirs(os.path.join(repo, "games", "gx"))
-        with open(os.path.join(repo, "games", "gx", "game.json"), "w") as f:
-            json.dump({"id": "gx", "copy": ["default.xbe", "notes.txt", "art"], "data_files": ["*.pak"]}, f)
-        self.assertEqual(scan.game_names(repo), ["art", "default.xbe", "notes.txt", "*.pak"])
-        self.assertEqual(scan.game_names(os.path.join(self._tmp.name, "none")), [])
+    def test_each_games_own_disc_layout_is_refused_by_name_and_folder(self):
+        layout = (["art", "notes.txt"], ["*.pak"])
         self.kit()
-        for name in ("level1.PAK", "notes.txt"):
+        for rel in ("extra/level1.PAK", "extra/notes.txt", "extra/art/a.tex", "games/g/Art/sub/b.tex"):
             scan.failed = False
-            self.put("extra/" + name)
-            failed, out = self.run_check(scan.check_names, [self.empty_disc], scan.game_names(repo))
-            self.assertTrue(failed, name)
-            self.assertIn(name, out)
-            os.remove(os.path.join(self.top, APP, "extra", name))
+            self.put(rel)
+            failed, out = self.run_check(scan.check_names, [self.empty_disc], layout)
+            self.assertTrue(failed, rel)
+            self.assertIn(rel, out)
+            os.remove(os.path.join(self.top, APP, rel))
+        scan.failed = False
+        self.put("extra/artwork/c.txt")                      # a folder name that only starts like one
+        self.assertEqual(self.run_check(scan.check_names, [self.empty_disc], layout), (False, ""))
 
-    def test_hp1s_data_files_are_refused_through_its_game_json(self):
+    def test_hp1s_disc_layout_is_refused_through_its_game_json(self):
         self.kit()
-        self.put("extra/level.hog")
-        failed, out = self.run_check(scan.check_names, [self.empty_disc], scan.game_names(os.path.join(HERE, "..")))
-        self.assertTrue(failed)
-        self.assertIn("level.hog", out)
+        layout = scan.game_patterns.load(os.path.join(HERE, ".."))
+        for rel in ("extra/level.hog", "extra/resource/r.dat", "extra/cut/c.bik"):
+            scan.failed = False
+            self.put(rel)
+            failed, out = self.run_check(scan.check_names, [self.empty_disc], layout)
+            self.assertTrue(failed, rel)
+            os.remove(os.path.join(self.top, APP, rel))
 
     def test_a_clean_kit_has_no_bad_names(self):
         self.kit()

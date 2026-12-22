@@ -21,7 +21,8 @@ class PublishCheck(unittest.TestCase):
         self.root = tmp.name
         subprocess.run(["git", "init", "-q", self.root], check=True)
         os.makedirs(os.path.join(self.root, "tools"))
-        shutil.copy2(os.path.join(REPO, "tools", "publish_check.sh"), os.path.join(self.root, "tools"))
+        for name in ("publish_check.sh", "game_patterns.py"):
+            shutil.copy2(os.path.join(REPO, "tools", name), os.path.join(self.root, "tools"))
         self.write("LICENSE", "MIT")
 
     def write(self, rel, text="x"):
@@ -37,6 +38,7 @@ class PublishCheck(unittest.TestCase):
 
     def test_a_clean_tree_passes(self):
         self.write("games/gx/game.json", json.dumps({"copy": ["default.xbe", "art"], "data_files": ["*.pak"]}))
+        self.write("games/gx/game.cmake", "")
         self.write("games/gx/art.c")                 # a name like a disc folder, not at the top: ours
         self.assertEqual(self.check(), (0, []))
 
@@ -60,6 +62,25 @@ class PublishCheck(unittest.TestCase):
         self.assertEqual(code, 1)
         for rel in rels:
             self.assertTrue(any(l.endswith(rel) for l in fails), (rel, fails))
+
+    def test_a_broken_game_config_fails_closed(self):
+        self.write("games/gx/game.json", json.dumps({"copy": ["art"], "data_files": ["*.pak"]}))
+        self.write("games/gx/game.cmake", "")
+        self.write("games/gy/game.cmake", "")              # a game target with no game.json
+        code, out = self.check_all()
+        self.assertEqual(code, 1)
+        self.assertIn("games/gy/game.json", out)
+        self.write("games/gy/game.json", "{ not json")
+        code, out = self.check_all()
+        self.assertEqual(code, 1)
+        self.assertIn("games/gy/game.json", out)
+        self.write("games/gy/game.json", json.dumps({"copy": ["x"]}))   # no data_files
+        self.assertEqual(self.check_all()[0], 1)
+
+    def check_all(self):
+        r = subprocess.run(["/bin/bash", os.path.join(self.root, "tools", "publish_check.sh")], capture_output=True,
+                           text=True)
+        return r.returncode, r.stdout + r.stderr
 
     def test_the_shared_script_names_no_game_folder(self):
         with open(os.path.join(REPO, "tools", "publish_check.sh")) as f:

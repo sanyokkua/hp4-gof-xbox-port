@@ -17,6 +17,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "mac"))
 import xdvdfs  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "tools"))
+import game_patterns  # noqa: E402
 
 MIN_FILE = 64                 # smaller files (empty ones) collide with our own empty files
 WINDOW = 64                   # bytes of one code window
@@ -110,30 +112,18 @@ def code_windows(code):
     return [w for w in wins if len(set(w)) >= MIN_DISTINCT and not counting_table(w)]
 
 
-def game_names(repo):
-    """Each game's own disc names, from games/<id>/game.json: its "copy" entries (the disc's top files and folders) and
-    its "data_files" patterns (e.g. "*.hog"); sorted per kind, the copy entries first."""
-    copy, data = set(), set()
-    try:
-        ids = sorted(os.listdir(os.path.join(repo, "games")))
-    except OSError:
-        return []
-    for gid in ids:
-        path = os.path.join(repo, "games", gid, "game.json")
-        if os.path.isfile(path):
-            with open(path) as f:
-                info = json.load(f)
-            copy.update(info.get("copy", ()))
-            data.update(info.get("data_files", ()))
-    return sorted(copy) + sorted(data)
-
-
-def check_names(files, discs, game_patterns=()):
+def check_names(files, discs, layout=((), ())):
+    """layout: a game's disc layout (game_patterns.load): its top entries are refused as a file name or as any folder
+    on the file's path (a copied disc folder), its data patterns as file names."""
     disc_names = {os.path.basename(p).lower() for disc in discs for p, size in disc.files if size >= MIN_FILE}
-    patterns = BAD_NAMES + tuple(game_patterns)
+    top = {t.lower() for t in layout[0]}
+    patterns = BAD_NAMES + tuple(layout[1])
     for _, rel in files:
         name = os.path.basename(rel)
-        if any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in patterns):
+        parts = [p.lower() for p in rel.replace(os.sep, "/").split("/")]
+        if top.intersection(parts):
+            bad("a file of a game's disc (games/<id>/game.json): " + rel)
+        elif any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in patterns):
             bad("a game or generated file by name: " + rel)
         elif fnmatch.fnmatchcase(name, LIFTED_C):
             bad("lifted game code by name: " + rel)
@@ -143,7 +133,8 @@ def check_names(files, discs, game_patterns=()):
             bad("a file named like one on the disc: " + rel)
 
 
-def check_kit_layout(files):
+def check_kit_layout(files, repo=None):
+    """repo: the source tree; a ready game's own install files there (games/<id>/installer/) must be in its kit folder."""
     rels = [rel.replace(os.sep, "/") for _, rel in files]
 
     def has(path):
@@ -163,7 +154,13 @@ def check_kit_layout(files):
     if not ready:
         bad("the kit holds no ready game")
     for folder in ready:
-        for want in READY_GAME_MUST_HAVE:
+        wants = list(READY_GAME_MUST_HAVE)
+        own = os.path.join(repo, "games", folder.split("/")[-1], "installer") if repo else None
+        if own and os.path.isdir(own):
+            for top, _, names in os.walk(own):
+                wants += [os.path.relpath(os.path.join(top, n), os.path.dirname(own)).replace(os.sep, "/")
+                          for n in names if n != ".DS_Store" and not n.endswith(".pyc")]
+        for want in wants:
             if not any(r == folder + "/" + want or r.startswith(folder + "/" + want + "/") for r in rels):
                 bad("the kit file is missing: %s/%s" % (folder, want))
 
@@ -233,8 +230,13 @@ def main(argv):
         sys.exit(__doc__)
     top, discs = argv[1], [Disc(d) for d in argv[2:]]
     files = list(dmg_files(top))
-    check_names(files, discs, game_names(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")))
-    check_kit_layout(files)
+    try:
+        layout = game_patterns.load(os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+    except game_patterns.PatternError as e:
+        print("FAIL: " + str(e))
+        return 1
+    check_names(files, discs, layout)
+    check_kit_layout(files, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
     check_discs(files, discs)
     check_content(files, discs)
     return 1 if failed else 0
