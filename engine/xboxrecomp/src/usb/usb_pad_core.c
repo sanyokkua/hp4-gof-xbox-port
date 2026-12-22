@@ -80,7 +80,7 @@ int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max)
 {
     int n = 0;
 
-    while (text && *text && n < max) {
+    while (text && *text) {
         const char *step_end = strchr(text, ',');
         const char *c1, *c2;
         UsbPadStep s;
@@ -95,7 +95,9 @@ int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max)
         s.t    = (uint32_t)strtoul(text, NULL, 10);
         s.hold = (uint32_t)strtoul(c2 + 1, NULL, 10);
         usb_pad_buttons(c1 + 1, c2, 1, &s.buttons);
-        steps[n++] = s;
+        if (n < max)
+            steps[n] = s;
+        n++;
         text = *step_end ? step_end + 1 : step_end;
     }
     return n;

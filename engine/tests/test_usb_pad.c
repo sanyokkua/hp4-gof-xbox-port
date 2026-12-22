@@ -99,8 +99,29 @@ static void test_script(void)
     check(n == 0, "empty");
     n = usb_pad_script_parse(NULL, s, 64);
     check(n == 0, "unset");
+    s[2].t = 77;
     n = usb_pad_script_parse("1:a:1,2:a:1,3:a:1", s, 2);
-    check(n == 2, "capped at max");
+    check(n == 3, "a script longer than max: every step counted, so the caller can refuse it");
+    check(s[1].t == 2 && s[2].t == 77, "only max steps stored");
+}
+
+/* A long scripted route (a menu walk, a play test) fits: 1024 steps. */
+static void test_script_limit(void)
+{
+    static UsbPadStep s[USB_PAD_SCRIPT_MAX];
+    static char text[USB_PAD_SCRIPT_MAX * 16 + 32];
+    size_t len = 0;
+    int i, n;
+
+    check(USB_PAD_SCRIPT_MAX == 1024, "limit is 1024 steps");
+    for (i = 0; i < USB_PAD_SCRIPT_MAX; i++)
+        len += (size_t)snprintf(text + len, sizeof text - len, "%s%d:a:1", i ? "," : "", i * 10);
+    n = usb_pad_script_parse(text, s, USB_PAD_SCRIPT_MAX);
+    check(n == USB_PAD_SCRIPT_MAX, "1024 steps parse");
+    check(s[USB_PAD_SCRIPT_MAX - 1].t == (uint32_t)(USB_PAD_SCRIPT_MAX - 1) * 10, "last step kept");
+    snprintf(text + len, sizeof text - len, ",99999:b:1");
+    n = usb_pad_script_parse(text, s, USB_PAD_SCRIPT_MAX);
+    check(n == USB_PAD_SCRIPT_MAX + 1, "1025 steps: over the limit");
 }
 
 static void test_cmd(void)
@@ -216,6 +237,7 @@ int main(void)
     test_rumble();
     test_names();
     test_script();
+    test_script_limit();
     test_cmd();
     test_bus();
     test_done_queue();

@@ -303,7 +303,8 @@ static uint8_t synthetic_buttons(void)
  * `hold` ms from `t` ms, the clock starting at the first report pad 1 serves
  * (so a slow boot does not shift it). Names: up down left right start back
  * lthumb rthumb a b x y black white lt rt, joined by '+'. Used by the docs'
- * menu route and the release checks. RECOMP_PAD2_SCRIPT is the same for pad 2,
+ * menu route and the release checks. At most USB_PAD_SCRIPT_MAX (1024) steps:
+ * a longer script is an error on stderr and does not run at all. RECOMP_PAD2_SCRIPT is the same for pad 2,
  * on pad 1's clock, and puts pad 2 on the bus. RECOMP_PAD_CMD=<file> drives
  * pad 1 live from a shell: the file's first line is "buttons[:hold_ms]", read
  * and deleted every 50 ms or more.
@@ -312,7 +313,7 @@ typedef struct {
     int        loaded;
     int        count;
     UsbPadStep steps[USB_PAD_SCRIPT_MAX];
-    uint64_t   announced;           /* bit i: step i has become active once   */
+    uint8_t    announced[USB_PAD_SCRIPT_MAX]; /* step i has become active once */
 } PadScript;
 
 static PadScript     s_script[USB_GAMEPAD_MAX];
@@ -328,7 +329,12 @@ static PadScript *script_of(int pad)
         const char *spec = getenv(vars[pad]);
         ps->loaded = 1;
         ps->count = usb_pad_script_parse(spec, ps->steps, USB_PAD_SCRIPT_MAX);
-        if (ps->count > 0) {
+        if (ps->count > USB_PAD_SCRIPT_MAX) {
+            fprintf(stderr, "  PAD%d: ERROR: %s has %d steps, the limit is %d: the script is not run\n",
+                    pad + 1, vars[pad], ps->count, USB_PAD_SCRIPT_MAX);
+            fflush(stderr);
+            ps->count = 0;
+        } else if (ps->count > 0) {
             fprintf(stderr, "  PAD%d: script with %d step(s)\n", pad + 1, ps->count);
             fflush(stderr);
         }
@@ -349,8 +355,8 @@ static void pad_script_apply(int pad, unsigned long now_ticks, uint8_t *report)
         if (!usb_pad_step_active(&ps->steps[i], now))
             continue;
         usb_pad_press(&ps->steps[i].buttons, report);
-        if (!(ps->announced & (1ull << i))) {
-            ps->announced |= 1ull << i;
+        if (!ps->announced[i]) {
+            ps->announced[i] = 1;
             fprintf(stderr, "  PAD%d: step %d at %u ms\n", pad + 1, i, now);
             fflush(stderr);
         }

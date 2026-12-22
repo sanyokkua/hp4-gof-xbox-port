@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define USB_PAD_REPORT_LEN 20      /* input report size, bytes                  */
-#define USB_PAD_SCRIPT_MAX 64      /* steps one script may hold                 */
+#define USB_PAD_SCRIPT_MAX 1024    /* steps one script may hold (a longer one is refused) */
 
 /* Input report: 0 id, 1 length, 2 digital buttons (low byte of the button
  * word), 3 high byte of that word, 4..11 analog A B X Y Black White LT RT,
@@ -46,9 +46,10 @@ typedef struct {
     UsbPadButtons buttons;
 } UsbPadStep;
 
-/* "<t>:<buttons>:<hold>,..." -> steps; at most `max`. Parsing stops at the
- * first step without both colons; the steps before it are kept. Returns the
- * number of steps. */
+/* "<t>:<buttons>:<hold>,..." -> steps; at most `max` are stored. Parsing stops
+ * at the first step without both colons; the steps before it are kept. Returns
+ * the number of steps the script holds: more than `max` means it does not fit,
+ * and the caller must refuse it (a cut script would run a different route). */
 int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max);
 
 /* 1 while the step is held at `now` (ms). */
