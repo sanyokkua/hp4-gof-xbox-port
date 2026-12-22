@@ -4218,5 +4218,5 @@ void nv2a_mtl_wait_gpu(int timeout_ms)
     for (unsigned i = 0; i < g_shots.n; i++)
         fprintf(stderr, "[shot] not taken, the game quit before its flip: %s\n", g_shots.item[i].stem);
     pthread_mutex_unlock(&g_shot_lock);
-    mp_finish();
+    mp_finish(2000);
 }

@@ -267,7 +267,7 @@ int main(int argc, char **argv)
 
         /* the record file in a new process */
         mp_flip();
-        mp_finish();
+        EXPECT(mp_finish(5000));
         {
             char *args[] = { argv[0], "--second", file, NULL };
             pid_t pid;

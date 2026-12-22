@@ -58,8 +58,8 @@ id<MTLRenderPipelineState> mp_pipeline(const MpPipeKey *k);
 
 /* At the flip: hand new records to the writer, print deferred log lines. Render thread. */
 void mp_flip(void);
-/* At quit, any thread: write what is pending and wait for the writer. */
-void mp_finish(void);
+/* At quit, any thread: write what is pending and wait for the writer, at most timeout_ms (a stalled disk). 0 = not written. */
+int mp_finish(int timeout_ms);
 
 typedef struct {
     uint32_t programs, pipelines;   /* made in this frame */

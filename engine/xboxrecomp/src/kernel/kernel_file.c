@@ -873,7 +873,12 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             mkdir(host_path, 0755);   /* EEXIST is fine */
         fd = open(host_path, O_RDONLY | O_DIRECTORY);
     } else {
-        fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
+        int flags = posix_open_flags(DesiredAccess, CreateDisposition), writer = (flags & O_ACCMODE) != O_RDONLY, e;
+        if (writer) xbox_file_note_write_begin();   /* it may create or truncate */
+        fd = open(host_path, flags, 0644);
+        e = errno;
+        if (writer) xbox_file_note_write_end();
+        errno = e;
     }
 
     if (fd < 0) {
@@ -976,12 +981,14 @@ NTSTATUS __stdcall xbox_NtWriteFile(
     }
 
     ssize_t n;
+    xbox_file_note_write_begin();
     if (ByteOffset && ByteOffset->QuadPart >= 0) {   /* one pwrite, as the read */
         n = host_pwrite(fd, Buffer, Length, (off_t)ByteOffset->QuadPart);
         if (n >= 0) lseek(fd, (off_t)(ByteOffset->QuadPart + n), SEEK_SET);
     } else {
         n = host_write(fd, Buffer, Length);
     }
+    { int e = errno; xbox_file_note_write_end(); errno = e; }
     if (n < 0)
         report_host_error("write", errno, w32_handle_path(FileHandle));
     { int e = errno; w32_handle_put(ref); errno = e; }   /* the errno of the read/write, below */
@@ -992,7 +999,6 @@ NTSTATUS __stdcall xbox_NtWriteFile(
         return STATUS_UNSUCCESSFUL;
     }
 
-    xbox_file_note_activity();
     IoStatusBlock->Status = STATUS_SUCCESS;
     IoStatusBlock->Information = (ULONG_PTR)n;
     if (Event) SetEvent(Event);
@@ -1117,7 +1123,11 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         }
         case XboxFileEndOfFileInformation: {
             PXBOX_FILE_END_OF_FILE_INFORMATION info = (PXBOX_FILE_END_OF_FILE_INFORMATION)FileInformation;
-            if (ftruncate(fd, (off_t)info->EndOfFile.QuadPart) != 0)
+            int cut;
+            xbox_file_note_write_begin();
+            cut = ftruncate(fd, (off_t)info->EndOfFile.QuadPart);
+            xbox_file_note_write_end();
+            if (cut != 0)
                 return STATUS_UNSUCCESSFUL;
             IoStatusBlock->Status = STATUS_SUCCESS;
             return STATUS_SUCCESS;
@@ -1188,7 +1198,11 @@ NTSTATUS __stdcall xbox_NtQueryVolumeInformationFile(
 NTSTATUS __stdcall xbox_NtFlushBuffersFile(HANDLE FileHandle, PXBOX_IO_STATUS_BLOCK IoStatusBlock)
 {
     int fd = w32_handle_fd(FileHandle);
-    if (fd >= 0) fsync(fd);
+    if (fd >= 0) {
+        xbox_file_note_write_begin();
+        fsync(fd);
+        xbox_file_note_write_end();
+    }
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = 0;

@@ -645,10 +645,17 @@ void mp_flip(void)
         dispatch_async(G.writer, ^{ drain_pending(); });
 }
 
-void mp_finish(void)
+int mp_finish(int timeout_ms)
 {
-    if (G.writer)
-        dispatch_sync(G.writer, ^{ drain_pending(); });
+    dispatch_semaphore_t done;
+    if (!G.writer)
+        return 1;
+    done = dispatch_semaphore_create(0);
+    dispatch_async(G.writer, ^{ drain_pending(); dispatch_semaphore_signal(done); });
+    if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, timeout_ms * (int64_t)NSEC_PER_MSEC)))
+        return 1;
+    SAY("the record file was not written within %d ms: left as it is\n", timeout_ms);   /* a cut record is dropped at load */
+    return 0;
 }
 
 void mp_take_frame_stats(MpFrameStats *out)
