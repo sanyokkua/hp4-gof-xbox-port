@@ -55,6 +55,18 @@ void apple_pads_background(void)
     fprintf(stderr, "[apple] GameController focus policy enabled\n");
 }
 
+/* No App Nap: macOS slows an installed app whose window nobody sees (locked screen, another space) after about 30 s,
+ * from 60 to about 40 fps, sound and movies with it. The activity is held until the process ends; the Mac's own idle
+ * sleep stays as the player set it. */
+void apple_no_app_nap(void)
+{
+    static id<NSObject> activity;
+    if (!activity)
+        activity = [[NSProcessInfo processInfo]
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+                              reason:@"The game is running"];
+}
+
 /* The focus watch: armed by each switch to the full-panel window, driven by AppKit's focus notifications.
  *  - the app or the window losing focus while armed: one early recovery request (host_take_focus);
  *  - the app active with the window key: logged once, the watch stays armed, since the launcher can still take

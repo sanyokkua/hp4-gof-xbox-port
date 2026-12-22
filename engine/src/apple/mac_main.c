@@ -366,6 +366,7 @@ int main(int argc, char **argv)
     apple_player_setup();
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     apple_pads_background();
+    apple_no_app_nap();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "[apple] SDL video: %s\n", SDL_GetError());
         return 1;
