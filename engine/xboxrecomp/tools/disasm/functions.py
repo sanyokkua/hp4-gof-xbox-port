@@ -632,8 +632,15 @@ class FunctionDetector:
         reach = []                                  # the furthest end of funcs[0..k]: aliases overlap their body
         for f in funcs:
             reach.append(max(f.end, reach[-1]) if reach else f.end)
+        sec_end = {s.name: s.virtual_addr + s.virtual_size for s in sections}
         decoded = sorted(self.engine.instructions)
-        streams: Dict[int, Set[int]] = {}
+        streams: Dict[Tuple[int, int], Set[int]] = {}
+        evidence: Dict[int, bool] = {}              # target -> a live real caller proves it (cleared on every edit)
+
+        def stream(start: int, end: int) -> Set[int]:
+            if (start, end) not in streams:
+                streams[(start, end)] = self._final_decode(start, end, decoded)
+            return streams[(start, end)]
 
         def holding(addr: int):
             """The functions whose range holds addr."""
@@ -652,36 +659,56 @@ class FunctionDetector:
                            for a in callers.get(f.start, []) for h in holding(a))
 
         def proven(addr: int) -> bool:
-            for f in holding(addr):
-                if f.start not in streams:
-                    streams[f.start] = self._final_decode(f.start, f.end, decoded)
-                if addr in streams[f.start] and not from_data(f):
-                    return True
-            return False
+            return any(addr in stream(f.start, f.end) and not from_data(f) for f in holding(addr))
 
         def owner(addr: int):
             """A real body (not an alias, not decoded out of data) that has addr on its final decode past its
-            start: addr is a label of that function."""
-            for f in holding(addr):
+            start: addr is a label of that function. Judged on the body as it is without a cut at addr: a call
+            target is a candidate start, so the function it is a label of was built ending there."""
+            k = bisect.bisect_left(starts, addr) - 1
+            before = [funcs[k]] if k >= 0 and funcs[k].end <= addr else []
+            for f in list(holding(addr)) + before:
                 if f.start == addr or f.detection_method == "tail_jump_alias" or from_data(f):
                     continue
-                if f.start not in streams:
-                    streams[f.start] = self._final_decode(f.start, f.end, decoded)
-                if addr in streams[f.start]:
+                end = f.end
+                if end <= addr:
+                    j = bisect.bisect_right(starts, addr)
+                    nxt = starts[j] if j < len(starts) else None
+                    end = self._find_function_end(f.start, nxt, sec_end.get(f.section))
+                if end > addr and addr in stream(f.start, end):
                     return f
             return None
 
-        # Starts a claim must not run over: real functions', and the other targets real callers prove here.
-        proven_targets = {t for t in covered if any(proven(a) for a in callers[t]) and owner(t) is None}
+        def proves(target: int) -> bool:
+            """A rel32 call to target, on a real function's final decode now, and target no label of another."""
+            if target not in evidence:
+                insns = self.engine.instructions
+                evidence[target] = (owner(target) is None and any(
+                    a in insns and insns[a].is_call and insns[a].call_target == target and proven(a)
+                    for a in callers[target]))
+            return evidence[target]
+
+        pointers = getattr(self, "_data_ptr_values", set())
+
+        def real_start(f) -> bool:
+            """Not decoded out of data. An alias (a tail-jump or data-pointer target) counts when a word in data
+            points at it (a function reached only through a vtable is one: a bogus body decoded over a table may
+            hold the bytes before it) or when its first byte lies inside no instruction real code holds."""
+            if from_data(f):
+                return False
+            if f.detection_method == "tail_jump_alias":
+                return f.start in pointers or not any(proven(c.address) for c in self.engine._overlapping(f.start, 1))
+            return True
 
         def owned_start(addr: int) -> bool:
-            if addr in proven_targets:
+            """Starts a claim must not run over: real functions', and the other targets real callers prove."""
+            if addr in callers and self.engine.instruction_covering(addr) is not None and proves(addr):
                 return True
             f = self.functions.get(addr)
-            return f is not None and f.detection_method != "tail_jump_alias" and not from_data(f)
+            return f is not None and real_start(f)
 
         def changed(addr: int, added: bool) -> None:
-            """Keep `decoded` exact while a claim edits the stream; every cached final decode may be stale."""
+            """Keep `decoded` exact while a claim edits the stream; every cached decode and proof may be stale."""
             k = bisect.bisect_left(decoded, addr)
             if added:
                 if k == len(decoded) or decoded[k] != addr:
@@ -689,12 +716,12 @@ class FunctionDetector:
             elif k < len(decoded) and decoded[k] == addr:
                 del decoded[k]
             streams.clear()
+            evidence.clear()
 
         claimed = []
         for target in covered:
-            # Only targets a real caller proves. Not a label inside another real function (its own branch target):
-            # claiming it would split that function (owner, in proven_targets).
-            if target in self._claim_tried or target not in proven_targets:
+            # The evidence is checked against the stream as it is now: an earlier claim may have erased a call.
+            if target in self._claim_tried or self.engine.instruction_covering(target) is None or not proves(target):
                 continue
             if not self.engine.probes_as_function_body(target):
                 continue

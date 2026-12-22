@@ -396,11 +396,18 @@ class DisasmEngine:
         -- where may_discard(insn) allows; a path stops at one it does not, at a real function's start
         (owned_start(addr), other than `entry`) and at the end of the section's bytes. on_change(addr, added) hears
         of every instruction added or deleted, so a caller can keep its own view of the stream exact.
-        Returns the claimed instruction starts, or None when nothing was claimed (nothing changed): `entry` conflicts
-        with an instruction that may not be discarded, or does not decode.
+        Returns the claimed instruction starts, or None when nothing was claimed: `entry` conflicts with an
+        instruction that may not be discarded, does not decode, or the claim changed nothing (no instruction added
+        or deleted, no table registered).
         """
         owned_start = owned_start or (lambda a: False)
-        on_change = on_change or (lambda a, added: None)
+        edits = [0]
+        report = on_change or (lambda a, added: None)
+
+        def on_change(addr: int, added: bool) -> None:
+            edits[0] += 1
+            report(addr, added)
+
         section = self.image.get_section_at_va(entry)
         if section is None or not section.executable:
             return None
@@ -438,7 +445,7 @@ class DisasmEngine:
                     work.extend(self._claim_table(insn.jump_table, owned_start, on_change))
                 if insn.is_terminator:
                     break
-        return claimed or None
+        return claimed if claimed and edits[0] else None
 
     def _claim_table(self, tbl: int, owned_start, on_change) -> List[int]:
         """The arms of the jump table at `tbl`, registering it if new. What was decoded over it goes, as in
@@ -455,6 +462,7 @@ class DisasmEngine:
                 on_change(insn.address, False)
             self._sorted_addrs = None
             self.jump_tables[tbl] = end
+            on_change(tbl, False)                   # a new table is an edit (nothing decoded at tbl now)
         return self.jump_table_entries(tbl)
 
     def block_tail_jump(self, addr: int, max_insns: int = 256):

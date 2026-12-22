@@ -128,3 +128,100 @@ def test_a_body_decoded_out_of_data_does_not_vouch_for_itself():
     assert engine.instruction_covering(t_at) is not None
     det = detector(img, engine, [Function(g_at, g_at + len(g), "g", detection_method="call_target")])
     assert det._claim_called_starts([img.sections[0]]) == []
+
+
+def _detect_recording_claims(img, engine, monkeypatch, seeds=()):
+    """detect_all on a swept image; returns (detector, every target claim_code was asked for)."""
+    asked = []
+    real = DisasmEngine.claim_code
+
+    def spy(self, entry, may_discard, **kw):
+        asked.append(entry)
+        return real(self, entry, may_discard, **kw)
+
+    monkeypatch.setattr(DisasmEngine, "claim_code", spy)
+    det = FunctionDetector(engine, img, XRefTracker(), LabelManager())
+    for addr, method in seeds:
+        det._add_candidate(addr, 0.95, method)
+    det.detect_all([img.sections[0]])
+    return det, asked
+
+
+def test_a_call_to_a_label_is_judged_on_the_untruncated_body(monkeypatch):
+    # As above, but through detect_all: the call-target pass makes the label a candidate, which truncates F at it
+    # before the claim pass looks. Ownership must be judged on F's body as it is without that cut.
+    r_at, f_at = fx.TEXT, fx.TEXT + 0x20
+    # F: push ebp; mov ebp, esp; cmp eax, 1; ja L; mov eax, 0x05000001; pop ebp; ret; L: xor eax, eax; pop ebp; ret
+    fn = b"\x55\x8b\xec" + b"\x83\xf8\x01" + b"\x77\x07" + b"\xb8\x01\x00\x00\x05\x5d\xc3" + b"\x33\xc0\x5d\xc3"
+    label = f_at + 15
+    r = b"\x55\x8b\xec" + b"\xe8" + fx.rel32(r_at + 3, label) + b"\x5d\xc3"
+    img, engine = swept(r + b"\xcc" * (0x20 - len(r)) + fn)
+    assert label in engine.instructions                    # the ja's target: a real label
+    cs = next(engine._cs.disasm(img.read_bytes_at_va(f_at + 12, 5), f_at + 12))   # obsolete decode over it
+    engine.instructions[f_at + 12] = engine._classify_instruction(cs)
+    engine._sorted_addrs = None
+    assert engine.instruction_covering(label) is not None
+    _det, asked = _detect_recording_claims(img, engine, monkeypatch)
+    assert label not in asked
+
+
+def test_a_table_stops_at_a_function_reached_only_through_data(monkeypatch):
+    # F after T's table is reached only through a pointer in .data: the data-pointer pass records it as an alias
+    # (tail_jump_alias), and it is still a real start the claimed table must not run over.
+    code, data, at = fx.build(f_after_table=True, f_by_pointer=True)
+    img = fx.image(code, data)
+    engine = DisasmEngine(img)
+    engine.linear_sweep(img.sections[0])
+    engine.resync_jump_tables()
+    f = at["f"]
+    engine.decode_at(f)                                   # as when the sweep comes back in phase at F
+    seen = []
+    real = FunctionDetector._claim_called_starts
+
+    def spy(self, sections):
+        seen.append(getattr(self.functions.get(f), "detection_method", None))
+        return real(self, sections)
+
+    monkeypatch.setattr(FunctionDetector, "_claim_called_starts", spy)
+    det = FunctionDetector(engine, img, XRefTracker(), LabelManager())
+    det.detect_all([img.sections[0]])
+    assert seen[0] == "tail_jump_alias"
+    assert at["t"] in det.functions
+    assert engine.jump_tables.get(at["jt_t"]) == at["jt_t"] + 24
+    assert f in det.functions and f in engine.instructions
+    assert engine.instructions[f].mnemonic == "push"
+
+
+def test_evidence_is_rechecked_before_each_claim(monkeypatch):
+    # R calls X and Y, both behind a byte whose decode covers them. Claiming X erases R's call to Y (as a claimed
+    # table over that call would): Y has no evidence left in this round and is not claimed on the stale snapshot.
+    r_at, x_at, y_at = fx.TEXT, fx.TEXT + 0x20, fx.TEXT + 0x30
+    r = b"\x55\x8b\xec" + b"\xe8" + fx.rel32(r_at + 3, x_at) + b"\xe8" + fx.rel32(r_at + 8, y_at) + b"\x5d\xc3"
+    body = b"\x05" + b"\x33\xc0\xc3" + b"\xcc" * 12              # 05: add eax, imm32 over the body's first bytes
+    code = r + b"\xcc" * (0x1F - len(r)) + body + b"\xcc" * (0x2F - 0x1F - len(body)) + body
+    img, engine = swept(code)
+    call_y = r_at + 8
+    assert engine.instructions[call_y].call_target == y_at
+    assert engine.instruction_covering(x_at) is not None and engine.instruction_covering(y_at) is not None
+    asked = []
+
+    def fake(self, entry, may_discard, owned_start=None, on_change=None):
+        asked.append(entry)
+        if entry == x_at:
+            del self.instructions[call_y]
+            self._sorted_addrs = None
+            on_change(call_y, False)
+        return {entry}
+
+    monkeypatch.setattr(DisasmEngine, "claim_code", fake)
+    det = detector(img, engine, [Function(r_at, r_at + len(r), "r", detection_method="prologue")])
+    assert det._claim_called_starts([img.sections[0]]) == [x_at]
+    assert asked == [x_at]
+
+
+def test_a_claim_with_no_edit_is_no_claim():
+    # Clean stream: the entry is decoded already, nothing conflicts, no new table. Nothing changed: None.
+    img, engine = swept(b"\x33\xc0\xc3")
+    before = dict(engine.instructions)
+    assert engine.claim_code(fx.TEXT, lambda insn: True) is None
+    assert engine.instructions == before

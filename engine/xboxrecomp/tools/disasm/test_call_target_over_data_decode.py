@@ -39,7 +39,7 @@ def rel32(at, target):
     return struct.pack("<i", target - (at + 5))
 
 
-def build(with_data_pointer=True, f_after_table=False):
+def build(with_data_pointer=True, f_after_table=False, f_by_pointer=False):
     """Return (text bytes, addresses). Layout:
 
     ENTRY  ret ; int3 padding
@@ -83,7 +83,7 @@ def build(with_data_pointer=True, f_after_table=False):
     code += b"\xcc" * 2
     a = TEXT + len(code)
     code += b"\x56" + b"\xe8" + rel32(a + 1, t)                  # A: push esi; call T
-    if f is not None:
+    if f is not None and not f_by_pointer:
         code += b"\xe8" + rel32(a + 6, f)                         # call F
     code += b"\x5e\xc3"
     b = TEXT + len(code)
@@ -92,7 +92,7 @@ def build(with_data_pointer=True, f_after_table=False):
     code += b"\xe8" + rel32(b + 9, t)                            # call T
     code += b"\xc3"
     code += b"\xcc" * (SIZE - len(code))
-    data = struct.pack("<I", b if with_data_pointer else 0) + bytes(SIZE - 4)
+    data = struct.pack("<II", b if with_data_pointer else 0, f if f_by_pointer else 0) + bytes(SIZE - 8)
     return bytes(code), data, dict(s=s, t=t, a=a, b=b, f=f, arms=(t + 15, t + 21, t + 27), jt_t=jt_t)
 
 
@@ -105,8 +105,8 @@ def image(code, data):
     return BinaryImage("synthetic", raw, BASE, 0x2000 + SIZE, TEXT, 0, sections)
 
 
-def detect(with_data_pointer=True, seed=False, f_after_table=False):
-    code, data, at = build(with_data_pointer, f_after_table)
+def detect(with_data_pointer=True, seed=False, f_after_table=False, f_by_pointer=False):
+    code, data, at = build(with_data_pointer, f_after_table, f_by_pointer)
     img = image(code, data)
     engine = DisasmEngine(img)
     text = img.sections[0]
