@@ -113,7 +113,7 @@ class _Program:
         for _ins, want in rows:
             self.expected.append((list(want), nan_ok, text))
 
-    def run(self, test):
+    def run(self, test, flags=()):
         cc = shutil.which("clang") or shutil.which("cc")
         if not cc:
             test.skipTest("no C compiler")
@@ -129,10 +129,12 @@ class _Program:
             c_path, exe = os.path.join(tmp, "t.c"), os.path.join(tmp, "t")
             with open(c_path, "w") as fh:
                 fh.write(src)
-            r = subprocess.run([cc, "-O1", "-w", "-DRECOMP_GENERATED_CODE", "-I", HEADER_DIR, c_path, "-o", exe,
-                                "-lm"], capture_output=True, text=True)
+            r = subprocess.run([cc, "-O1", "-w", *flags, "-DRECOMP_GENERATED_CODE", "-I", HEADER_DIR, c_path, "-o",
+                                exe, "-lm"], capture_output=True, text=True)
             test.assertEqual(r.returncode, 0, r.stderr[-3000:])
-            out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.splitlines()
+            run = subprocess.run([exe], capture_output=True, text=True)
+            test.assertEqual(run.returncode, 0, run.stderr[-3000:])
+            out = run.stdout.splitlines()
         test.assertEqual(len(out), len(self.expected))
         for line, (want, nan_ok, text) in zip(out, self.expected):
             got = [int(w, 16) for w in line.split()]
@@ -302,6 +304,33 @@ class XmmBitwiseAndMovesTest(unittest.TestCase):
             p.table(_lift(m, _mem("edi", 0x20), _reg("xmm3")), _lanes("xmm3"), _mem_words(addr + 0x20),
                     [(BITS_A, BITS_A)], pre=[f"edi = 0x{addr:X}u;"])
         p.run(self)
+
+    def test_unaligned_packed_accesses_are_defined_c(self):
+        # movdqu/movups and every packed m128 operand may be unaligned in the guest. The helpers copy bytes
+        # (memcpy): no misaligned uint32_t dereference. Built with plain (non-volatile) guest accesses, which UBSan's
+        # alignment check can see; the harness itself touches memory byte by byte. The guest's own alignment faults
+        # (movdqa/movaps on an unaligned address raise #GP on the console) are not modelled.
+        def mem_bytes(addr, n):
+            return [f"MEM8(0x{addr + i:X}u)" for i in range(n)]
+
+        def split(words):
+            return [(w >> (8 * k)) & 0xFF for w in words for k in range(4)]
+
+        p = _Program()
+        for addr in (0x601, 0x602, 0x603):
+            pre = [f"edi = 0x{addr:X}u;"]
+            for m in ("movdqu", "movups", "movdqa"):
+                p.table(_lift(m, _reg("xmm3"), _mem("edi")), mem_bytes(addr, 16), _lanes("xmm3"),
+                        [(split(BITS_B), BITS_B)], pre=pre)
+                p.table(_lift(m, _mem("edi"), _reg("xmm3")), _lanes("xmm3"), mem_bytes(addr, 16),
+                        [(BITS_A, split(BITS_A))], pre=pre)
+            p.table(_lift("pxor", _reg("xmm6"), _mem("edi")), _lanes("xmm6") + mem_bytes(addr, 16), _lanes("xmm6"),
+                    [(BITS_A + split(BITS_B), [a ^ b for a, b in zip(BITS_A, BITS_B)])], pre=pre)
+            p.table(_lift("movlps", _reg("xmm2"), _mem("edi", size=8)), _lanes("xmm2") + mem_bytes(addr, 8),
+                    _lanes("xmm2"), [(BITS_A + split(BITS_B[:2]), BITS_B[:2] + BITS_A[2:])], pre=pre)
+            p.table(_lift("movhps", _mem("edi", size=8), _reg("xmm2")), _lanes("xmm2"), mem_bytes(addr, 8),
+                    [(BITS_A, split(BITS_A[2:]))], pre=pre)
+        p.run(self, flags=("-DRECOMP_MEM_VOLATILE=", "-fsanitize=alignment", "-fno-sanitize-recover=all"))
 
     def test_pcmpgtd_on_xmm_is_not_a_silent_comment(self):
         self.assertIn("RECOMP_UNIMPL", " ".join(_lift("pcmpgtd", _reg("xmm0"), _reg("xmm1"))))

@@ -633,19 +633,20 @@ static inline RecompXmm XMM_SCALAR_BITS(uint32_t bits) {
 }
 
 /* -- guest memory --
- * Addresses are guest VAs, so they go through MEM32 like every other
- * access. Done lane-wise, which is also unaligned-safe for movups. */
+ * Addresses are guest VAs (XBOX_PTR). Copied as bytes (memcpy), because a
+ * movups/movdqu/packed m128 operand may be unaligned, and a misaligned
+ * uint32_t dereference is undefined C. The console's alignment fault for
+ * movaps/movdqa on an unaligned address is not modelled. memcpy is not a
+ * volatile access: these are data moves, never the flag a poll loop reads. */
 
 static inline RecompXmm XMM_MEM(uint32_t addr) {
     RecompXmm r;
-    r.u[0] = MEM32(addr);      r.u[1] = MEM32(addr + 4);
-    r.u[2] = MEM32(addr + 8);  r.u[3] = MEM32(addr + 12);
+    memcpy(&r, (const void *)XBOX_PTR(addr), 16);
     return r;
 }
 
 static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
-    MEM32(addr)      = v.u[0]; MEM32(addr + 4)  = v.u[1];
-    MEM32(addr + 8)  = v.u[2]; MEM32(addr + 12) = v.u[3];
+    memcpy((void *)XBOX_PTR(addr), &v, 16);
 }
 
 /* movlps/movhps move 8 bytes into or out of one half, leaving the
@@ -657,14 +658,12 @@ static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
 
 static inline void recomp_xmm_load_half(RecompXmm *dst, uint32_t addr,
                                         int high) {
-    dst->u[high * 2]     = MEM32(addr);
-    dst->u[high * 2 + 1] = MEM32(addr + 4);
+    memcpy(&dst->q[high], (const void *)XBOX_PTR(addr), 8);
 }
 
 static inline void recomp_xmm_store_half(uint32_t addr, RecompXmm src,
                                          int high) {
-    MEM32(addr)     = src.u[high * 2];
-    MEM32(addr + 4) = src.u[high * 2 + 1];
+    memcpy((void *)XBOX_PTR(addr), &src.q[high], 8);
 }
 
 /** movlhps: dst high = src low. */
