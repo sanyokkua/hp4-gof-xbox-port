@@ -99,6 +99,11 @@ int mu_present_plan(int size_ok, int got_drawable, int overlay_shot);
 int mu_present_shows(int plan);         /* a frame was composed: the movie hold moves */
 int mu_present_counts_fps(int plan);    /* the FPS counter counts it: on screen only */
 int mu_present_result(int plan, int shown);   /* present()'s result: shown on screen, else 0 */
+/* A pending presented shot (RECOMP_SHOT_PRESENTED) is written into this frame: always on screen (as before); offscreen
+ * only from the title's flip (from_flip), where it was asked for. The idle video-overlay path keeps it pending. */
+int mu_present_takes_shot(int plan, int from_flip);
+/* RECOMP_FPS_COUNTER: "1" turns the FPS counter on at start. */
+int mu_fps_counter_env(const char *value);
 /* The offscreen frame's size: the drawable's when at least 1 x 1, else the picture's when known, else 640 x 480. */
 void mu_offscreen_size(double drawable_w, double drawable_h, uint32_t pic_w, uint32_t pic_h, uint32_t *w, uint32_t *h);
 

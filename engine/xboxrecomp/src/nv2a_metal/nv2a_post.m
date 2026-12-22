@@ -446,6 +446,10 @@ void nv2a_post_init(const NvPostHost *h)
 {
     id<MTLLibrary> lib;
     s_host = *h;
+    /* RECOMP_FPS_COUNTER=1 turns the counter on once, at start (not at the first drawable); Cmd+Option+F and the
+     * overlay row can still turn it off (the switch is the shared global, not a separate force) */
+    if (mu_fps_counter_env(getenv("RECOMP_FPS_COUNTER")))
+        nv2a_mtl_fps_overlay = 1;
     s_inited = 1;
     load_settings();
 
@@ -790,20 +794,12 @@ static struct {
     double prev_t, window_t0, window_peak_ms;
     unsigned window_frames;
     unsigned rate_out, peak_out;        /* the last finished window, as drawn */
-    int env_read;                       /* RECOMP_FPS_COUNTER looked at */
 } s_fps;
 
 static void fps_measure(double now)
 {
-    if (!s_fps.env_read) {
-        /* RECOMP_FPS_COUNTER=1 turns the counter on once; Cmd+Option+F and the overlay row
-         * can still turn it off (the switch is the shared global, not a separate force) */
-        const char *e = getenv("RECOMP_FPS_COUNTER");
-        s_fps.env_read = 1;
-        if (e && e[0] == '1')
-            nv2a_mtl_fps_overlay = 1;
+    if (s_fps.window_t0 <= 0.0)
         s_fps.window_t0 = now;
-    }
     if (s_fps.prev_t > 0.0) {
         double interval_ms = (now - s_fps.prev_t) * 1000.0;
         s_fps.window_peak_ms = fmax(s_fps.window_peak_ms, interval_ms);

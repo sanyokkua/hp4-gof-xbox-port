@@ -3643,8 +3643,8 @@ void nv2a_mtl_movie_frame(void)
 
 /* Compose the frame as the player sees it into dst (the drawable's texture, or the offscreen one): the shown picture
  * with the present pass's effects, the video overlay, the FPS counter (count_fps: this frame counts as presented), a
- * presented shot, the host's overlay hook. 1, or 2 with the video overlay. */
-static int compose_frame(id<MTLTexture> dst, int count_fps)
+ * pending presented shot (take_shot), the host's overlay hook. 1, or 2 with the video overlay. */
+static int compose_frame(id<MTLTexture> dst, int count_fps, int take_shot)
 {
     int shown = 1;
     double win_w = (double)dst.width, win_h = (double)dst.height;
@@ -3670,7 +3670,7 @@ static int compose_frame(id<MTLTexture> dst, int count_fps)
         shown += overlay_draw(dst, area, 640, 480);
     }
     nv2a_post_fps_counter(R.cb, dst, count_fps);
-    if (g_shot_presented[0]) {
+    if (take_shot && g_shot_presented[0]) {
         write_texture_bmp(dst, g_shot_presented);
         fprintf(stderr, "[shot] frame %u (presented): %s\n", R.frame, g_shot_presented);
         g_shot_presented[0] = 0;
@@ -3700,8 +3700,9 @@ static id<MTLTexture> offscreen_frame(CGSize size)
 /* Present the shown picture (and the video overlay over it). 0: not shown on screen; 1: presented; 2: with the
  * overlay. With no drawable (or no drawable size) and the overlay shot on, the frame is composed offscreen and not
  * presented: it does not count for the FPS counter and returns 0, so the idle overlay path keeps a pending shot as
- * before. Headless runs (RECOMP_VK_HEADLESS: no layer) never get here (flip), as before. */
-static int present(void)
+ * before. from_flip: called from the title's flip (else the idle video-overlay path). Headless runs
+ * (RECOMP_VK_HEADLESS: no layer) never get here (flip), as before. */
+static int present(int from_flip)
 {
     int shown, plan, size_ok;
     id<CAMetalDrawable> drawable = nil;
@@ -3726,7 +3727,11 @@ static int present(void)
         return 0;
     if (mu_present_shows(plan))
         g_movie_hold = mu_movie_hold(g_movie_hold, atomic_exchange(&g_movie_frames, 0) != 0, Opt.movie43_hold);
-    shown = compose_frame(dst, mu_present_counts_fps(plan));
+    /* A presented shot (RECOMP_SHOT_PRESENTED) is asked for in the title's flip (write_shot, just before this call), so
+     * an offscreen frame takes it only from the flip: the shot is of the frame it was asked for. The idle video-overlay
+     * path cannot tell whose request is pending (it may be left from a flip that showed nothing), so it keeps it
+     * pending for the next composed frame, as before Item C. On screen nothing changes. */
+    shown = compose_frame(dst, mu_present_counts_fps(plan), mu_present_takes_shot(plan, from_flip));
     if (plan != MU_PRESENT_DRAWABLE)
         return mu_present_result(plan, shown);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
@@ -3956,7 +3961,7 @@ static void flip(void)
         resize_targets(k);
     write_dumps();
     if (!R.headless)                     /* headless (RECOMP_VK_HEADLESS): no present, no offscreen frame */
-        present();
+        present(1);
     {
         NvPostSurf ps = { 0 };
         if (R.shown_target >= 0) {
@@ -4019,7 +4024,7 @@ static void overlay_tick(volatile uint32_t *regs)
             dump_composed(path);
             nv2a_ft_dump_written();
         }
-        shown = present();
+        shown = present(0);
         if (shown == 2) {                    /* a shot asked for now is the movie frame on screen */
             pthread_mutex_lock(&g_shot_lock);
             snprintf(stem, sizeof stem, "%s", g_shot_stem);
