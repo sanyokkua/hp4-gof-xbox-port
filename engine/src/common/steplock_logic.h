@@ -65,13 +65,17 @@ static inline uint64_t sl_sat_add(uint64_t a, uint64_t b)
     return __builtin_add_overflow(a, b, &r) ? UINT64_MAX : r;
 }
 
+/* floor(a * b / c) in 128 bits; UINT64_MAX when it does not fit in 64 */
+static inline uint64_t sl_muldiv(uint64_t a, uint64_t b, uint64_t c)
+{
+    __uint128_t r = (__uint128_t)a * b / c;
+    return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
+}
+
 /* floor(u * hz / 60000); UINT64_MAX when it does not fit in 64 bits */
 static inline uint64_t sl_units_ticks(uint64_t u, uint64_t hz)
 {
-    uint64_t r;
-    if (__builtin_mul_overflow(u / SL_UNITS_HZ, hz, &r))
-        return UINT64_MAX;
-    return sl_sat_add(r, u % SL_UNITS_HZ * hz / SL_UNITS_HZ);
+    return sl_muldiv(u, hz, SL_UNITS_HZ);
 }
 
 /* GetTickCount's meaning: whole ms elapsed, rounded down */
@@ -91,6 +95,12 @@ static inline uint64_t sl_units_us(uint64_t u)
     return sl_units_ticks(u, 1000000u);
 }
 
+/* host ns, rounded down: u x 50000 / 3 */
+static inline uint64_t sl_units_ns(uint64_t u)
+{
+    return sl_muldiv(u, 50000u, 3u);
+}
+
 /* the console's 733,333,333 Hz counter; sl_units_tsc(v * 1001) == sl_vblank_tsc(v) */
 static inline uint64_t sl_units_tsc(uint64_t u)
 {
@@ -100,10 +110,11 @@ static inline uint64_t sl_units_tsc(uint64_t u)
 /* The first unit at which an hz count reaches n: ceil(n * 60000 / hz); UINT64_MAX ("never") for hz 0 or out of range. */
 static inline uint64_t sl_tick_units(uint64_t hz, uint64_t n)
 {
-    uint64_t r;
-    if (!hz || __builtin_mul_overflow(n / hz, (uint64_t)SL_UNITS_HZ, &r))
+    __uint128_t r;
+    if (!hz)
         return UINT64_MAX;
-    return sl_sat_add(r, (n % hz * SL_UNITS_HZ + hz - 1) / hz);
+    r = ((__uint128_t)n * SL_UNITS_HZ + hz - 1) / hz;
+    return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
 }
 
 /* An advance to `to_u`: 1 and the floor raised when it is ahead of now; 0 (nothing changed) when it is now or behind.
@@ -134,40 +145,77 @@ static inline uint64_t sl_us_vblanks(uint64_t us, uint64_t *rest_us)
     return n;
 }
 
-/* The lock's anchor: a host time and the lock's time at it, published as one pair (a present, a wait, an advance;
- * an advance's host time is its deadline, ahead of the host while it sleeps). */
-typedef struct {
-    uint64_t host_us, units;
-} SlAnchor;
-
-/* The 2 s rule: 2 s of host time past the anchor's and the lock's time follows real time, in whole vblanks counted
- * from the later of the anchor and the last follow (*follow_us). Returns the vblanks to add. An anchor ahead of the
- * host (an advance asleep) never fires it. */
-static inline uint64_t sl_follow(uint64_t anchor_us, uint64_t *follow_us, uint64_t t)
+/* The 2 s rule: 2 s of host time past the last lock event (`event_us`) and the lock's time follows real time, in whole
+ * vblanks counted from the later of the event and the last follow (*follow_us), as the step lock always did. Returns
+ * the vblanks to add. An event ahead of the host (an advance asleep) never fires it. */
+static inline uint64_t sl_follow(uint64_t event_us, uint64_t *follow_us, uint64_t t)
 {
     uint64_t from, n, rest;
-    if (t <= anchor_us || t - anchor_us <= 2000000u)
+    if (t <= event_us || t - event_us <= 2000000u)
         return 0;
-    from = *follow_us > anchor_us ? *follow_us : anchor_us;
+    from = *follow_us > event_us ? *follow_us : event_us;
     n = from < t ? sl_us_vblanks(t - from, &rest) : 0;
     if (n)
         *follow_us = t - rest;
     return n;
 }
 
-/* An advance's host deadline: the anchor's host time plus the lock time from the anchor to `to_u`, so a run of jumps
- * stays on the anchor's grid and a late wake-up (oversleep) is not added to the next. Never more than the jump ahead
- * of the host `t`; more than 2 s behind it (a stall), re-anchored at the host: t plus the jump. The caller sleeps
- * until it (none when it is past) and publishes {deadline, to_u} as the new anchor. Saturating. */
-static inline uint64_t sl_advance_deadline(SlAnchor a, uint64_t t, uint64_t from_u, uint64_t to_u)
+/* The lock's host clock (one per lock, under its lock):
+ *   base     the anchor: a host instant (ns) and the lock's time then (units); the units are always the lock's time at
+ *            that host instant, so host time to lock time is exact (base + units x 50000/3 ns, no rounding carried);
+ *   event_ns the last lock event (a present, a wait, the first counter read, an advance's deadline): the 2 s rule's
+ *            mark, ahead of the host while an advance sleeps;
+ *   follow_us the 2 s rule's last follow.
+ * With no advance it is main's single timestamp: every event stamps its own host sample. */
+typedef struct {
+    uint64_t host_ns, units;
+} SlAnchor;
+
+typedef struct {
+    SlAnchor base;
+    uint64_t event_ns, follow_us;
+} SlHostClock;
+
+/* the lock's start: lock time 0 at host t_ns (a first advance sleeps from here) */
+static inline void sl_clock_init(SlHostClock *c, uint64_t t_ns)
 {
-    uint64_t jump = to_u > from_u ? sl_units_us(to_u - from_u) : 0;
-    uint64_t due = to_u > a.units ? sl_sat_add(a.host_us, sl_units_us(to_u - a.units)) : a.host_us;
-    uint64_t cap = sl_sat_add(t, jump);
-    if (due > cap)
-        due = cap;
-    if (t > due && t - due > 2000000u)
-        due = cap;
+    c->base.host_ns = c->event_ns = t_ns;
+    c->base.units = 0;
+}
+
+/* A lock event at host t_ns, the lock's time then `units`. Before a pending advance's deadline (an event ahead of
+ * t_ns) the anchor stays: that deadline already covers this time, and a present's vblank counts in the lock's time
+ * all the same. Under main's atomics a late store could move the mark back; here it never moves back (the one
+ * difference, only between threads racing by microseconds). */
+static inline void sl_clock_event(SlHostClock *c, uint64_t t_ns, uint64_t units)
+{
+    if (t_ns < c->event_ns)
+        return;
+    c->base.host_ns = c->event_ns = t_ns;
+    c->base.units = units;
+}
+
+/* the 2 s rule at host t_ns (main's microseconds: t_ns / 1000) */
+static inline uint64_t sl_clock_follow(SlHostClock *c, uint64_t t_ns)
+{
+    return sl_follow(c->event_ns / 1000u, &c->follow_us, t_ns / 1000u);
+}
+
+/* An advance from `from_u` to `to_u` at host t_ns: its host deadline is the anchor's host instant plus the lock time
+ * from the anchor to `to_u` (exact; a run of jumps and late wake-ups stays on the anchor's grid). More than 2 s behind
+ * the host (a stall), it re-anchors at {t_ns, from_u}: the deadline is t_ns plus the jump. The deadline becomes the
+ * event (the caller sleeps until it, none when past). Saturating. */
+static inline uint64_t sl_clock_advance(SlHostClock *c, uint64_t t_ns, uint64_t from_u, uint64_t to_u)
+{
+    uint64_t due = to_u > c->base.units ? sl_sat_add(c->base.host_ns, sl_units_ns(to_u - c->base.units))
+                                        : c->base.host_ns;
+    if (t_ns > due && t_ns - due > 2000000000u) {
+        c->base.host_ns = t_ns;
+        c->base.units = from_u;
+        due = sl_sat_add(t_ns, sl_units_ns(to_u > from_u ? to_u - from_u : 0));
+    }
+    if (due > c->event_ns)
+        c->event_ns = due;
     return due;
 }
 

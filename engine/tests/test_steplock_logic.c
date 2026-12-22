@@ -275,28 +275,93 @@ int main(void)
         CHECK(sl_follow(6000000u, &f, 4000000u) == 0 && f == 0);                 /* a 5 s jump asleep (anchor ahead) */
         CHECK(sl_follow(6000000u, &f, 7900000u) == 0);                              /* woken, under 2 s */
     }
-    {   /* an advance's host deadline from the anchor pair (host us, lock units) */
-        SlAnchor a = { 1000000u, 0 };                                               /* the lock's start */
-        uint64_t d, t, k, slept = 0;
-        CHECK(sl_advance_deadline(a, 1000000u, 0, 3000) == 1050000u);              /* first advance: sleeps 50 ms */
-        CHECK(sl_advance_deadline(a, 1030000u, 0, 3000) == 1050000u);              /* 30 ms passed: 20 ms */
-        CHECK(sl_advance_deadline(a, 1090000u, 0, 3000) == 1050000u);              /* late: none (d < t) */
-        CHECK(sl_advance_deadline(a, 3060000u, 0, 3000) == 3110000u);              /* > 2 s late: re-anchored */
-        CHECK(sl_advance_deadline(a, 1000000u, 2000, 3000) == 1016666u);           /* never more than the jump */
-        /* render off: a jump of 50 ms each pass, each sleep oversleeping 3 ms; the deadlines stay on the grid of the
-         * anchor (no oversleep builds up): 100 jumps take 5 s of host time, not 5.3 s */
-        t = a.host_us;
-        for (k = 1; k <= 100; k++) {
-            d = sl_advance_deadline(a, t, a.units, k * 3000u);
-            CHECK(d == 1000000u + k * 50000u);
-            slept += d > t ? d - t : 0;
-            t = (d > t ? d : t) + 3000u;                                            /* woke 3 ms late */
-            a.host_us = d;
-            a.units = k * 3000u;
+    {   /* conversions in 128 bits: no rate wraps */
+        CHECK(sl_tick_units(UINT64_MAX, 1) == 1 && sl_tick_units(UINT64_MAX, UINT64_MAX) == 60000u);
+        CHECK(sl_units_ticks(UINT64_MAX, 60000u) == UINT64_MAX && sl_units_ticks(60000u, UINT64_MAX) == UINT64_MAX);
+        CHECK(sl_units_ticks(UINT64_MAX / 2, 1) == UINT64_MAX / 2 / 60000u);
+        CHECK(sl_units_ns(3) == 50000u && sl_units_ns(1) == 16666u && sl_units_ns(UINT64_MAX) == UINT64_MAX);
+    }
+    {   /* floor 0: the host clock behaves as main's for any sequence of host times. Main's qpc read: a frame site's
+         * stamp (its own sample), then t sampled once before the TSC is read; the first read stamps the anchor with
+         * that t; the 2 s rule runs with that t. Swaps and waits stamp their own sample. */
+        uint64_t m_last = 0, m_follow = 0, m_n = 0, n_n = 0, seed = 12345, t = 1000000000u, k;
+        SlHostClock c = { { 0, 0 }, 0, 0 };
+        int first = 1;
+#define MAIN_FOLLOW(tu) do { uint64_t _t = (tu), _r; \
+            if (_t > m_last && _t - m_last > 2000000u) { uint64_t _f = m_follow > m_last ? m_follow : m_last; \
+                uint64_t _n = sl_us_vblanks(_t - _f, &_r); if (_n) { m_n += _n; m_follow = _t - _r; } } } while (0)
+        /* injected: the first read samples 1.0005 s before its TSC read (the read itself ends later); the next read
+         * samples 3.0015 s: 2.001 s past main's stamp, 119 vblanks */
+        sl_clock_init(&c, 1000000000u);
+        m_last = 1000500u;                                       /* main: the first read's stamp is its own t */
+        sl_clock_event(&c, 1000500000u, 0);
+        MAIN_FOLLOW(1000500u);
+        n_n += sl_clock_follow(&c, 1000500000u);
+        MAIN_FOLLOW(3001500u);
+        n_n += sl_clock_follow(&c, 3001500000u);
+        CHECK(m_n == 119 && n_n == 119);
+        /* random sequences: swaps, frame reads, plain reads, stalls; main's and the new totals stay equal */
+        m_last = m_follow = m_n = n_n = 0;
+        c.base.host_ns = c.base.units = c.event_ns = c.follow_us = 0;
+        sl_clock_init(&c, t);
+        for (k = 0; k < 200000; k++) {
+            uint64_t r;
+            seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+            r = seed >> 33;
+            t += r % 7 == 0 ? (r % 4000000u) * 1000u : (r % 20000u) * 1000u + (r % 1000u);
+            switch (r % 3) {
+            case 0:                                              /* a swap or a wait */
+                m_last = t / 1000u;
+                sl_clock_event(&c, t, 0);
+                break;
+            case 1:                                              /* a read at a frame site: stamp, then t */
+                m_last = t / 1000u;
+                sl_clock_event(&c, t, 0);
+                t += 1000u;
+                /* fall through */
+            default:                                             /* a read */
+                if (first) {
+                    m_last = t / 1000u;
+                    sl_clock_event(&c, t, 0);
+                    first = 0;
+                }
+                MAIN_FOLLOW(t / 1000u);
+                n_n += sl_clock_follow(&c, t);
+            }
         }
-        CHECK(t == 1000000u + 5000000u + 3000u && slept == 50000u + 99u * 47000u);
-        a.host_us = UINT64_MAX - 10u;                                               /* no wrap near the end */
-        CHECK(sl_advance_deadline(a, UINT64_MAX - 10u, a.units, a.units + 60u) == UINT64_MAX);
+        CHECK(m_n > 1000 && n_n == m_n);
+#undef MAIN_FOLLOW
+    }
+    {   /* an advance's host deadline: the anchor's host time plus its lock time to the target, exact (the anchor's units
+         * are always the lock's time at its host instant) */
+        SlHostClock c = { { 0, 0 }, 0, 0 };
+        uint64_t d1, d2, k, d = 0;
+        sl_clock_init(&c, 1000000000u);                         /* the lock's start: a first advance sleeps */
+        CHECK(sl_clock_advance(&c, 1000000000u, 0, 3000) == 1050000000u);
+        sl_clock_init(&c, 1000000000u);
+        CHECK(sl_clock_advance(&c, 1090000000u, 0, 3000) == 1050000000u);       /* late: past, no sleep */
+        sl_clock_init(&c, 1000000000u);
+        CHECK(sl_clock_advance(&c, 3060000000u, 0, 3000) == 3110000000u);       /* > 2 s late: re-anchored */
+        CHECK(c.base.host_ns == 3060000000u && c.base.units == 0);
+        /* a timed present while the advance sleeps leaves the anchor (its deadline covers that time); the present's
+         * vblank still counts in the lock's time; the next advance is the first deadline plus its own lock time */
+        sl_clock_init(&c, 1000000000u);
+        d1 = sl_clock_advance(&c, 1000000000u, 0, sl_ms_units(16));
+        CHECK(d1 == 1016000000u && c.event_ns == d1);
+        sl_clock_event(&c, 1001000000u, 1001);                  /* the present, during the sleep */
+        CHECK(c.base.host_ns == 1000000000u && c.base.units == 0 && c.event_ns == d1);
+        d2 = sl_clock_advance(&c, d1, 1001, sl_ms_units(20));
+        CHECK(d2 == d1 + 4000000u);
+        sl_clock_event(&c, d2 + 5000u, 1201);                   /* a present after it: the anchor moves */
+        CHECK(c.base.host_ns == d2 + 5000u && c.base.units == 1201 && c.event_ns == d2 + 5000u);
+        /* one hour of 60 Hz advances (16 2/3 ms = 1000 units each) lands on the exact grid */
+        sl_clock_init(&c, 5000000000u);
+        for (k = 1; k <= 216000u; k++) {
+            uint64_t t = d ? d + 37000u : 5000000000u;             /* each wake 37 us late */
+            d = sl_clock_advance(&c, t, (k - 1) * 1000u, k * 1000u);
+        }
+        CHECK(d == 5000000000u + 3600000000000ull);
+        CHECK(sl_clock_advance(&c, d, 216000000u, 216000000u + 1u) == d + 16666u);  /* still exact a unit later */
     }
     {   /* the pump model for 8 hours of virtual time: the game's render period (0x10AEF0 / 65536 = 16.683350 ms,
          * its 48.16 rounding of 1/59.94) is 1.66e-5 ms longer than an NTSC vblank, so every ~1.0e6 renders (about
