@@ -365,4 +365,34 @@ static inline uint64_t sl_wait_read_ns(uint32_t vblanks)
     return sl_units_ns((uint64_t)vblanks * SL_VBLANK_UNITS);
 }
 
+/* One pad replay row as sl_pad_row reads it. */
+typedef struct {
+    unsigned long long frame;
+    long race, race_no;
+    uint8_t pad[18];
+} SlPadRow;
+
+/* By the title's pad reads (StepLockAddrs pad_by_poll): a row is due once its race start (race_no) is behind, or in
+ * it once the reads since its first batch (`at`) reach the row's. */
+static inline int sl_pad_poll_row_due(long row_race_no, long row_race, long race_no, long at)
+{
+    return row_race_no < race_no || (row_race_no == race_no && row_race <= at);
+}
+
+/* The rows a replay has applied after this read: `next` before it (0 = none yet: the title's own pad is left as it
+ * read it), every row due now taken by one rule, the first row too (a first row keyed 0 is due at the first read).
+ * The pad is then rows[result - 1]'s. Not due: by poll, sl_pad_poll_row_due at (race_no, at); else sl_pad_row_due
+ * with the menu key `key` (one menu row per read by ms). */
+static inline size_t sl_pad_replay_take(const SlPadRow *rows, size_t n, size_t next, int by_poll, int menu,
+                                        long race_no, long at, uint64_t key)
+{
+    int advanced = 0;
+    while (next < n && (by_poll ? sl_pad_poll_row_due(rows[next].race_no, rows[next].race, race_no, at)
+                                : sl_pad_row_due(menu, rows[next].frame, rows[next].race, at, key, advanced))) {
+        next++;
+        advanced = 1;
+    }
+    return next;
+}
+
 #endif

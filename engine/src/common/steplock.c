@@ -57,7 +57,8 @@
  *   <P>_PAD_RECORD=<file>  write pad 1 as the title reads it, one line each change: GUI frame (or the menu key above),
  *                          race batch, 18 bytes hex.
  *   <P>_PAD_REPLAY=<file>  play such a file back instead of the pad: by GUI frame (or the menu key) outside a race, by
- *                          race batch in one.
+ *                          race batch in one. Every row applies only once due, the first one too: before it the
+ *                          title's own pad is left as read (steplock_logic.h sl_pad_replay_take).
  *   <P>_STALL=<batch>:<ms> sleep that long on the host after that race batch (a deterministic hitch, for proofs).
  *   <P>_SHOT_STEPS=<b,...> with <P>_SHOT_DIR: a picture after each listed race batch.
  *   <P>_CAR_DUMP=<b>:<file> the first car's bytes (car_hash_bytes) after that batch.
@@ -690,9 +691,9 @@ static void pad_parse(void)
 }
 
 /* record / replay */
-typedef struct { unsigned long long frame; long race, race_no; uint8_t pad[18]; } PadRec;
+typedef SlPadRow PadRec;
 static PadRec *s_play;
-static size_t s_play_n, s_play_i, s_play_cap;
+static size_t s_play_n, s_play_next, s_play_cap;   /* s_play_next: rows applied so far (0: none due yet) */
 static int s_play_on = -1;
 
 static void replay_load(void)
@@ -805,25 +806,24 @@ void sl_pad_state(uint32_t state)
     if (s_play_on < 0)
         replay_load();
     if (s_play_on) {
-        /* the newest change at or before now: by race frame in a race, else by the menu key */
+        /* the newest change at or before now: by race frame in a race, else by the menu key; the first row too only
+         * once it is due (before it the title's own pad is left as read) */
         long at = A->pad_by_poll ? s_polls : sl_pad_race_at(menu, s_race_frame, s_reads, s_batch_read);
-        const PadRec *nx;
-        int advanced = 0;
         /* the host clock is read only for menu_by_ms: the other keys are counts, the same in every run */
         uint64_t t_now = menu == SL_MENU_BY_MS ? now_us() : 0;
         if (menu == SL_MENU_BY_MS && !s_row_us)
             s_row_us = t_now;                         /* the first read: the times count from here */
-        while (counted && s_play_i + 1 < s_play_n &&
-               ((nx = &s_play[s_play_i + 1]), A->pad_by_poll
-                    ? nx->race_no < s_race_no || (nx->race_no == s_race_no && nx->race <= at)
-                    : sl_pad_row_due(menu, nx->frame, nx->race, at,
-                                     sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_row_us), advanced))) {
-            s_play_i++;
-            s_row_us = t_now;
-            advanced = 1;                             /* by ms: one menu row per read, so each is seen */
+        if (counted) {
+            size_t was = s_play_next;
+            s_play_next = sl_pad_replay_take(s_play, s_play_n, s_play_next, A->pad_by_poll, menu, s_race_no, at,
+                                             sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_row_us));
+            if (s_play_next != was)
+                s_row_us = t_now;
         }
-        memcpy(x, s_play[s_play_i].pad, 18);
-        changed = 1;
+        if (s_play_next) {
+            memcpy(x, s_play[s_play_next - 1].pad, 18);
+            changed = 1;
+        }
     } else if (s_pad_n > 0 && s_race_frame >= 0) {
         static int by_ms = -1;
         long now;

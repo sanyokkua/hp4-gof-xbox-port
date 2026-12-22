@@ -431,6 +431,66 @@ int main(void)
     CHECK(sl_wait_read_ns(1) == 16683333u);                            /* one NTSC vblank, 1001/60 ms */
     CHECK(sl_wait_read_ns(2) == 33366666u);                            /* the default 30 fps interval */
     CHECK(sl_wait_read_ns(4) == 66733333u);
+
+    /* Pad replay: every row, the first one too, applies only when due. `next` counts the rows applied; 0 = none
+     * yet (the pad is left as the title read it). */
+    {
+        static const SlPadRow by_frame[] = { { 5, -1, 0, { 1 } }, { 9, -1, 0, { 2 } } };
+        static const SlPadRow at_zero[] = { { 0, -1, 0, { 1 } }, { 3, -1, 0, { 2 } } };
+        static const SlPadRow by_poll[] = { { 0, 0, 1, { 1 } }, { 0, 5, 1, { 2 } }, { 0, 0, 2, { 3 } } };
+        static const SlPadRow late_poll[] = { { 0, 3, 1, { 1 } } };
+        static const SlPadRow by_ms[] = { { 0, -1, 0, { 1 } }, { 0, -1, 0, { 2 } } };
+        size_t k;
+        for (k = 0; k < 5; k++)                                          /* first row keyed 5: nothing before it */
+            CHECK(sl_pad_replay_take(by_frame, 2, 0, 0, SL_MENU_BY_FRAME, 0, -1, k) == 0);
+        CHECK(sl_pad_replay_take(by_frame, 2, 0, 0, SL_MENU_BY_FRAME, 0, -1, 5) == 1);
+        CHECK(sl_pad_replay_take(by_frame, 2, 1, 0, SL_MENU_BY_FRAME, 0, -1, 8) == 1);
+        CHECK(sl_pad_replay_take(by_frame, 2, 1, 0, SL_MENU_BY_FRAME, 0, -1, 9) == 2);
+        CHECK(sl_pad_replay_take(by_frame, 2, 0, 0, SL_MENU_BY_FRAME, 0, -1, 20) == 2);   /* both due: both taken */
+        CHECK(sl_pad_replay_take(by_frame, 2, 2, 0, SL_MENU_BY_FRAME, 0, -1, 99) == 2);   /* the end: the last stays */
+        CHECK(sl_pad_replay_take(at_zero, 2, 0, 0, SL_MENU_BY_FRAME, 0, -1, 0) == 1);     /* keyed 0: at once */
+        CHECK(sl_pad_replay_take(at_zero, 2, 0, 0, SL_MENU_BY_READ, 0, -1, 0) == 1);
+        /* by poll: (race start number, reads since its first batch) */
+        CHECK(sl_pad_replay_take(by_poll, 3, 0, 1, 0, 0, -1, 0) == 0);    /* before the race */
+        CHECK(sl_pad_replay_take(by_poll, 3, 0, 1, 0, 1, -1, 0) == 0);    /* the race's load, before its first batch */
+        CHECK(sl_pad_replay_take(by_poll, 3, 0, 1, 0, 1, 0, 0) == 1);     /* its first counted read: row 0 is due */
+        CHECK(sl_pad_replay_take(by_poll, 3, 1, 1, 0, 1, 4, 0) == 1);
+        CHECK(sl_pad_replay_take(by_poll, 3, 1, 1, 0, 1, 5, 0) == 2);
+        CHECK(sl_pad_replay_take(by_poll, 3, 2, 1, 0, 2, -1, 0) == 2);    /* the next race's row waits for its batch */
+        CHECK(sl_pad_replay_take(by_poll, 3, 2, 1, 0, 2, 0, 0) == 3);
+        CHECK(sl_pad_replay_take(by_poll, 3, 0, 1, 0, 2, 0, 0) == 3);     /* a race behind: every row of it at once */
+        for (k = 0; k < 3; k++)
+            CHECK(sl_pad_replay_take(late_poll, 1, 0, 1, 0, 1, (long)k, 0) == 0);
+        CHECK(sl_pad_replay_take(late_poll, 1, 0, 1, 0, 1, 3, 0) == 1);
+        /* by ms: the first row (0 ms, the first change) at the first read, one menu row a read */
+        CHECK(sl_pad_replay_take(by_ms, 2, 0, 0, SL_MENU_BY_MS, 0, -1, 0) == 1);
+        CHECK(sl_pad_replay_take(by_ms, 2, 1, 0, SL_MENU_BY_MS, 0, -1, 0) == 2);
+    }
+
+    /* The recorder writes a row only when the pad changed, across race starts too (its last pad is kept): a race
+     * that starts with the pad the last one ended with gets no row of its own. The replay holds the last row taken,
+     * so every counted read sees what the recording read. A model of both over two races. */
+    {
+        struct { long race_no, at; uint8_t b; } reads[] = {
+            { 1, 0, 0 }, { 1, 1, 0 }, { 1, 2, 7 }, { 1, 3, 7 }, { 1, 4, 0 },
+            { 2, 0, 0 }, { 2, 1, 0 }, { 2, 2, 9 }, { 2, 3, 9 },            /* race 2 starts unchanged: no row */
+        };
+        SlPadRow rows[16];
+        size_t n = 0, next = 0, k;
+        int last = -1, same = 1;
+        for (k = 0; k < sizeof reads / sizeof reads[0]; k++)
+            if (reads[k].b != last) {
+                SlPadRow r = { 0, reads[k].at, reads[k].race_no, { reads[k].b } };
+                rows[n++] = r;
+                last = reads[k].b;
+            }
+        CHECK(n == 4);
+        for (k = 0; k < sizeof reads / sizeof reads[0]; k++) {
+            next = sl_pad_replay_take(rows, n, next, 1, 0, reads[k].race_no, reads[k].at, 0);
+            same &= next > 0 && rows[next - 1].pad[0] == reads[k].b;
+        }
+        CHECK(same);
+    }
     if (fails)
         return 1;
     printf("steplock_logic ok\n");
