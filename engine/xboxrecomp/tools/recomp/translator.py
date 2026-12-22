@@ -2261,71 +2261,6 @@ class FunctionTranslator:
                 and FunctionTranslator._flags_read_after(instructions, k + 1, reads,
                                                          insn.mnemonic in ("mul", "imul"), at)}
 
-    # Instructions that read or move esp (for _icall_caller_pop_sites).
-    _ESP_MNEMONICS = frozenset({
-        "push", "pop", "call", "ret", "leave", "enter", "pushfd", "popfd", "pushal", "popal",
-        "pushad", "popad", "int", "int3", "into", "iretd"})
-
-    @staticmethod
-    def _touches_esp(insn):
-        m = insn.mnemonic
-        if m in FunctionTranslator._ESP_MNEMONICS or insn.is_branch or insn.is_cond_jump:
-            return True
-        for op in insn.operands:
-            if op.type == "reg" and op.reg in ("esp", "sp"):
-                return True
-            if op.type == "mem" and "esp" in (op.mem_base, op.mem_index):
-                return True
-        return False
-
-    @staticmethod
-    def _icall_caller_pop_sites(instructions):
-        """Addresses of the indirect calls whose caller pops the arguments: the first instruction after the call
-        that touches esp is a run of `pop ecx` or an `add esp, N` that takes exactly the bytes pushed since the last
-        instruction before the call that touched esp (or a jump target). A skipped call there pops only its return
-        address (the lift passes esp + 4 as RECOMP_ICALL_SAFE_AT's saved esp). recomp_icall_skip_esp finds only an
-        `add esp` right at the return address; HP4 GoF's movie player pops with `pop ecx; pop ecx` three
-        instructions later, and the rewind left esp 8 bytes high."""
-        touches = FunctionTranslator._touches_esp
-        targets = {i.jump_target for i in instructions if i.jump_target is not None}
-        sites = set()
-        for k, insn in enumerate(instructions):
-            if insn.mnemonic != "call" or insn.call_target is not None:
-                continue
-            pushes = 0
-            j = k - 1
-            while j >= 0 and instructions[j].end_address == instructions[j + 1].address:
-                x = instructions[j]
-                if x.mnemonic == "push":
-                    pushes += 1
-                elif touches(x):
-                    break
-                if x.address in targets:
-                    break
-                j -= 1
-            if not pushes or insn.address in targets:
-                continue
-            n = k + 1
-            while (n < len(instructions) and not touches(instructions[n])
-                   and instructions[n].address == instructions[n - 1].end_address):
-                n += 1
-            if n >= len(instructions) or instructions[n].address != instructions[n - 1].end_address:
-                continue
-            first = instructions[n]
-            pops = 0
-            while (n < len(instructions) and instructions[n].mnemonic == "pop"
-                   and instructions[n].operands and instructions[n].operands[0].type == "reg"
-                   and instructions[n].operands[0].reg == "ecx"):
-                pops += 1
-                n += 1
-            ops = first.operands
-            freed = (4 * pops if pops else
-                     ops[1].imm if (first.mnemonic == "add" and len(ops) == 2 and ops[0].type == "reg"
-                                    and ops[0].reg == "esp" and ops[1].type == "imm") else None)
-            if freed == 4 * pushes:
-                sites.add(insn.address)
-        return sites
-
     @staticmethod
     def _shift_zero_sites(instructions, flag_in=None, exports=False, start=0, end=0):
         """Addresses of the shifts and rotates by CL whose flags some path reads (a jcc, setcc, cmovcc, lahf,
@@ -3359,7 +3294,6 @@ class FunctionTranslator:
         # idiom MSVC emits for odd trailing elements.
         self.lifter.needs_cf = has_carry
         self.lifter.mul_flag_sites = self._mul_flag_sites(instructions)
-        self.lifter.icall_caller_pop_sites = frozenset(self._icall_caller_pop_sites(instructions))
         self.lifter.shift_zero_sites = frozenset(self._shift_zero_sites(
             instructions, self.lifter.flag_in, start in self.lifter.flag_exporters, start, end))
         # Whether a jb/jae with no flag state reads _cf: decided here, so a

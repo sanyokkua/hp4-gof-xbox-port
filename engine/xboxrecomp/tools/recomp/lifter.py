@@ -1601,7 +1601,8 @@ class Lifter:
         # setter's flags for a count of 0, and those whose previous setter has no expression ({address: (setter,
         # flags)}): set and read per function by the translator.
         self.shift_zero_sites = frozenset()
-        # Indirect calls whose caller pops the arguments (translator _icall_caller_pop_sites): set per function.
+        # Indirect call sites (the call instruction's address) a port listed as verified "the caller pops the
+        # arguments" (recomp --icall-caller-pop): a skipped call there pops only its return address.
         self.icall_caller_pop_sites = frozenset()
         self.shift_zero_kept = set()
         self.shift_zero_misses = {}
@@ -2892,8 +2893,11 @@ class Lifter:
             head = (f"{{ uint32_t _icall_target = {target}; "
                     f"PUSH32(esp, 0x{ret_va:08X}u); ")
             # The esp a skipped call leaves: before the pushes (the callee would
-            # have popped them), or, where the caller pops them itself, above the
-            # return address only (translator _icall_caller_pop_sites).
+            # have popped them), or, at a site the port listed as verified "the
+            # caller pops the arguments" (--icall-caller-pop), above the return
+            # address only. The convention cannot be inferred from the code: a
+            # `pop ecx` after a stdcall callee can restore a saved ecx, and
+            # `pop; pop` can drop locals.
             saved = ("(esp + 4u) /* the caller pops the arguments */"
                      if site in self.icall_caller_pop_sites else "_icall_esp")
             fallback = (f"RECOMP_ICALL_SAFE_AT(_icall_target, {saved}, "

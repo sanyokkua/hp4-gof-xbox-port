@@ -224,6 +224,11 @@ def main():
                         help="Per-site indirect-call targets from "
                              "tools.recomp.icall_feedback merge (default: "
                              "tools/recomp/output/icall_sites.json)")
+    parser.add_argument("--icall-caller-pop", metavar="FILE", default=None,
+                        help="JSON list of indirect call sites (the call "
+                             "instruction's address) verified to have the caller "
+                             "pop the arguments: a skipped (unresolved) call "
+                             "there pops only its return address")
     parser.add_argument("--manual-functions", metavar="FILE",
                         help="JSON list of addresses the project implements by "
                              "hand. Their bodies are not generated, so the "
@@ -331,6 +336,9 @@ def main():
             os.path.dirname(os.path.abspath(__file__)), "output",
             "icall_sites.json"),
     )
+
+    translator.translator.lifter.icall_caller_pop_sites = frozenset(
+        _load_addrs(args.icall_caller_pop))
 
     t_load = time.time() - t0
     print(f"Loaded {len(translator.func_db)} functions, "

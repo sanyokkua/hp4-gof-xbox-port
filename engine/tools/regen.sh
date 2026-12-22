@@ -5,7 +5,8 @@
 #   engine/tools/regen.sh <game id>        e.g. flatout
 #
 # Inputs (games/<id>/): seed_functions.json (entry points the static pass cannot see), hooks.c (the one file of
-# overrides the lifter scans), lift.env (GAME_NAME, MMIO_SECTIONS).
+# overrides the lifter scans), lift.env (GAME_NAME, MMIO_SECTIONS), and optionally icall_caller_pop.json (indirect
+# call sites verified to have the caller pop the arguments: a skipped call there pops only its return address).
 # Environment:
 #   XBOXRECOMP_DIR  toolkit            (default: the vendored xboxrecomp/)
 #   PYTHON          python with capstone<6 (default: python3)
@@ -49,6 +50,8 @@ mkdir -p "$GEN"
 # recomp_dispatch.c is the lift's last file: without it the lift is not complete (tools/build_release.sh lifts again),
 # so a lift stopped half way is never taken for a finished one.
 rm -f "$GEN/recomp_types.h" "$GEN/recomp_dispatch.c"
+POPS=()
+[ -f "$GAMEDIR/icall_caller_pop.json" ] && POPS=(--icall-caller-pop "$GAMEDIR/icall_caller_pop.json")
 "$PY" -m tools.recomp "$XBE" --game-name "$GAME_NAME" --all --split 250 \
     --gen-dir "$GEN" --exclude-manual "$GAMEDIR/hooks.c" \
-    --mmio-sections "$MMIO_SECTIONS"
+    --mmio-sections "$MMIO_SECTIONS" ${POPS[@]+"${POPS[@]}"}

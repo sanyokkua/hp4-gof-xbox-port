@@ -1,29 +1,29 @@
 # SPDX-License-Identifier: MIT
-"""A skipped indirect call whose caller pops the arguments a few instructions later.
+"""A skipped indirect call at a site the port verified as "the caller pops the arguments".
 
 recomp_icall_skip_esp decides "the caller cleans up" only from `add esp, N` at the return address; otherwise it puts
-esp back before the pushes (as a stdcall callee would have). HP4 GoF's movie player (`sub_001D4D95`, site 0x1D4DDB,
-an unresolved timer callback):
-
-    push edx; push [esi-8]; mov [esi+4], 1; call ecx; mov eax, [..]; add eax, [esi-4]; and [esi+4], 0; pop ecx; pop ecx
-
-The cleanup is `pop ecx; pop ecx` three instructions after the return address, so the skip rewound over the two args
-and the pops then took two more words: esp 8 bytes high, `pop esi` read a stack word, and a vtable became the clock
-object. The runtime sees only guest bytes and cannot find that cleanup; the lifter sees the instructions. When the
-first instruction after the call that touches esp pops (pop ecx run, or `add esp, N`) exactly the bytes pushed since
-the last esp-touching instruction before it, the site passes `esp + 4` (pop only the return address) as the skip's
-saved esp.
+esp back before the pushes (as a stdcall callee would have). HP4 GoF's movie player (`sub_001D4D95`, call site
+0x1D4DDB, an unresolved timer callback) pops its two args with `pop ecx; pop ecx` three instructions later, so the
+rewind left esp 8 bytes high. The calling convention cannot be inferred from the code (after a stdcall callee a
+`pop ecx` can restore a saved ecx, `pop; pop` can drop locals), so the port lists each verified call site
+(recomp --icall-caller-pop FILE, games/<id>/icall_caller_pop.json via regen.sh), and only there the lift passes
+esp + 4 (pop only the return address) as the skip's saved esp. Without a list the lift is unchanged.
 """
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 
+from tools.recomp.__main__ import _load_addrs
+from tools.recomp.disasm import Instruction, Operand
+from tools.recomp.lifter import Lifter
 from tools.recomp.test_flag_sse_compare import translate
 from tools.recomp.test_icall_guarded_runtime import _inline_function, _macro
 
 GOF = ("52" "ff76f8" "c7460401000000" "ffd1" "8b06" "83660400" "59" "59" "8906" "c3")
+SITE = 0x001D4DDB
 
 
 def _site_saved_esp(code):
@@ -32,31 +32,35 @@ def _site_saved_esp(code):
     return m.group(1)
 
 
-def test_pop_cleanup_three_instructions_later_pops_only_the_return_address():
-    assert _site_saved_esp(translate(bytes.fromhex(GOF))) == "(esp + 4u) /* the caller pops the arguments */"
+def _lift_call(listed):
+    lifter = Lifter()
+    lifter.icall_caller_pop_sites = frozenset(listed)
+    insn = Instruction(SITE, 2, "call", "ecx", "ffd1")
+    insn.operands = [Operand(type="reg", reg="ecx")]
+    return "\n".join(lifter.lift_instruction(insn))
 
 
-def test_deferred_add_esp_cleanup():
-    # push edx; push edx; call ecx; mov eax, [esi]; add esp, 8; ret
-    code = translate(bytes.fromhex("52" "52" "ffd1" "8b06" "83c408" "c3"))
-    assert _site_saved_esp(code).startswith("(esp + 4u)")
+def test_listed_site_pops_only_the_return_address():
+    assert _site_saved_esp(_lift_call({SITE})) == "(esp + 4u) /* the caller pops the arguments */"
 
 
-def test_stdcall_site_keeps_the_rewind():
-    # push edx; call ecx; pop esi; ret  (pop esi restores a register, not an argument)
-    assert _site_saved_esp(translate(bytes.fromhex("52" "ffd1" "5e" "c3"))) == "_icall_esp"
+def test_unlisted_site_keeps_the_rewind():
+    assert _site_saved_esp(_lift_call(set())) == "_icall_esp"
+    assert _site_saved_esp(_lift_call({SITE + 2})) == "_icall_esp"     # the return address is not the site
 
 
-def test_pops_that_do_not_match_the_pushes_keep_the_rewind():
-    # push edx; call ecx; pop ecx; pop ecx; ret
-    assert _site_saved_esp(translate(bytes.fromhex("52" "ffd1" "59" "59" "c3"))) == "_icall_esp"
-    # push edx; push edx; call ecx; add esp, 4; ret
-    assert _site_saved_esp(translate(bytes.fromhex("52" "52" "ffd1" "83c404" "c3"))) == "_icall_esp"
+def test_nothing_is_inferred_from_the_code():
+    # The GoF shape, a deferred add esp, and the ambiguous `push; call; pop ecx; ret`: all unlisted, all unchanged.
+    for code in (GOF, "52" "52" "ffd1" "8b06" "83c408" "c3", "51" "ffd1" "59" "c3"):
+        assert _site_saved_esp(translate(bytes.fromhex(code))) == "_icall_esp"
 
 
-def test_an_esp_read_before_the_cleanup_keeps_the_rewind():
-    # push edx; call ecx; mov eax, [esp]; pop ecx; ret
-    assert _site_saved_esp(translate(bytes.fromhex("52" "ffd1" "8b0424" "59" "c3"))) == "_icall_esp"
+def test_site_list_file_takes_hex_strings_and_notes():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "icall_caller_pop.json")
+        with open(path, "w") as f:
+            json.dump([{"address": "0x001D4DDB", "note": "movie player timer; pop ecx; pop ecx"}, "0x00010000"], f)
+        assert _load_addrs(path) == {0x001D4DDB, 0x00010000}
 
 
 HARNESS = r"""
@@ -102,7 +106,7 @@ def test_skipped_call_then_caller_pops_leaves_esp_where_it_started():
     cc = shutil.which("clang") or shutil.which("cc")
     if not cc:
         return
-    saved = _site_saved_esp(translate(bytes.fromhex(GOF)))
+    saved = _site_saved_esp(_lift_call({SITE}))
     src = (HARNESS.replace("@IS_CODE@", _macro("RECOMP_ICALL_IS_CODE"))
            .replace("@SAFE_AT@", _macro("RECOMP_ICALL_SAFE_AT"))
            .replace("@SKIP_ESP@", _inline_function("recomp_icall_skip_esp"))
@@ -115,3 +119,12 @@ def test_skipped_call_then_caller_pops_leaves_esp_where_it_started():
         assert r.returncode == 0, r.stderr[-2000:]
         out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.strip()
     assert out == "1000", out
+
+
+def test_recomp_and_regen_take_the_list():
+    import sys
+    root = os.path.join(os.path.dirname(__file__), "..", "..")
+    r = subprocess.run([sys.executable, "-m", "tools.recomp", "--help"], cwd=root, capture_output=True, text=True)
+    assert "--icall-caller-pop" in r.stdout, r.stdout + r.stderr
+    regen = open(os.path.join(root, "..", "tools", "regen.sh"), encoding="utf-8").read()
+    assert 'icall_caller_pop.json' in regen and "--icall-caller-pop" in regen
