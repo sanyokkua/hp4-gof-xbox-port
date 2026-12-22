@@ -300,6 +300,81 @@ class MergeTests(Base):
             self.assertEqual(sorted(r for r, _d, _f in os.walk(self.dest)), dirs, after)
             self.assertFalse(os.path.exists(self.dest + ".merge-old"), after)
 
+    def old_game(self):
+        self.write("UDATA/4541/save1.dat", b"SAVE")
+        self.write("default.xbe", b"OLD")
+        self.write("MOVIES/intro.xmv", b"OLD")
+        self.write("custom/mod.txt", b"mine")
+        return tree_files(self.dest), sorted(r for r, _d, _f in os.walk(self.dest))
+
+    def merge_killed(self, after):
+        """A merge killed outright (SIGKILL: no cleanup runs) after `after` moves, in a child process."""
+        part = self.dest + ".part"
+        code = ("import os, signal, sys; sys.path.insert(0, %r); import copy_disc\n"
+                "copy_disc.copy_into(%r, %r)\n"
+                "real, n = os.replace, [0]\n"
+                "def replace(a, b):\n"
+                "    if n[0] == %d: os.kill(os.getpid(), signal.SIGKILL)\n"
+                "    n[0] += 1; real(a, b)\n"
+                "copy_disc.os.replace = replace\n"
+                "copy_disc.merge(%r, %r)\n") % (os.path.join(ROOT, "mac"), self.image(), part, after, part, self.dest)
+        p = subprocess.run(["/usr/bin/python3", "-I", "-c", code], capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, -9, p.stderr)
+        self.assertTrue(os.path.exists(self.dest + ".merge-old"))
+
+    def test_a_merge_killed_half_way_is_rolled_back_by_the_next_run(self):
+        before, dirs = self.old_game()
+        for after in (1, 2, 3, 4, 5):
+            self.merge_killed(after)
+            sys.path.insert(0, os.path.join(ROOT, "mac"))
+            import copy_disc
+            copy_disc.recover(self.dest)
+            self.assertEqual(tree_files(self.dest), before, after)
+            self.assertEqual(sorted(r for r, _d, _f in os.walk(self.dest)), dirs, after)
+            self.assertFalse(os.path.exists(self.dest + ".merge-old"), after)
+            import shutil
+            shutil.rmtree(self.dest + ".part", ignore_errors=True)
+
+    def test_a_merge_killed_half_way_then_run_again_gives_the_new_game(self):
+        before, _ = self.old_game()
+        self.merge_killed(2)
+        code, out = self.run_copy(self.image())
+        self.assertEqual(code, 0, out)
+        got = tree_files(self.dest)
+        self.assertEqual(got["default.xbe"], FILES["default.xbe"])
+        self.assertEqual(got["UDATA/4541/save1.dat"], b"SAVE")
+        self.assertEqual(got["custom/mod.txt"], b"mine")
+        self.assertFalse(os.path.exists(self.dest + ".merge-old"))
+
+    def test_a_stop_while_the_old_files_are_deleted_finishes_the_merge(self):
+        sys.path.insert(0, os.path.join(ROOT, "mac"))
+        import copy_disc
+        import shutil
+        self.old_game()
+        part = self.dest + ".part"
+        copy_disc.copy_into(self.image(), part)
+        real = shutil.rmtree
+
+        def rmtree(path, *a, **k):
+            if path == self.dest + ".merge-old":
+                copy_disc.shutil.rmtree = real
+                raise KeyboardInterrupt            # the Stop lands while the replaced files are deleted
+            real(path, *a, **k)
+        copy_disc.shutil.rmtree = rmtree
+        try:
+            try:
+                copy_disc.merge(part, self.dest)
+            except KeyboardInterrupt:
+                pass
+        finally:
+            copy_disc.shutil.rmtree = real
+            real(part, ignore_errors=True)
+        got = tree_files(self.dest)
+        self.assertEqual(got["default.xbe"], FILES["default.xbe"])      # the new game stays
+        copy_disc.recover(self.dest)                                    # the next run only finishes the delete
+        self.assertEqual(tree_files(self.dest), got)
+        self.assertFalse(os.path.exists(self.dest + ".merge-old"))
+
     def test_a_stop_signal_during_the_copy_rolls_back(self):
         """copy_disc.py turns SIGTERM (the installer's Stop) into KeyboardInterrupt, so its cleanup runs."""
         sys.path.insert(0, os.path.join(ROOT, "mac"))

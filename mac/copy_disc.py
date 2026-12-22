@@ -18,6 +18,7 @@ without case; each must be there). With `"copy_rest": true` in game.json the res
 $SystemUpdate) are never copied with --game.
 """
 import errno
+import json
 import os
 import shutil
 import signal
@@ -155,14 +156,50 @@ def copy_into(source, part, progress_cb=None, only=None):
             disc.close()
 
 
+def _remove(path):
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.remove(path)
+
+
+def recover(dest):
+    """Finish what a merge into `dest` cut short (killed outright, so its own cleanup never ran).
+    <dest>.merge-done: the merge was committed, only its replaced files were still being deleted: delete them.
+    Else <dest>.merge-log (one JSON line a step, written before the step): undo the steps, newest first, so the game
+    folder is as it was before that merge."""
+    old, log, done = dest + ".merge-old", dest + ".merge-log", dest + ".merge-done"
+    if not os.path.lexists(done) and os.path.exists(log):
+        with open(log, encoding="utf-8") as f:
+            steps = [json.loads(line) for line in f if line.endswith("\n")]   # a line cut short was never acted on
+        for kind, rel in reversed(steps):
+            to = os.path.join(dest, rel)
+            if kind == "created" and os.path.lexists(to):
+                os.remove(to)
+            elif kind == "replaced" and os.path.lexists(os.path.join(old, rel)):
+                os.replace(os.path.join(old, rel), to)
+            elif kind == "made":
+                try:
+                    os.rmdir(to)
+                except OSError:
+                    pass
+    for path in (old, log, done):
+        _remove(path)
+
+
 def merge(part, dest):
     """Move the files of `part` into the existing `dest`; keep everything else, and never replace a save.
-    A file it replaces waits in <dest>.merge-old until the end: a merge that fails or is stopped (SIGTERM, see
-    stop_on_term) is undone, so the game folder is as it was (each step is one rename on the same volume)."""
-    old = dest + ".merge-old"
-    if os.path.lexists(old):        # a merge killed outright: its new files are the disc's, its old ones are not needed
-        shutil.rmtree(old) if os.path.isdir(old) and not os.path.islink(old) else os.remove(old)
-    made, created, replaced = [], [], []      # recorded before each step, so an undo also covers a step cut short
+    A file it replaces waits in <dest>.merge-old, and each step is logged in <dest>.merge-log before it is taken (each
+    is one rename on the same volume): a merge that fails or is stopped (SIGTERM, see stop_on_term) is undone at once,
+    one killed outright is undone by the next run (recover). Once every new file is in place the merge is committed
+    (<dest>.merge-done) and the replaced files are deleted with SIGTERM held back: a Stop then no longer undoes it."""
+    recover(dest)
+    old, log_path, done = dest + ".merge-old", dest + ".merge-log", dest + ".merge-done"
+    log = open(log_path, "w", encoding="utf-8", buffering=1)     # line-buffered: each step is written before it runs
+
+    def step(kind, path):
+        log.write(json.dumps([kind, os.path.relpath(path, dest)]) + "\n")
+
     try:
         for root, dnames, fnames in os.walk(part):
             rel_root = os.path.relpath(root, part)
@@ -170,7 +207,7 @@ def merge(part, dest):
             if os.path.lexists(target_root) and not os.path.isdir(target_root):
                 raise CopyError("%s exists but is not a folder." % rel_root)
             if not os.path.isdir(target_root):
-                made.append(target_root)
+                step("made", target_root)
                 os.mkdir(target_root)
             saves = rel_root.split(os.sep)[0].lower() in SAVE_DIRS
             for f in fnames:
@@ -182,26 +219,23 @@ def merge(part, dest):
                 if os.path.lexists(to):
                     keep = os.path.join(old, os.path.relpath(to, dest))
                     os.makedirs(os.path.dirname(keep), exist_ok=True)
-                    replaced.append((to, keep))
+                    step("replaced", to)
                     os.replace(to, keep)
                 else:
-                    created.append(to)
+                    step("created", to)
                 os.replace(os.path.join(root, f), to)
+        log.close()
     except BaseException:
-        for to in reversed(created):
-            if os.path.lexists(to):
-                os.remove(to)
-        for to, keep in reversed(replaced):
-            if os.path.lexists(keep):
-                os.replace(keep, to)
-        for d in reversed(made):
-            try:
-                os.rmdir(d)
-            except OSError:
-                pass
-        shutil.rmtree(old, ignore_errors=True)
+        log.close()
+        recover(dest)
         raise
-    shutil.rmtree(old, ignore_errors=True)
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    try:
+        open(done, "w").close()
+        for path in (old, log_path, done):
+            _remove(path)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
 
 def stop_on_term():
@@ -220,6 +254,7 @@ def run(source, dest, only=None):
         raise CopyError("The game folder path is taken by a file. Remove it or choose another place.")
     if os.path.lexists(part):
         shutil.rmtree(part) if os.path.isdir(part) and not os.path.islink(part) else os.remove(part)
+    recover(dest)                   # a merge killed outright is undone (or, if it was committed, finished) first
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     try:
         copy_into(source, part, only=only)
