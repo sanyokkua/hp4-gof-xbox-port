@@ -28,6 +28,11 @@ for f in games/*/game.json; do
   [ "$(json "$f" ready)" = True ] && READY+=("$(json "$f" id)")
 done
 [ "${#READY[@]}" -gt 0 ] || { echo "no game is ready (games/*/game.json)"; exit 1; }
+# each kit is made from the lift of its game's current inputs (engine/tools/lift_stamp.py; the XBE is the player's)
+for id in "${READY[@]}"; do
+  /usr/bin/python3 -IB engine/tools/lift_stamp.py "$id" --check "build/gen/$id" ||
+    { echo "the lift of $id is older than its inputs (seeds, lift.env, hooks, lifter): GAME_XBE=<xbe> tools/build_release.sh $id first"; exit 1; }
+done
 for id in "${READY[@]}"; do cmake --build "build/release/$id" >/dev/null; done
 
 rm -rf "$OUT" && mkdir -p "$STAGE" "$KIT/bin" "$KIT/mac/icon" "$KIT/libs" "$KIT/licenses" "$KIT/games"

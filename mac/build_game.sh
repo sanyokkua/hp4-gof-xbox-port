@@ -8,7 +8,7 @@
 #
 # <kit> is the folder made by tools/kit.py (lift/, py/, games/<id>/lift, games/<id>/lib). <libs dir> holds the SDL dylibs.
 # translate: the lifter turns the program into C files in <work>/gen. A finished run leaves <work>/gen/.done (the digest
-#            of the kit's lifter and the game's lift files, lift_stamp).
+#            of the kit's lifter, the game's lift files and the program, lift_stamp; then the lift's C files).
 # compile:   clang builds every C file into <work>/obj, then the runtime objects are linked in; the result is <out>.
 #            RECOMP_BUILD_JOBS sets the number of parallel compiles (default: the performance cores).
 # stdout:    "PROGRESS <0-100> <text>" lines for the current phase (every 2 s while a tool runs), "LOG <text>" lines (the tools'
@@ -98,11 +98,21 @@ load_lift_env() {
   [ -n "$GAME_NAME" ] || die "The lift settings of the game $2 name no game."
 }
 
-# The digest of every lift input in the kit: the lifter (lift/: its tools and the register-model headers) and the game's
-# seed_functions.json, hooks.c and lift.env. A lift made from other inputs (an earlier kit) is not this kit's lift.
-lift_stamp() {
-  (cd "$1" && find lift "games/$2/lift" -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256) |
-    shasum -a 256 | cut -d' ' -f1
+# The digest of every lift input: the kit's lifter (lift/: its tools, data files and the register-model headers), the
+# game's seed_functions.json, hooks.c and lift.env, and the program lifted. A lift made from other inputs (an earlier
+# kit, another disc) is not this lift.
+lift_stamp() {   # <kit> <game> <xbe>
+  { (cd "$1" && find lift "games/$2/lift" -type f ! -name '*.pyc' -print0 | LC_ALL=C sort -z | xargs -0 shasum -a 256) &&
+    shasum -a 256 < "$3"; } | shasum -a 256 | cut -d' ' -f1
+}
+
+# The lift's C files, one name a line (sorted): .done lists them after the stamp, so a lift with a file missing or one
+# left over from another lift is not taken for whole.
+lift_files() { (cd "$1" && find . -maxdepth 1 -name '*.c' -type f | sed 's|^\./||' | LC_ALL=C sort); }
+
+# True when <gen>/.done is <stamp> followed by the C files the folder holds.
+lift_done() {   # <gen> <stamp>
+  [ -f "$1/.done" ] && [ "$(cat "$1/.done")" = "$(printf '%s\n' "$2"; lift_files "$1")" ]
 }
 
 translate() {
@@ -111,12 +121,13 @@ translate() {
   mkdir -p "$work"
   work="$(absolute "$work")"; kit="$(absolute "$kit")"; xbe="$(absolute "$xbe")"
   load_lift_env "$kit" "$game"
-  # .done holds the lift_stamp of the kit that made the lift: a lift of an earlier kit (another register model, other
-  # seeds or another lifter) is made again, as it may not link against this kit's runtime or may miss functions.
-  local stamp; stamp="$(lift_stamp "$kit" "$game")" && [ -n "$stamp" ] || die "The kit's lifter could not be read."
-  if [ "$(cat "$work/gen/.done" 2>/dev/null)" != "$stamp" ]; then
+  # .done holds the lift_stamp of the kit and program that made the lift, then its C files: a lift of an earlier kit
+  # (another register model, other seeds or another lifter), of another program, or with files missing or left over is
+  # made again, as it may not link against this kit's runtime or may miss functions. Its objects go with it.
+  local stamp; stamp="$(lift_stamp "$kit" "$game" "$xbe")" && [ -n "$stamp" ] || die "The kit's lifter could not be read."
+  if ! lift_done "$work/gen" "$stamp"; then
     say 1 "Translating the game's program to C"
-    rm -rf "$work/gen" "$work/tk"
+    rm -rf "$work/gen" "$work/tk" "$work/obj"
     mkdir -p "$work/gen" "$work/tk"
     cp -R "$kit/lift/tools" "$kit/lift/templates" "$work/tk/"
     LIFT_LOG="$work/lift.log"; : >"$LIFT_LOG"
@@ -138,7 +149,8 @@ translate() {
         lift_py -m tools.recomp "$xbe" --game-name "$GAME_NAME" --all --split 250 --gen-dir "$work/gen" \
           --exclude-manual "$lift/hooks.c" --mmio-sections "$MMIO_SECTIONS" -v ||
       die "The game's program could not be translated. Details: $(lift_lines | tail -n 2 | tr '\n' ' ')"
-    echo "$stamp" > "$work/gen/.done"
+    { printf '%s\n' "$stamp"; lift_files "$work/gen"; } > "$work/gen/.done.tmp" && mv "$work/gen/.done.tmp" "$work/gen/.done" ||
+      die "The translation could not be recorded in the work folder."
   fi
   say 100 "Translated"
 }

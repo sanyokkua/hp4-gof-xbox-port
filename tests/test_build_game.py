@@ -97,8 +97,9 @@ class LiftEnv(unittest.TestCase):
 
 
 class LiftStamp(unittest.TestCase):
-    """translate's .done holds the digest of the kit's lifter and the game's lift files: a lift made by another kit
-    (another register model, other seeds, another lifter) is made again, a lift of this kit is kept."""
+    """translate's .done holds the digest of the kit's lifter, the game's lift files and the XBE, then the lift's C
+    files: a lift made by another kit or from another XBE, or one whose files are not all there, is made again (and the
+    objects of the old one go); a whole lift of this kit is kept."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -122,13 +123,15 @@ class LiftStamp(unittest.TestCase):
             f.write(text)
 
     def stamp(self):
-        code, out = bash('lift_stamp "%s" g1' % self.kit)
+        code, out = bash('lift_stamp "%s" g1 "%s"' % (self.kit, self.xbe))
         self.assertEqual(code, 0)
         return out[0]
 
     def translate(self, fail=""):
-        # the lifter's tools are faked: each call is logged; tools.recomp fails when asked to
-        fake = 'lift_py() { echo "$2" >> "%s"; [ "$2" != "%s" ]; }; ' % (self.calls, fail or "-")
+        # the lifter's tools are faked: each call is logged; tools.recomp writes two C files, or fails when asked to
+        fake = ('lift_py() { echo "$2" >> "%s"; [ "$2" != "%s" ] || return 1; [ "$2" = tools.recomp ] || return 0; '
+                'local g; while [ $# -gt 0 ]; do [ "$1" = --gen-dir ] && g="$2"; shift; done; '
+                'echo a > "$g/recomp_0000.c"; echo d > "$g/recomp_dispatch.c"; }; ') % (self.calls, fail or "-")
         code, out = bash(fake + 'translate "%s" g1 "%s" "%s"' % (self.kit, self.xbe, self.work))
         calls = open(self.calls).read().split() if os.path.exists(self.calls) else []
         if os.path.exists(self.calls):
@@ -137,7 +140,10 @@ class LiftStamp(unittest.TestCase):
 
     def done(self):
         path = os.path.join(self.work, "gen", ".done")
-        return open(path).read().strip() if os.path.exists(path) else None
+        if not os.path.exists(path):
+            return None
+        with open(path) as f:
+            return f.read().splitlines()[0]
 
     def test_the_stamp_follows_every_lift_input(self):
         first = self.stamp()
@@ -147,7 +153,34 @@ class LiftStamp(unittest.TestCase):
                     "games/g1/lift/seed_functions.json", "games/g1/lift/lift.env", "games/g1/lift/hooks.c"):
             self.write(rel, "changed " + rel)
             seen.add(self.stamp())
-        self.assertEqual(len(seen), 6)
+        with open(self.xbe, "w") as f:
+            f.write("another program")
+        seen.add(self.stamp())
+        self.assertEqual(len(seen), 7)
+
+    def test_a_lift_from_another_xbe_or_with_files_missing_or_extra_is_made_again(self):
+        gen = os.path.join(self.work, "gen")
+        for change in (lambda: open(self.xbe, "w").write("another program"),
+                       lambda: os.remove(os.path.join(gen, "recomp_0000.c")),
+                       lambda: open(os.path.join(gen, "recomp_0001.c"), "w").write("stale")):
+            self.assertEqual(self.translate()[0], 0)
+            self.assertEqual(self.translate()[2], [])
+            change()
+            code, out, calls = self.translate()
+            self.assertEqual(code, 0, out)
+            self.assertIn("tools.recomp", calls)
+            self.assertEqual(sorted(n for n in os.listdir(gen) if n.endswith(".c")), ["recomp_0000.c", "recomp_dispatch.c"])
+
+    def test_a_new_lift_clears_the_old_objects(self):
+        self.translate()
+        obj = os.path.join(self.work, "obj")
+        os.makedirs(obj)
+        open(os.path.join(obj, "recomp_0099.o"), "w").close()
+        self.translate()
+        self.assertTrue(os.path.exists(os.path.join(obj, "recomp_0099.o")))    # kept while the lift is kept
+        self.write("games/g1/lift/seed_functions.json", "[2]")
+        self.translate()
+        self.assertFalse(os.path.exists(obj))
 
     def test_a_lift_of_this_kit_is_kept_and_one_of_another_kit_is_made_again(self):
         code, out, calls = self.translate()

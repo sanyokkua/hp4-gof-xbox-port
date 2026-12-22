@@ -14,7 +14,8 @@
 #   PYTHON          python with capstone<6 (default: python3)
 #   GAME_XBE        default.xbe        (default: <repo>/game/<id>/default.xbe)
 #   RECOMP_GEN_DIR  output directory   (default: <repo>/engine/gen/<id>)
-#   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing hooks.c; seeds need the full run)
+#   LIFT_ONLY=1     skip disasm/func_id/abi (enough after editing hooks.c; seeds need the full run); the lift stamp
+#                   (engine/tools/lift_stamp.py, <gen>/.lift_stamp) is written by a full run only
 #
 # The toolkit's tools/*/output/ folders hold the last game lifted (stamped in tools/disasm/output/.game); lift one
 # game at a time. Grow the seeds with python -m tools.seed_from_log and review every addition: a seed inside a
@@ -34,10 +35,22 @@ PY="${PYTHON:-python3}"
 XBE="${GAME_XBE:-$REPO/game/$ID/default.xbe}"
 GEN="${RECOMP_GEN_DIR:-$HERE/gen/$ID}"
 [ -f "$XBE" ] || { echo "regen: no XBE at $XBE" >&2; exit 1; }
+XBE="$(cd "$(dirname "$XBE")" && pwd)/$(basename "$XBE")"
+
+# One lift or build of this gen folder at a time (engine/tools/lift_lock.sh). The stamp (engine/tools/lift_stamp.py:
+# seeds, lift.env, hook declarations, toolkit, XBE) is taken from the inputs before the lift reads them, and written
+# only if they are the same after it: an edit saved while the lift ran leaves no stamp, so the next build lifts again.
+# shellcheck source=lift_lock.sh
+. "$HERE/tools/lift_lock.sh"
+lift_lock "$GEN"
+STAMP=""
+if [ "${LIFT_ONLY:-0}" != "1" ]; then
+    rm -f "$GEN/.lift_stamp"
+    STAMP="$(/usr/bin/python3 -IB "$HERE/tools/lift_stamp.py" "$ID" --xbe "$XBE")"
+fi
 
 cd "$TK"
 if [ "${LIFT_ONLY:-0}" != "1" ]; then
-    rm -f "$GEN/.lift_stamp"      # written again only when this full lift has finished
     ANALYSIS="$TK/tools/disasm/output/$(basename "${XBE%.*}")_analysis.json"
     mkdir -p "$(dirname "$ANALYSIS")"
     "$PY" -m tools.xbe_parser "$XBE" --json "$ANALYSIS" --quiet
@@ -59,5 +72,12 @@ LIFT_OPTS=()
 "$PY" -m tools.recomp "$XBE" --game-name "$GAME_NAME" --all --split 250 \
     --gen-dir "$GEN" --exclude-manual "$GAMEDIR/hooks.c" \
     --mmio-sections "$MMIO_SECTIONS" ${LIFT_OPTS[@]+"${LIFT_OPTS[@]}"}
-# A full lift records what it was made from (seeds, lift.env, lifter): tools/build_release.sh lifts again when that changes.
-[ "${LIFT_ONLY:-0}" = "1" ] || bash "$HERE/tools/lift_stamp.sh" "$ID" > "$GEN/.lift_stamp"
+# A full lift records what it was made from; LIFT_ONLY=1 (the lift step alone, after a hooks.c edit) leaves the stamp
+# as it was, so a later build lifts in full if anything else changed.
+if [ -n "$STAMP" ]; then
+    if [ "$(/usr/bin/python3 -IB "$HERE/tools/lift_stamp.py" "$ID" --xbe "$XBE")" != "$STAMP" ]; then
+        echo "regen: the seeds, lift.env, hooks, lifter or XBE changed while the lift ran; no stamp written: run again" >&2
+        exit 1
+    fi
+    printf '%s\n' "$STAMP" > "$GEN/.lift_stamp"
+fi
