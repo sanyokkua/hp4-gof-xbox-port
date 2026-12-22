@@ -105,6 +105,7 @@ check_disc() {
   elif [ -n "${PORT_GAME:-}" ] && [ "$game" != "$PORT_GAME" ]; then
     disc_problem="This disc image now holds another game than the one chosen. Start the installer again and pick your disc image."
   fi
+  disc_problem="${disc_problem//[[:cntrl:]]/ }"     # one protocol line, whatever a file on the disc is called
 }
 
 step_disc() {
@@ -116,7 +117,7 @@ step_disc() {
     # Reinstall uses the disc image of the first install and never asks for one. When it cannot be used (or was never
     # known: an install the 0.1.x installer made), the installed game files do; step_copy then has nothing to copy.
     [ "$PORT_MODE" = reinstall ] || fail "$disc_problem"
-    echo "LOG The disc image of the first install cannot be used (${disc_problem//[[:cntrl:]]/ }) Using the installed game files."
+    echo "LOG The disc image of the first install cannot be used ($disc_problem) Using the installed game files."
     PORT_MODE=rebuild
   fi
   # a copy that was killed half way is undone first, so the build never goes on with a file missing
@@ -127,6 +128,8 @@ step_disc() {
   # the game's files are already in place: check the program the build starts from
   /usr/bin/python3 -IB "$PORT_KIT/mac/xbe_check.py" ${GAME_ARGS[@]+"${GAME_ARGS[@]}"} "$PORT_DATA/default.xbe" >/dev/null 2>&1 ||
     fail "The game files in $PORT_DATA are missing or damaged. Close this window and open the installer again, choose Remove (your saves are kept), then install from your disc image."
+  run_relayed "The game files in $PORT_DATA could not be checked." \
+    /usr/bin/python3 -IB "$PORT_KIT/mac/copy_disc.py" ${GAME_ARGS[@]+"${GAME_ARGS[@]}"} --check "$PORT_DATA"
 }
 
 # True when the game folder holds nothing but the kept saves (PORT_KEEP, installer.json legacy_install.keep, one a
@@ -138,7 +141,7 @@ only_kept_saves() {
   while IFS= read -r -d '' entry; do
     name="${entry##*/}"
     case "$name" in
-      .DS_Store) continue ;;
+      .DS_Store) [ -f "$entry" ] && [ ! -L "$entry" ] && continue; return 1 ;;
       ""|*$'\n'*) return 1 ;;
     esac
     case $'\n'"${PORT_KEEP:-}"$'\n' in *$'\n'"$name"$'\n'*) found=0 ;; *) return 1 ;; esac

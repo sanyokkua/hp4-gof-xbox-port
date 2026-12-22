@@ -134,8 +134,8 @@ class ReinstallWithoutTheDisc(Base):
         write(self.calls)
         for rel, code, answer in (("bin/probe", 0, '{"verdict": "ok", "game_id": "gx", "message": ""}'),
                                   ("mac/xbe_check.py", check_exit, ""), ("mac/copy_disc.py", 0, "")):
-            write(os.path.join(kit, rel), "import sys\nopen(%r, 'a').write(%r)\nprint(%r)\nsys.exit(%d)\n"
-                  % (self.calls, os.path.basename(rel) + "\n", answer, code))
+            write(os.path.join(kit, rel), "import sys\nopen(%r, 'a').write(%r + (' --check' if '--check' in sys.argv else '') + '\\n')\nprint(%r)\nsys.exit(%d)\n"
+                  % (self.calls, os.path.basename(rel), answer, code))
         write(os.path.join(self.env["PORT_DATA"], "default.xbe"), "X")
         return dict(self.env, PORT_KIT=kit, PORT_GAME="gx", PORT_MODE="reinstall")
 
@@ -147,7 +147,7 @@ class ReinstallWithoutTheDisc(Base):
                     env["PORT_SOURCE"] = source
                 rc, out = bash("run_step disc; run_step copy", env)
                 self.assertEqual(rc, 0, out)
-                self.assertEqual(read(self.calls).split(), ["xbe_check.py"])      # no probe, nothing copied
+                self.assertEqual(read(self.calls).splitlines(), ["xbe_check.py", "copy_disc.py --check"])  # no probe, nothing copied
                 self.assertTrue(any(l.startswith("LOG ") and "installed game files" in l for l in out), out)
 
     def test_a_disc_that_is_still_there_is_probed_and_copied(self):
@@ -172,7 +172,7 @@ class ReinstallWithoutTheDisc(Base):
                 write(os.path.join(env["PORT_KIT"], "bin", "probe"), "print(%r)\n" % answer)
                 rc, out = bash("run_step disc; run_step copy", env)
                 self.assertEqual(rc, 0, out)
-                self.assertEqual(read(self.calls).split(), ["xbe_check.py"])
+                self.assertEqual(read(self.calls).splitlines(), ["xbe_check.py", "copy_disc.py --check"])
                 self.assertFalse([l for l in out if l.startswith("ERROR")], out)      # the reason stays one LOG line
 
     def test_a_copy_that_was_cut_short_is_undone_before_a_rebuild(self):
@@ -183,7 +183,7 @@ class ReinstallWithoutTheDisc(Base):
                 env = dict(self.kit(), PORT_MODE=mode, PORT_SOURCE="")
                 for name in ("copy_disc.py", "xdvdfs.py"):
                     shutil.copy(os.path.join(os.path.dirname(SCRIPT), "..", "mac", name), os.path.join(env["PORT_KIT"], "mac"))
-                write(os.path.join(env["PORT_KIT"], "mac", "xbe_check.py"), "def load_games():\n    return []\n")
+                write(os.path.join(env["PORT_KIT"], "mac", "xbe_check.py"), "def load_games():\n    return [{'id': 'gx', 'copy': ['default.xbe', 'Movies']}]\n")
                 data = env["PORT_DATA"]
                 write(os.path.join(data + ".merge-old", "movies", "m.xmv"), "movie")
                 write(data + ".merge-log", '["replaced", "movies/m.xmv"]\n')
@@ -191,6 +191,27 @@ class ReinstallWithoutTheDisc(Base):
                 self.assertEqual(rc, 0, out)
                 self.assertEqual(read(os.path.join(data, "movies", "m.xmv")), "movie")
                 self.assertFalse(os.path.exists(data + ".merge-log") or os.path.exists(data + ".merge-old"))
+
+    def test_missing_game_folders_are_not_reported_as_a_good_install(self):
+        """default.xbe is fine but a folder of the game is gone, and there is no disc to copy it from."""
+        for mode in ("rebuild", "reinstall"):
+            with self.subTest(mode=mode):
+                env = dict(self.kit(), PORT_MODE=mode, PORT_SOURCE="")
+                for name in ("copy_disc.py", "xdvdfs.py"):
+                    shutil.copy(os.path.join(os.path.dirname(SCRIPT), "..", "mac", name), os.path.join(env["PORT_KIT"], "mac"))
+                write(os.path.join(env["PORT_KIT"], "mac", "xbe_check.py"),
+                      "def load_games():\n    return [{'id': 'gx', 'copy': ['default.xbe', 'resource']}]\n")
+                rc, out = bash("run_step disc; run_step copy", env)
+                self.assertEqual(rc, 1, out)
+                self.assertTrue(out[-1].startswith("ERROR ") and "resource" in out[-1] and "Remove" in out[-1], out)
+
+    def test_the_reason_a_disc_is_refused_stays_one_line(self):
+        disc = os.path.join(self.t, "disc.cue")
+        write(disc, "d")
+        env = dict(self.kit(), PORT_MODE="install", PORT_SOURCE=disc)
+        write(os.path.join(env["PORT_KIT"], "bin", "probe"), "print(%r)\n" % '{"verdict": "unreadable", "message": "no\\nCREATED /x"}')
+        rc, out = bash("run_step disc", env)
+        self.assertEqual((rc, out[-1]), (1, "ERROR no CREATED /x"), out)
 
     def test_a_first_install_without_its_disc_still_fails(self):
         env = dict(self.kit(), PORT_MODE="install", PORT_SOURCE=os.path.join(self.t, "moved.iso"))
@@ -226,6 +247,12 @@ class CopyRecordsTheGameFolder(Base):
             write(os.path.join(data, name))
             self.assertEqual(self.copy(), [], name)
             os.remove(os.path.join(data, name))
+
+    def test_a_folder_named_like_finders_file_is_the_players(self):
+        data = self.env["PORT_DATA"]
+        write(os.path.join(data, "UDATA", "s.sav"), "s")
+        write(os.path.join(data, ".DS_Store", "mine.txt"), "m")
+        self.assertEqual(self.copy(), [])
 
     def test_a_link_to_a_folder_is_not_ours(self):
         real = os.path.join(self.t, "real")
@@ -268,7 +295,8 @@ class GameChoice(Base):
         self.assertEqual(bash("step_copy", dict(env, PORT_MODE="install"))[0], 0)
         lines = read(args).splitlines()
         self.assertEqual(lines[0], "xbe_check.py|--game|flat out|" + os.path.join(env["PORT_DATA"], "default.xbe"))
-        self.assertEqual(lines[1], "copy_disc.py|--game|flat out|%s|%s" % (env["PORT_SOURCE"], env["PORT_DATA"]))
+        self.assertEqual(lines[1], "copy_disc.py|--game|flat out|--check|" + env["PORT_DATA"])
+        self.assertEqual(lines[2], "copy_disc.py|--game|flat out|%s|%s" % (env["PORT_SOURCE"], env["PORT_DATA"]))
 
     def test_without_a_game_nothing_is_added(self):
         env, args = self.kit("{}")

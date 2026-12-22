@@ -104,6 +104,19 @@ struct LegacyTests {
         }
     }
 
+    /// The game folder in cache/ with an old save that a migration left in it.
+    @Test func removeKeepsOldSavesOfAGameFolderInsideTheCacheFolder() throws {
+        let r = Rig(); let s = try r.session()
+        var t = s.defaultTargets(); t.data = r.player + "/cache/game"
+        let base = "home/Library/Application Support/Sample Racer (PS2)/cache/game/"
+        let keep = try #require(s.game.keepPaths(data: "/x").first).replacingOccurrences(of: "/x/", with: "")
+        let save = r.d.write(base + keep + "/s.sav", "s")
+        let m = Manifest(title: "Sample Racer (PS2)", portVersion: "0.4.0", installerVersion: "0.4.0", installedAt: "",
+                         source: .init(path: "", hash: "", region: ""), targets: t, created: [t.data])
+        _ = s.remove(m, deleteSaves: false)
+        #expect(FileManager.default.fileExists(atPath: save))
+    }
+
     @Test func failedRebuildLeavesNoManifestAndKeepsOldFiles() throws {
         let r = Rig(); r.oldInstall()
         var lines: [String] = []

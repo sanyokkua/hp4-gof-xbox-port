@@ -414,6 +414,32 @@ class MergeTests(Base):
                 self.assertTrue(os.path.exists(os.path.join(self.dest, "default.xbe")))
                 self.assertEqual(tree_files(old), {"a.bin": b"backup"})
 
+    def test_a_backup_whose_journal_line_was_cut_short_is_put_back(self):
+        """After a power cut the last line can be lost while the file it is about was already moved."""
+        old = self.dest + ".merge-old"
+        for log in ('["replaced", "a.bin"]\n["replaced", "movies/m.x', ""):
+            with self.subTest(log=log):
+                self.write("a.bin", b"NEW")
+                self.write("keep.txt", b"K")
+                for rel in ("a.bin", "movies/m.xmv"):
+                    os.makedirs(os.path.dirname(os.path.join(old, rel)), exist_ok=True)
+                    with open(os.path.join(old, rel), "wb") as f:
+                        f.write(b"OLD")
+                with open(self.dest + ".merge-log", "w") as f:
+                    f.write(log)
+                self.assertEqual(self.recover(), (0, []))
+                self.assertEqual(tree_files(self.dest), {"a.bin": b"OLD", "keep.txt": b"K", "movies/m.xmv": b"OLD"})
+                self.assertFalse(os.path.exists(old))
+
+    def test_check_names_what_is_missing_from_the_game_folder(self):
+        sys.path.insert(0, os.path.join(ROOT, "mac"))
+        import copy_disc
+        self.write("Default.xbe", b"X")
+        os.makedirs(os.path.join(self.dest, "movies"))
+        copy_disc.check_installed(self.dest, ["default.xbe", "Movies"])      # letter case does not matter
+        with self.assertRaisesRegex(copy_disc.CopyError, "resource, cut"):
+            copy_disc.check_installed(self.dest, ["default.xbe", "resource", "cut"])
+
     def test_backups_of_a_game_folder_that_is_gone_do_not_come_back(self):
         """Restoring them alone would look like a whole game to the next rebuild."""
         old = self.dest + ".merge-old"

@@ -4,6 +4,8 @@
 """The installer's copy step: the player's disc image or folder into the game folder.
 
     /usr/bin/python3 -IB copy_disc.py [--game <id>] <source> <dest dir>
+    /usr/bin/python3 -IB copy_disc.py --recover <game folder>             finish or undo a merge that was killed
+    /usr/bin/python3 -IB copy_disc.py [--game <id>] --check <game folder>    is everything in the `copy` list there?
 
 <source> is a disc image (.iso, .xiso, .bin, .cue; read with xdvdfs.py) or a folder of the game's files. Everything is
 copied into <dest>.part first (files are streamed in 1 MiB chunks), then moved into <dest>:
@@ -126,6 +128,16 @@ def game_copy_list(game_id):
     raise CopyError("This installer does not know the game %s." % game_id)
 
 
+def check_installed(dest, names):
+    """Everything the copy would bring (`names`: a game's `copy` list) must be in the game folder `dest`. For a build
+    from the installed files: default.xbe alone does not make a whole game."""
+    there = {n.lower() for n in os.listdir(dest)}
+    missing = [n for n in names if n.lower() not in there]
+    if missing:
+        raise CopyError("The game folder %s has no %s. Close this window and open the installer again, choose Remove (your "
+                        "saves are kept), then install from your disc image." % (dest, ", ".join(missing)))
+
+
 def copy_into(source, part, progress_cb=None, only=None):
     """Fill the folder `part` from the image or folder `source`; `only` is (names, rest) as _only takes them."""
     disc = None
@@ -163,25 +175,33 @@ def _remove(path):
         os.remove(path)
 
 
+def _inside(dest, rel):
+    """True when the folder of <dest>/<rel> is in the game folder, not somewhere else through a link."""
+    root, parent = os.path.realpath(dest), os.path.realpath(os.path.dirname(os.path.join(dest, rel)))
+    return parent == root or parent.startswith(root + os.sep)
+
+
+def _damaged(dest):
+    return CopyError("The record of an earlier copy that was cut short is damaged. Move %s.merge-log and %s.merge-old to "
+                     "another folder, then try again." % (dest, dest))
+
+
 def _journal(dest):
     """The steps of <dest>.merge-log. Each is checked before any is undone: a kind merge() writes and a path inside
-    the game folder, not through a link. A line cut short was never acted on."""
+    the game folder, not through a link. A line cut short is left out; recover() puts its file back."""
     log, steps = dest + ".merge-log", []
-    root = os.path.realpath(dest)
     try:
         with open(log, encoding="utf-8") as f:
             for line in f:
                 if not line.endswith("\n"):
                     continue
                 kind, rel = json.loads(line)
-                parent = os.path.realpath(os.path.dirname(os.path.join(dest, rel)))
                 if (kind not in ("made", "created", "replaced") or os.path.isabs(rel) or ".." in rel.split("/")
-                        or (parent != root and not parent.startswith(root + os.sep))):
+                        or not _inside(dest, rel)):
                     raise ValueError(line)
                 steps.append((kind, rel))
     except (ValueError, TypeError, AttributeError):
-        raise CopyError("The record of an earlier copy that was cut short is damaged. Move %s and %s.merge-old to "
-                        "another folder, then try again." % (log, dest))
+        raise _damaged(dest)
     return steps
 
 
@@ -207,6 +227,14 @@ def recover(dest):
                     os.rmdir(to)
                 except OSError:
                     pass
+        # A file still in the backup has no whole line in the journal (its end was lost, as in a power cut): back too.
+        for folder, _dirs, files in os.walk(old):
+            for name in files:
+                rel = os.path.relpath(os.path.join(folder, name), old)
+                if not _inside(dest, rel):
+                    raise _damaged(dest)
+                os.makedirs(os.path.dirname(os.path.join(dest, rel)), exist_ok=True)
+                os.replace(os.path.join(old, rel), os.path.join(dest, rel))
     for path in (old, log, done):
         _remove(path)
 
@@ -301,7 +329,7 @@ def main(argv):
     if len(argv) == 5 and argv[1] == "--game":
         game, argv = argv[2], argv[:1] + argv[3:]
     if len(argv) != 3:
-        print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>, or --recover <game folder>", flush=True)
+        print("ERROR Usage: copy_disc.py [--game <id>] <disc image or folder> <game folder>, or --recover <game folder>, or [--game <id>] --check <game folder>", flush=True)
         return 1
     if argv[1] == "--recover":          # not stopped by SIGTERM: it is short, and can be run again
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -312,6 +340,19 @@ def main(argv):
             return 1
         except OSError as e:
             say("ERROR", "An earlier copy that was cut short could not be undone: %s." % e.strerror)
+            return 1
+        return 0
+    if argv[1] == "--check":
+        try:
+            games = [g["id"] for g in xbe_check.load_games()]
+            game = game or (games[0] if len(games) == 1 else None)
+            if game is not None:
+                check_installed(argv[2], game_copy_list(game)[0])
+        except CopyError as e:
+            say("ERROR", e)
+            return 1
+        except OSError as e:
+            say("ERROR", "The game folder could not be read: %s." % e.strerror)
             return 1
         return 0
     stop_on_term()

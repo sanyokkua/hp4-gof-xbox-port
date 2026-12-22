@@ -307,7 +307,8 @@ public final class InstallerSession {
         // settings (player/) and the install script's pending migration mark (migrate.pending: the saves and settings
         // it would still move) only with the tick. Fixed names, never a target the player chose.
         let fm = FileManager.default
-        let cache = !deleteSaves && saves(m.targets, areIn: "cache") ? [] : ["cache"]     // an older install allowed saves in it
+        // An older install allowed the saves in cache/, or the game folder, which may hold saves of 0.1.x.
+        let cache = !deleteSaves && [m.targets.saves, m.targets.data].contains { isIn("cache", $0) } ? [] : ["cache"]
         for name in cache + (deleteSaves ? ["player", "migrate.pending", "migrate.pending.tmp"] : []) {
             try? fm.removeItem(at: playerFolder.appendingPathComponent(name))
         }
@@ -321,14 +322,14 @@ public final class InstallerSession {
     /// The saves are the one target Remove leaves behind, so they must not be in a folder of the player folder that this
     /// installer, or a game's migration, deletes or writes by name. A plain message when they are, else nil.
     public func savesInOwnFolder(_ t: ResolvedTargets) -> String? {
-        ["build", "cache", "player"].first { saves(t, areIn: $0) }.map {
+        ["build", "cache", "player"].first { isIn($0, t.saves) }.map {
             "The installer uses the folder \(playerFolder.path)/\($0) itself, so the saves cannot be in it. Choose a different place."
         }
     }
 
-    private func saves(_ t: ResolvedTargets, areIn name: String) -> Bool {
+    private func isIn(_ name: String, _ path: String) -> Bool {
         let folder = PathGuard.normalize(playerFolder.appendingPathComponent(name).path)
-        return (PathGuard.normalize(t.saves) + "/").lowercased().hasPrefix((folder + "/").lowercased())   // most Mac disks ignore case
+        return (PathGuard.normalize(path) + "/").lowercased().hasPrefix((folder + "/").lowercased())   // most Mac disks ignore case
     }
 
     // MARK: every game
