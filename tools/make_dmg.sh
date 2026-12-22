@@ -10,6 +10,8 @@
 # Title and version come from installer/installer.json; the VERSION file must say the same.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+# the kit's lifter is the vendored toolkit (tools/kit.py packs engine/xboxrecomp; lift stamps are checked against it)
+[ -z "${XBOXRECOMP_DIR:-}" ] || { echo "XBOXRECOMP_DIR is set: a kit is made from the vendored toolkit only; unset it"; exit 1; }
 export PATH="/opt/homebrew/bin:$PATH"
 [ $# -ge 1 ] || { echo "usage: $0 <disc>...   (one disc per ready game, for the no-game-code check)"; exit 2; }
 json() { /usr/bin/python3 -IB -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$1" "$2"; }

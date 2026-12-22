@@ -15,7 +15,8 @@ cd "${1:-$(dirname "$0")/..}" || exit 2
 GREP=/usr/bin/grep
 TARGETS="engine/CMakeLists.txt engine/tools engine/src/common engine/src/apple engine/src/xdk engine/xboxrecomp/src
 engine/xboxrecomp/tools engine/xboxrecomp/templates engine/tests overlay/metal overlay/sdl overlay/tests installer/probe.py
-overlay/core overlay/input installer/install_steps.sh installer/Sources mac tools tests"
+overlay/core overlay/input overlay/overlay.cmake installer/install_steps.sh installer/build_installer.sh installer/Sources mac
+tools tests"
 # NFSU2's bench (a stage list and its log parser), carried from the NFSU2 port and not run by this port: not neutral yet.
 KNOWN="tools/bench.sh tools/bench_parse.py"
 missing=""

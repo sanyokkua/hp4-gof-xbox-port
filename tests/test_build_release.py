@@ -212,6 +212,11 @@ class Relift(unittest.TestCase):
         r = dmg()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("lift of g1 is older than its inputs", r.stdout + r.stderr)
+        r = subprocess.run(["/bin/bash", os.path.join(self.root, "tools/make_dmg.sh"), "disc"],
+                           env=self.env(xbe=False, PATH="/usr/bin:/bin", XBOXRECOMP_DIR=self.root),
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("XBOXRECOMP_DIR", r.stdout + r.stderr)      # a kit is packed from the vendored toolkit only
 
 
 if __name__ == "__main__":

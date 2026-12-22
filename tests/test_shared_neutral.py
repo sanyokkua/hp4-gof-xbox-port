@@ -13,7 +13,7 @@ import unittest
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SCRIPT = os.path.join(REPO, "tests", "shared_neutral.sh")
 TARGETS = ("engine/CMakeLists.txt", "engine/tools/a.sh", "engine/xboxrecomp/templates/a.h", "overlay/metal/a.mm",
-           "overlay/sdl/a.cpp", "overlay/tests/a.cpp", "installer/probe.py", "engine/src/common/a.c", "engine/src/apple/a.m", "engine/src/xdk/a.c", "engine/xboxrecomp/src/a.c",
+           "overlay/sdl/a.cpp", "overlay/tests/a.cpp", "installer/probe.py", "overlay/overlay.cmake", "installer/build_installer.sh", "engine/src/common/a.c", "engine/src/apple/a.m", "engine/src/xdk/a.c", "engine/xboxrecomp/src/a.c",
            "engine/xboxrecomp/tools/a.py", "engine/tests/t.c", "overlay/core/a.cpp", "overlay/input/a.cpp", "installer/install_steps.sh",
            "installer/Sources/A.swift", "mac/a.py", "tools/a.sh", "tools/bench.sh", "tools/bench_parse.py")
 
@@ -50,12 +50,16 @@ class SharedNeutral(unittest.TestCase):
                           ("tools/b.sh", 'echo "Goblet of Fire"'), ("tools/b.sh", "export HP1_SCALE=4"),
                           ("installer/Sources/B.swift", "let k = hp1_scale"), ("overlay/core/b.cpp", "// hpgof only"),
                           ("engine/xboxrecomp/tools/b.py", "# e.g. nfsu2"), ("engine/src/xdk/b.c", "x = 0x45410077;"),
-                          ("tests/dmg_x.py", "NAMES = ['nfsu']")):
+                          ("tests/dmg_x.py", "NAMES = ['nfsu']"),
+                          ("overlay/overlay.cmake", "set(X hpcos)"), ("installer/build_installer.sh", "echo hp1")):
             self.write(rel, line + "\n")
             code, out = self.check()
             self.assertEqual(code, 1, (rel, line, out))
             self.assertIn(rel, out)
-            os.remove(os.path.join(self.root, rel))
+            if rel in TARGETS:
+                self.write(rel, "/* nothing */\n")
+            else:
+                os.remove(os.path.join(self.root, rel))
 
     def test_a_missing_scan_target_fails(self):
         shutil.rmtree(os.path.join(self.root, "overlay", "input"))
