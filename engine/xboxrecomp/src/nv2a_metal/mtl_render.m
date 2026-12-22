@@ -269,10 +269,10 @@ static struct {
     void (^frame_handler[FRAMES])(id<MTLCommandBuffer>);
     void (^upload_handler[FRAMES])(id<MTLCommandBuffer>);
     void (^presented_cb)(id<MTLDrawable>);
-    MtlPace pace;                   /* the render thread's; the presented handler only counts late frames */
-    _Atomic int pace_late;
+    pthread_mutex_t pace_lock;
+    MtlPace pace;                   /* under pace_lock: the render thread aims, the frames' handlers report */
     _Atomic double pace_shown;      /* when the display last showed a paced frame */
-} R = { .shown_target = -1, .gpu_lock = PTHREAD_MUTEX_INITIALIZER };
+} R = { .shown_target = -1, .gpu_lock = PTHREAD_MUTEX_INITIALIZER, .pace_lock = PTHREAD_MUTEX_INITIALIZER };
 
 static double now_ms(void)
 {
@@ -3797,22 +3797,33 @@ static int present(int from_flip)
         struct timespec ts;
         long long mono_us;
         double vblank;
+        unsigned gen;
+        int lead;
+        static int said = MTL_PACE_LEAD_START;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         mono_us = (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
         vblank = CACurrentMediaTime() + (double)(xbox_vblank_next_us() - xbox_vblank_period_us() - mono_us) * 1e-6;
-        for (int late = atomic_exchange(&R.pace_late, 0); late > 0; late--) {
-            int was = R.pace.lead;
-            mtl_pace_grow(&R.pace);
-            if (R.pace.lead != was)
-                SAY("present: a frame was a refresh late; now %d refreshes after the vblank\n", R.pace.lead);
-        }
+        pthread_mutex_lock(&R.pace_lock);
         target = mtl_pace_target(&R.pace, vblank, refresh, atomic_load(&R.pace_shown));
+        gen = R.pace.gen;
+        lead = R.pace.lead;
+        pthread_mutex_unlock(&R.pace_lock);
+        if (lead != said)
+            SAY("present: %d refreshes after the vblank\n", lead);
+        said = lead;
+        [R.cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            int ok = cb.status == MTLCommandBufferStatusCompleted && cb.GPUEndTime > 0.0;
+            pthread_mutex_lock(&R.pace_lock);
+            mtl_pace_ready(&R.pace, gen, ok ? target - cb.GPUEndTime : -1.0, refresh);
+            pthread_mutex_unlock(&R.pace_lock);
+        }];
         [drawable addPresentedHandler:^(id<MTLDrawable> d) {
             if (d.presentedTime <= 0.0)
                 return;
             atomic_store(&R.pace_shown, d.presentedTime);
-            if (mtl_pace_late(target, d.presentedTime, refresh))
-                atomic_fetch_add(&R.pace_late, 1);
+            pthread_mutex_lock(&R.pace_lock);
+            mtl_pace_shown(&R.pace, gen, target, d.presentedTime, refresh);
+            pthread_mutex_unlock(&R.pace_lock);
         }];
     }
     present_log(drawable, target);
