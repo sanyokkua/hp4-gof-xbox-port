@@ -103,6 +103,9 @@ class FunctionDetector:
         # Final function list
         self.functions: Dict[int, Function] = {}
 
+        # Call targets _claim_called_starts has tried (claimed or not): each is tried once.
+        self._claim_tried: Set[int] = set()
+
         # Tail-jump targets landing inside another function: addr -> that
         # function's end. Kept out of self._candidates so they cannot truncate
         # the function they land in.
@@ -124,10 +127,17 @@ class FunctionDetector:
         # A rel32 call from real code can prove a function start that the passes below lost to a linear-sweep decode
         # of data running into it (_claim_called_starts). That is only knowable once every function is, and the
         # claim changes the instruction stream every pass reads, so the passes then run again from the start.
+        # A claim that changes nothing is no claim (claim_code answers None), and a target tried once is not tried
+        # again. After the last claim allowed the passes run once more, so the functions always match the stream.
         seeded = dict(self._candidates)
         labels = self.labels.snapshot()
-        for _round in range(4):
+        self._claim_tried = set()
+        rounds = 4
+        for round_ in range(rounds + 1):
             count = self._detect_once(sections)
+            if round_ == rounds:
+                print(f"  {rounds} rounds of called-start claims: no more claims")
+                break
             claimed = self._claim_called_starts(sections)
             if not claimed:
                 break
@@ -634,8 +644,12 @@ class FunctionDetector:
                 k -= 1
 
         def from_data(f) -> bool:
-            return (f.detection_method == "call_target"
-                    and not any(next(holding(a), None) for a in callers.get(f.start, [])))
+            """A call target whose every caller lies outside every function, or in itself: a body decoded out of
+            data does not vouch for itself with a call to its own start."""
+            if f.detection_method != "call_target":
+                return False
+            return not any(h.start != f.start and not (f.start <= a < f.end)
+                           for a in callers.get(f.start, []) for h in holding(a))
 
         def proven(addr: int) -> bool:
             for f in holding(addr):
@@ -645,17 +659,50 @@ class FunctionDetector:
                     return True
             return False
 
+        def owner(addr: int):
+            """A real body (not an alias, not decoded out of data) that has addr on its final decode past its
+            start: addr is a label of that function."""
+            for f in holding(addr):
+                if f.start == addr or f.detection_method == "tail_jump_alias" or from_data(f):
+                    continue
+                if f.start not in streams:
+                    streams[f.start] = self._final_decode(f.start, f.end, decoded)
+                if addr in streams[f.start]:
+                    return f
+            return None
+
+        # Starts a claim must not run over: real functions', and the other targets real callers prove here.
+        proven_targets = {t for t in covered if any(proven(a) for a in callers[t]) and owner(t) is None}
+
+        def owned_start(addr: int) -> bool:
+            if addr in proven_targets:
+                return True
+            f = self.functions.get(addr)
+            return f is not None and f.detection_method != "tail_jump_alias" and not from_data(f)
+
+        def changed(addr: int, added: bool) -> None:
+            """Keep `decoded` exact while a claim edits the stream; every cached final decode may be stale."""
+            k = bisect.bisect_left(decoded, addr)
+            if added:
+                if k == len(decoded) or decoded[k] != addr:
+                    decoded.insert(k, addr)
+            elif k < len(decoded) and decoded[k] == addr:
+                del decoded[k]
+            streams.clear()
+
         claimed = []
         for target in covered:
-            if not any(proven(a) for a in callers[target]):
+            # Only targets a real caller proves. Not a label inside another real function (its own branch target):
+            # claiming it would split that function (owner, in proven_targets).
+            if target in self._claim_tried or target not in proven_targets:
                 continue
             if not self.engine.probes_as_function_body(target):
                 continue
-            if self.engine.claim_code(target, lambda insn: not proven(insn.address)) is None:
+            self._claim_tried.add(target)
+            if self.engine.claim_code(target, lambda insn: not proven(insn.address),
+                                      owned_start=owned_start, on_change=changed) is None:
                 continue
             claimed.append(target)
-            decoded = sorted(self.engine.instructions)    # the claim changed the stream: no stale final decodes
-            streams.clear()
         return claimed
 
     def _pass_indirect_call_slots(self) -> None:
@@ -1140,7 +1187,10 @@ class FunctionDetector:
         while addr < end:
             insn = insns.get(addr)
             if insn is None:
+                # The next decoded address; `decoded` may still list one a claim has deleted since: skip those.
                 k = bisect.bisect_left(decoded, addr)
+                while k < len(decoded) and (decoded[k] <= addr or decoded[k] not in insns):
+                    k += 1
                 if k == len(decoded) or decoded[k] >= end:
                     break
                 addr = decoded[k]

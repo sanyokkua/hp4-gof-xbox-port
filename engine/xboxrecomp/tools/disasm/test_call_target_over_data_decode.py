@@ -39,7 +39,7 @@ def rel32(at, target):
     return struct.pack("<i", target - (at + 5))
 
 
-def build(with_data_pointer=True):
+def build(with_data_pointer=True, f_after_table=False):
     """Return (text bytes, addresses). Layout:
 
     ENTRY  ret ; int3 padding
@@ -75,9 +75,17 @@ def build(with_data_pointer=True):
     code += b"\x33\xc0\xc3"                                      # t+27 default
     code += b"\x8b\xff"                                          # t+30 mov edi, edi (aligns the table)
     code += struct.pack("<6I", *([t + 15, t + 21] * 3))          # t+32 JT_T
+    f = None
+    if f_after_table:
+        # F, a real function packed straight after T's table, whose first dword reads as an address in .text
+        f = TEXT + len(code)
+        code += b"\x50\x10\x01\x00\xc0\x58\xc3"                  # push eax; adc [ecx], al; add al, al; pop eax; ret
     code += b"\xcc" * 2
     a = TEXT + len(code)
-    code += b"\x56" + b"\xe8" + rel32(a + 1, t) + b"\x5e\xc3"    # A
+    code += b"\x56" + b"\xe8" + rel32(a + 1, t)                  # A: push esi; call T
+    if f is not None:
+        code += b"\xe8" + rel32(a + 6, f)                         # call F
+    code += b"\x5e\xc3"
     b = TEXT + len(code)
     code += b"\x8b\x44\x24\x04"                                  # B: mov eax, [esp+4]
     code += b"\xe8" + rel32(b + 4, a)                            # call A
@@ -85,7 +93,7 @@ def build(with_data_pointer=True):
     code += b"\xc3"
     code += b"\xcc" * (SIZE - len(code))
     data = struct.pack("<I", b if with_data_pointer else 0) + bytes(SIZE - 4)
-    return bytes(code), data, dict(s=s, t=t, a=a, b=b, arms=(t + 15, t + 21, t + 27), jt_t=jt_t)
+    return bytes(code), data, dict(s=s, t=t, a=a, b=b, f=f, arms=(t + 15, t + 21, t + 27), jt_t=jt_t)
 
 
 def image(code, data):
@@ -97,8 +105,8 @@ def image(code, data):
     return BinaryImage("synthetic", raw, BASE, 0x2000 + SIZE, TEXT, 0, sections)
 
 
-def detect(with_data_pointer=True, seed=False):
-    code, data, at = build(with_data_pointer)
+def detect(with_data_pointer=True, seed=False, f_after_table=False):
+    code, data, at = build(with_data_pointer, f_after_table)
     img = image(code, data)
     engine = DisasmEngine(img)
     text = img.sections[0]
