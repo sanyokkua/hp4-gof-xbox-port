@@ -31,7 +31,7 @@ class SeedIcalls(unittest.TestCase):
                 f.write(f"#!/bin/bash\n{check}\n")
             os.chmod(fake, 0o755)
             env = dict(os.environ, SEEDS=seeds_path, SEEDCHECK=fake, PYTHON=sys.executable)
-            r = subprocess.run(["bash", SCRIPT, *args, "hp1", *paths, *extra_logs], capture_output=True, text=True,
+            r = subprocess.run(["bash", SCRIPT, *args, "gx", *paths, *extra_logs], capture_output=True, text=True,
                                env=env)
             with open(seeds_path) as f:
                 return r, json.load(f)
