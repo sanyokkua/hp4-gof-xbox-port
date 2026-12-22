@@ -3172,6 +3172,16 @@ static int timer_drop_one(long long now, const XboxTimer *t)
     return 1;
 }
 
+/* Passes of the timer thread's loop finished (each raised interrupt line offered to its ISR, DPCs drained, due timers
+ * run). A proof tool reads the count after waking the thread and waits for two more: the second began after the wake,
+ * so a line raised before it was offered. A line whose ISR declines it, or that has none yet, stays raised (xbox_memory_layout.h). */
+static volatile LONG g_timer_passes;
+
+long xbox_timer_passes(void)
+{
+    return (long)InterlockedOr(&g_timer_passes, 0);
+}
+
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
     int slot = xbox_worker_stack_alloc();
@@ -3243,6 +3253,7 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                 kernel_run_dpc(dpc, 0, 0);
         }
         xbox_KfLowerIrql(old_irql);
+        InterlockedIncrement(&g_timer_passes);
     }
 }
 
