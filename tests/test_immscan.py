@@ -21,6 +21,7 @@ class StartRule(unittest.TestCase):
     def test_after_int3_or_ret(self):
         self.assertTrue(immscan.follows_end(b"\x90\x90\xcc"))
         self.assertTrue(immscan.follows_end(b"\x8b\xc1\xc3"))
+        self.assertTrue(immscan.follows_end(b"\x8b\xc1\x90"))
 
     def test_after_ret_n(self):
         self.assertTrue(immscan.follows_end(b"\xc2\x04\x00"))
@@ -143,6 +144,23 @@ class Forms(unittest.TestCase):
         for name, ins in self.FORMS.items():
             self.assertEqual(self.hits(ins + b"\xc3")[0x1001][1], [(0x8000, name.split(" abs")[0].split(" disp")[0])], name)
 
+    def test_every_encoding_is_read(self):
+        for code in ("68", "b8", "bf", "c70500010000", "c74010", "c7442404", "c78300010000", "c7842400010000"):
+            got = self.hits(bytes.fromhex(code) + le(0x1001) + b"\xc3").get(0x1001)
+            self.assertEqual(got and got[1][0][0], 0x8000, code)
+
+    def test_a_start_after_nop_padding_is_listed(self):
+        self.TARGET = build({0x000: b"\x90", 0x001: b"\x31\xc0\xc3"})
+        self.assertEqual(self.hits(b"\x68" + le(0x1001) + b"\xc3")[0x1001][0], "nop padding")
+
+    def test_a_start_that_begins_with_a_nop_after_a_ret_is_listed(self):
+        self.TARGET = build({0x000: b"\xc3\x90\x31\xc0\xc3"})
+        self.assertEqual(self.hits(b"\x68" + le(0x1001) + b"\xc3")[0x1001][0], "ret")
+
+    def test_a_target_inside_nop_padding_is_not_listed(self):
+        self.TARGET = build({0x000: b"\x90\x90\x90\x31\xc0\xc3"})
+        self.assertNotIn(0x1001, self.hits(b"\x68" + le(0x1001) + b"\xc3"))
+
     def test_a_jump_table_read_as_a_mov_is_no_reference(self):
         # two table words whose bytes read as `mov [eax+eax], 0x1001` from the first one's second byte (HP1 0x4C82D)
         code = build({0x100: le(0x0004C7FF, 0x1001)})
@@ -213,6 +231,12 @@ class ExceptionHandlers(unittest.TestCase):
         import startrule
         self.assertEqual(startrule.eh_entries(self.SECS),
                          {0x1001: "ehhandler stub", 0x100B: "unwind funclet", 0x100E: "catch block"})
+
+    def test_a_mov_eax_without_the_jmp_is_no_stub(self):
+        import startrule
+        text = bytearray(self.TEXT)
+        text[0x006] = 0xC3                                        # mov eax, FuncInfo; ret
+        self.assertEqual(startrule.eh_entries([(".text", 0x1000, len(text), bytes(text))] + self.SECS[1:]), {})
 
 
 if __name__ == "__main__":

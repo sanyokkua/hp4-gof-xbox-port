@@ -2,8 +2,8 @@
 """tools/immscan.py: missed functions referenced only by an immediate in code (push imm32, mov reg, imm32,
 mov [mem], imm32): static initializers that fill state tables with member-function pointers, callbacks pushed as
 arguments or stored in a table. Lists the targets that are no function start in functions.json ("free" = no lifted
-code at all, a sure [ICALL] miss), each with why it can be a start (int3 padding, ret, ret N, a jump table, a tail
-jmp; see tools/startrule.py) and the instructions that reference it. Check with seedcheck.py (`<va>@<ref>`); .venv.
+code at all, a sure [ICALL] miss), each with why it can be a start (int3 or nop padding, ret, ret N, a jump table, a
+tail jmp; see tools/startrule.py) and the instructions that reference it. Check with seedcheck.py (`<va>@<ref>`); .venv.
 C++ exception handlers are listed apart, with their count.
 Also lists every `push func; push name` pair (a script engine's C function registered by pointer, e.g. Lua
 `lua_register`) whose function is no function start, whatever the byte before it: FlatOut's Settings `__newindex`
@@ -22,6 +22,7 @@ from startrule import CODE
 
 
 MD = Cs(CS_ARCH_X86, CS_MODE_32)
+PAD = {0xcc: "int3 padding", 0xc3: "ret", 0x90: "nop padding"}
 
 
 def before(secs, a, n=3):
@@ -34,9 +35,9 @@ def before(secs, a, n=3):
 
 
 def follows_end(p):
-    """p: the (up to) 3 bytes before a target. A function can start after int3 padding, a ret, or a ret N (c2 xx xx:
-    a thiscall/stdcall body's end; HP4 GoF's timer callback 0x1EE939 follows a `ret 4`)."""
-    return bool(p) and (p[-1] in (0xcc, 0xc3) or (len(p) == 3 and p[0] == 0xc2))
+    """p: the (up to) 3 bytes before a target. A function can start after int3 or nop padding, a ret, or a ret N
+    (c2 xx xx: a thiscall/stdcall body's end; HP4 GoF's timer callback 0x1EE939 follows a `ret 4`)."""
+    return bool(p) and (p[-1] in PAD or (len(p) == 3 and p[0] == 0xc2))
 
 
 def ret_n_ends_at(secs, rng, a, md=Cs(CS_ARCH_X86, CS_MODE_32)):
@@ -113,12 +114,11 @@ def scan(secs, ranges, count=None):
 
 def start_reason(secs, spans, lifted, a):
     head = read(secs, a, 2) or b""
-    if head[:1] == b"\xcc" or head == b"\0\0":
-        return None                             # padding or zero fill: a number, not a pointer
     p = before(secs, a)
+    if head[:1] == b"\xcc" or head == b"\0\0" or (head[:1] == b"\x90" and p[-1:] == b"\x90"):
+        return None                             # padding or zero fill: a number, not a pointer
     if follows_end(p):
-        if p[-1] == 0xcc: return "int3 padding"
-        if p[-1] == 0xc3: return "ret"
+        if p[-1] in PAD: return PAD[p[-1]]
         if ret_n_ends_at(secs, lifted.ranges, a): return "ret N"
     return startrule.table_or_jmp(secs, spans, lifted, a)
 
