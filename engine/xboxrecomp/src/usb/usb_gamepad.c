@@ -306,7 +306,8 @@ static uint8_t synthetic_buttons(void)
  * lx=<v> ly=<v> rx=<v> ry=<v> (signed, -32768..32767; ly=32767 is up) among
  * them, held like a button (usb_pad_core.h). Used by the docs'
  * menu route and the release checks. At most USB_PAD_SCRIPT_MAX (1024) steps:
- * a longer script is an error on stderr and does not run at all. RECOMP_PAD2_SCRIPT is the same for pad 2,
+ * a longer script, a time or hold that is not 0..2^31-1 ms, or a bad stick
+ * value is an error on stderr, and the script does not run at all. RECOMP_PAD2_SCRIPT is the same for pad 2,
  * on pad 1's clock, and puts pad 2 on the bus. RECOMP_PAD_CMD=<file> drives
  * pad 1 live from a shell: the file's first line is "buttons[:hold_ms]", read
  * and deleted every 50 ms or more.
@@ -333,6 +334,11 @@ static PadScript *script_of(int pad)
         ps->count = usb_pad_script_parse(spec, ps->steps, USB_PAD_SCRIPT_MAX);
         if (ps->count == USB_PAD_SCRIPT_BAD_STICK) {
             fprintf(stderr, "  PAD%d: ERROR: %s has a malformed stick value (lx= ly= rx= ry=, -32768..32767): "
+                    "the script is not run\n", pad + 1, vars[pad]);
+            fflush(stderr);
+            ps->count = 0;
+        } else if (ps->count == USB_PAD_SCRIPT_BAD_TIME) {
+            fprintf(stderr, "  PAD%d: ERROR: %s has a time or hold that is not 0..2147483647 ms: "
                     "the script is not run\n", pad + 1, vars[pad]);
             fflush(stderr);
             ps->count = 0;

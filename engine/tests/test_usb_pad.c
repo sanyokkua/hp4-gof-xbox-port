@@ -146,6 +146,22 @@ static void test_script_sticks(void)
     check(usb_pad_script_parse("100:lx=5x:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "trailing junk refused");
 }
 
+/* Times and holds: decimal ms, 0..2^31-1; anything else refuses the script. */
+static void test_script_times(void)
+{
+    UsbPadStep s[2];
+
+    check(usb_pad_script_parse("2147483647:a:2147483647", s, 2) == 1, "2^31-1 ms accepted");
+    check(s[0].t == 2147483647u && s[0].hold == 2147483647u, "2^31-1 ms kept");
+    check(usb_pad_script_parse("2147483648:a:5", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "t over 2^31-1 refused");
+    check(usb_pad_script_parse("5:a:2147483648", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "hold over 2^31-1 refused");
+    check(usb_pad_script_parse("99999999999999999999:a:5", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "huge t refused");
+    check(usb_pad_script_parse("-5:a:5", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "negative t refused");
+    check(usb_pad_script_parse("5:a:-1", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "negative hold refused");
+    check(usb_pad_script_parse("1:a:1,x5:a:1", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "not a number refused");
+    check(usb_pad_script_parse(":a:5", s, 2) == USB_PAD_SCRIPT_BAD_TIME, "empty t refused");
+}
+
 /* A long scripted route (a menu walk, a play test) fits: 1024 steps. */
 static void test_script_limit(void)
 {
@@ -280,6 +296,7 @@ int main(void)
     test_script();
     test_script_limit();
     test_script_sticks();
+    test_script_times();
     test_cmd();
     test_bus();
     test_done_queue();

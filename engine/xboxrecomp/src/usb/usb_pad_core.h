@@ -49,6 +49,7 @@ typedef struct {
 } UsbPadStep;
 
 #define USB_PAD_SCRIPT_BAD_STICK (-1)   /* usb_pad_script_parse: a malformed stick value */
+#define USB_PAD_SCRIPT_BAD_TIME  (-2)   /* usb_pad_script_parse: a time or hold not in 0..2^31-1 ms */
 
 /* "<t>:<buttons>:<hold>,..." -> steps; at most `max` are stored. <buttons> are
  * names joined by '+' (unknown names are skipped) and stick values: lx=<v>,
@@ -60,7 +61,9 @@ typedef struct {
  * number of steps the script holds: more than `max` means it does not fit,
  * and the caller must refuse it (a cut script would run a different route).
  * Returns USB_PAD_SCRIPT_BAD_STICK when a stick token (one with '=') is not
- * one of the four names with a value in range: the script must not run. */
+ * one of the four names with a value in range, and USB_PAD_SCRIPT_BAD_TIME
+ * when <t> or <hold> is not a decimal number of ms in 0..2^31-1: the script
+ * must not run. */
 int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max);
 
 /* Apply a held step to an input report: its buttons ORed in, its sticks set. */

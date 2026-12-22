@@ -119,6 +119,24 @@ static int parse_step_inputs(const char *s, const char *end, UsbPadStep *st)
     return 1;
 }
 
+/* Decimal ms in [s, end): digits only, 0..2^31-1. 0 when not. */
+static int parse_ms(const char *s, const char *end, uint32_t *out)
+{
+    uint64_t v = 0;
+
+    if (s >= end)
+        return 0;
+    for (; s < end; s++) {
+        if (*s < '0' || *s > '9')
+            return 0;
+        v = v * 10u + (uint64_t)(*s - '0');
+        if (v > 0x7FFFFFFFu)
+            return 0;
+    }
+    *out = (uint32_t)v;
+    return 1;
+}
+
 int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max)
 {
     int n = 0;
@@ -135,8 +153,8 @@ int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max)
         if (!c2)
             break;                              /* malformed: keep what we have */
         memset(&s, 0, sizeof s);
-        s.t    = (uint32_t)strtoul(text, NULL, 10);
-        s.hold = (uint32_t)strtoul(c2 + 1, NULL, 10);
+        if (!parse_ms(text, c1, &s.t) || !parse_ms(c2 + 1, step_end, &s.hold))
+            return USB_PAD_SCRIPT_BAD_TIME;
         if (!parse_step_inputs(c1 + 1, c2, &s))
             return USB_PAD_SCRIPT_BAD_STICK;
         if (n < max)
