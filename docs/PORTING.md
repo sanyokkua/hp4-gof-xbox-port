@@ -253,3 +253,17 @@ missing in HP1, CoS and PoA (their Picture Fit stretched 4:3 to 16:9) and is in 
   or light, which vary from run to run.
 - **What stays:** the scenery was built for a 4:3 view. In one place in the forest the ground ends inside the wide picture, and the light veil
   at the end of the classroom level stops short of the left edge.
+
+## 9. Wide pictures: the menus' gold frame and the save cards (2026-12-22)
+
+- **Before:** in a wide picture the whole menu, frame included, sat in the 4:3 middle, so the gold frame ended in the air.
+- **What the frame is:** Apt shapes of two triangles each (submit return address `0x651AD`), at fixed x places on the 640x480 screen; opening a
+  menu only slides them up or down. Top: a corner of three tiles at each side, thirteen tiles of plain beam behind them, a carved band
+  and brackets in the middle. Bottom: an ornament at each side, a thin rod, the text bar.
+- **Now** (`frame_logic.h`, `view.c`): corners and ornaments go to the edges with their shape kept; the beam tiles span the whole width; the rods
+  reach the ornaments. The texture of the beam does not repeat (it is clamped), so making only the last tile longer smeared the rope; and
+  the rod's picture is see-through at both ends, so the longer rod draws the solid middle of it only.
+- The title and the autosave question (game state 2) keep the 4:3 frame on black, the movies are not touched, and at 4:3 nothing moves.
+- **The save cards' text** stood beside the tilted cards in a wide picture ("Select a slot", "Select a save game profile"). That text is drawn with a
+  rotation matrix (`0xA9A90`, third argument), its vertices are local to it, and the port had left them alone. They are now moved so that
+  the matrix puts them in the 4:3 middle with the card.
