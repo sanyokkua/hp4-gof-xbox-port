@@ -492,8 +492,10 @@ def flag_bit_exprs(setter, ops):
     if setter == EFLAGS_STATE:
         return {bit: EFLAG_VARS[bit] for bit in ops}
     if setter in SSE_COMPARES:
-        # ZF, PF, CF = 1,1,1 unordered; 0,0,1 below; 1,0,0 equal; 0,0,0
-        # above; SF and OF cleared (the same table as _lahf_value).
+        # A NaN operand (the value differs from itself) makes the compare
+        # unordered, which reads as below, equal and parity all at once:
+        # ZF, PF and CF are set together. Ordered results leave PF clear and
+        # set ZF on equal, CF on below. SF and OF are always cleared.
         un = "(_fca != _fca || _fcb != _fcb)"
         return {"Z": f"(_fca == _fcb || {un})", "C": f"(_fca < _fcb || {un})",
                 "P": un, "S": "0", "O": "0"}
@@ -580,9 +582,12 @@ _EFLAGS_PRESERVE = frozenset({
     # read ZF. None of the three write EFLAGS, so a comparison before the
     # loop still answers the jcc after it.
     "loop", "loope", "loopne",
+    # Saving or restoring all eight registers on the stack does not write
+    # EFLAGS: the instruction that set the flags before still owns them after.
+    "pushal", "popal",
     # pushfd READS the flags and leaves them alone, so it belongs here.
     # popfd does NOT -- see _FLAGS_UNDEFINED.
-    "pushfd", "pushal", "popal",
+    "pushfd",
     "sgdt", "ljmp", "sfence",
     # SSE scalar float
     "movss", "movsd",
@@ -686,26 +691,41 @@ def unsure_flag_writer(mnemonic, ops):
     return True
 
 
+# SSE_CVT_F2I's second argument by mnemonic: 1 truncates toward zero (the
+# cvtt forms), 0 rounds in the current rounding mode (nearest by default).
+_F2I_CONVERSION_MODE = {"cvtss2si": 0, "cvtsd2si": 0, "cvttss2si": 1, "cvttsd2si": 1}
+
+
+# The flags LAHF copies, as (the jcc that tests the flag, its mask in AH),
+# from the high bit down: SF 0x80, ZF 0x40, PF 0x04, CF 0x01.
+_LAHF_FLAG_MASKS = (("js", 0x80), ("je", 0x40), ("jp", 0x04), ("jb", 0x01))
+
+
 def _lahf_value(flag_setter, flag_ops):
-    """C expression for the byte LAHF loads, or None if a flag is unknown."""
+    """Build an expression for AH after LAHF.
+
+    Returns None when a required flag cannot be resolved.
+    """
+    # The byte starts as the constant 0x02 (bit 1 of EFLAGS always reads as
+    # 1; AF is not modelled, so its 0x10 never appears) and each flag the
+    # owner can answer adds its mask when set.
     if flag_setter in SSE_COMPARES:
-        # ZF, PF, CF = 1,1,1 unordered; 0,0,1 below; 1,0,0 equal; 0,0,0 above.
-        # SF (and OF, AF) are cleared.
-        un = "(_fca != _fca || _fcb != _fcb)"
-        return (f"(uint8_t)(0x02 | ((_fca == _fcb || {un}) ? 0x40 : 0)"
-                f" | ({un} ? 0x04 : 0) | ((_fca < _fcb || {un}) ? 0x01 : 0))")
+        # Same flag meaning as flag_bit_exprs gives for these setters.
+        unordered_expr = "(_fca != _fca || _fcb != _fcb)"
+        return (f"(uint8_t)(0x02 | ((_fca == _fcb || {unordered_expr}) ? 0x40 : 0)"
+                f" | ({unordered_expr} ? 0x04 : 0)"
+                f" | ((_fca < _fcb || {unordered_expr}) ? 0x01 : 0))")
     if flag_setter in FCOMI_SETTERS:
-        # fcomi/fucomi (and sahf from an fnstsw) set ZF, PF, CF from the
-        # compare and clear SF and AF; g_fp_cmp holds the outcome.
+        # g_fp_cmp: <0 below, 0 equal, 2 unordered (else above).
         return ("(uint8_t)(0x02 | ((g_fp_cmp == 0 || g_fp_cmp == 2) ? 0x40 : 0)"
-                " | ((g_fp_cmp == 2) ? 0x04 : 0) | ((g_fp_cmp < 0 || g_fp_cmp == 2) ? 0x01 : 0))")
-    bits = []
-    for jcc, bit in (("js", 0x80), ("je", 0x40), ("jp", 0x04), ("jb", 0x01)):
-        cond = _make_condition(jcc, flag_setter, flag_ops)
-        if not cond:
-            return None
-        bits.append(f"(({cond[0]}) ? 0x{bit:02X} : 0)")
-    return "(uint8_t)(0x02 | " + " | ".join(bits) + ")"
+                " | ((g_fp_cmp == 2) ? 0x04 : 0)"
+                " | ((g_fp_cmp < 0 || g_fp_cmp == 2) ? 0x01 : 0))")
+    predicates = [(_make_condition(jcc, flag_setter, flag_ops), mask)
+                  for jcc, mask in _LAHF_FLAG_MASKS]
+    if not all(cond for cond, _ in predicates):
+        return None
+    masks = [f"(({cond[0]}) ? 0x{mask:02X} : 0)" for cond, mask in predicates]
+    return "(uint8_t)(0x02 | " + " | ".join(masks) + ")"
 
 
 def _make_condition(jcc, flag_setter, flag_ops):
@@ -1316,8 +1336,7 @@ def _emit_cond_goto(cond_expr, jcc, desc, target, lifter):
     if lifter and lifter._is_external_target(target):
         # Conditional tail call: same frame bridge as the unconditional tail
         # jmp in _lift_jmp, applied only on the taken path.
-        if (target in lifter.manual_functions
-                and target not in lifter.wrapped_functions):
+        if lifter._enters_through_dispatcher(target):
             return (f"if ({cond_expr}) {{ g_seh_ebp = ebp; "
                     f"RECOMP_ITAIL(0x{target:08X}u); return; }}"
                     f" /* {jcc}: {desc}, manual tail */")
@@ -1560,7 +1579,8 @@ class Lifter:
 
     def __init__(self, func_db=None, label_db=None, abi_db=None, xbe_data=None,
                  seh_prolog=None, seh_epilog=None,
-                 setjmp_fn=None, longjmp_fn=None, manual_functions=None):
+                 setjmp_fn=None, longjmp_fn=None, manual_functions=None,
+                 wrapper_entry_addrs=None):
         """
         func_db: dict of func_addr → func_info (for naming call targets)
         label_db: dict of addr → name (for kernel imports, etc.)
@@ -1568,6 +1588,9 @@ class Lifter:
         xbe_data: raw XBE file bytes (for reading jump tables)
         seh_prolog/seh_epilog: override the detected __SEH_prolog/__SEH_epilog
         manual_functions: addresses replaced through recomp_lookup_manual
+        wrapper_entry_addrs: functions the project defines itself as sub_X,
+            wrapping the generated body (emitted as sub_X_gen); the project's
+            sub_X is the entry every caller uses
         """
         self.func_db = func_db or {}
         # Entries that read their caller's flags, and callees whose caller
@@ -1593,11 +1616,7 @@ class Lifter:
         self.abi_db = abi_db or {}
         self.xbe_data = xbe_data
         self.manual_functions = set(manual_functions or ())
-        # Wrapped functions: the project defines sub_X itself around the
-        # generated sub_X_gen. Their callers call sub_X directly -- it is a
-        # plain symbol -- instead of resolving it through the dispatch
-        # table on every call like a declare-only manual function.
-        self.wrapped_functions = set()
+        self.wrapper_entry_addrs = set(wrapper_entry_addrs or ())
         self._fp_top = 0  # FPU stack top index
         self.func_start = 0  # Set per-function by translator
         self.func_end = 0
@@ -1671,6 +1690,12 @@ class Lifter:
         # function, used to resolve `jmp <reg>`. See _lift_jmp.
         self.imm_code_refs = set()
 
+    def _enters_through_dispatcher(self, addr):
+        """Whether a direct call or tail jump to addr must go through the
+        manual dispatcher instead of naming its entry. A project wrapper is
+        entered directly, by its own symbol."""
+        return addr in self.manual_functions and addr not in self.wrapper_entry_addrs
+
     def _call_target_name(self, addr):
         """Get the name for a call target address.
 
@@ -1681,7 +1706,9 @@ class Lifter:
         function any naming pass had touched. Labels still cover call targets
         that are not known function starts.
         """
-        if addr in self.wrapped_functions:
+        if addr in self.wrapper_entry_addrs:
+            # Resolved by address: the entry is the project's sub_X, whatever
+            # func_db calls the generated body.
             name = f"sub_{addr:08X}"
         elif addr in self.func_db:
             name = self.func_db[addr].get("name", f"sub_{addr:08X}")
@@ -1726,20 +1753,20 @@ class Lifter:
             return self._lift_push(insn, ops)
         if m == "pop":
             return self._lift_pop(insn, ops)
-        # pushad/popad: all eight registers. popad skips the saved esp.
-        # These were RECOMP_UNIMPL, so a function bracketed by them handed
-        # its scratch registers back to the caller: EA's resampler
-        # (0x27CCF0) returned with its position/fraction/pointer registers,
-        # and the music mixer lost the resampling phase every 512 samples
-        # (hiss, music 0.2% slow).
+        # The register-stack pair builds and unwinds one 32-byte frame of
+        # eight dwords. Its esp slot holds esp as it was before the frame;
+        # on the way back that slot is stepped over, so esp ends where
+        # the frame began rather than being reloaded.
+        # Decoder spelling: capstone says pushal/popal; pushad/popad also
+        # reach here.
         if m in ("pushal", "pushad"):
-            return ["{ uint32_t _pa_esp = esp; PUSH32(esp, eax); PUSH32(esp, ecx);"
-                    " PUSH32(esp, edx); PUSH32(esp, ebx); PUSH32(esp, _pa_esp);"
-                    " PUSH32(esp, ebp); PUSH32(esp, esi); PUSH32(esp, edi); } /* pushal */"]
+            return ["{ uint32_t _pa_esp = esp; PUSH32(esp, eax); PUSH32(esp, ecx); "
+                    "PUSH32(esp, edx); PUSH32(esp, ebx); PUSH32(esp, _pa_esp); "
+                    "PUSH32(esp, ebp); PUSH32(esp, esi); PUSH32(esp, edi); } /* pushal */"]
         if m in ("popal", "popad"):
-            return ["POP32(esp, edi); POP32(esp, esi); POP32(esp, ebp); esp += 4;"
-                    " POP32(esp, ebx); POP32(esp, edx); POP32(esp, ecx); POP32(esp, eax);"
-                    " /* popal */"]
+            return ["POP32(esp, edi); POP32(esp, esi); POP32(esp, ebp); esp += 4; "
+                    "POP32(esp, ebx); POP32(esp, edx); POP32(esp, ecx); "
+                    "POP32(esp, eax); /* popal */"]
 
         # ── Arithmetic ──
         if m in ("add", "sub", "and", "or", "xor"):
@@ -2845,8 +2872,7 @@ class Lifter:
                     "if (!recomp_guest_longjmp(MEM32(esp), MEM32(esp + 4)))"
                     f" {{ PUSH32(esp, 0x{ret_va:08X}u); {name}(); }}"
                     f" /* longjmp 0x{insn.call_target:08X} */")
-            elif (insn.call_target in self.manual_functions
-                    and insn.call_target not in self.wrapped_functions):
+            elif self._enters_through_dispatcher(insn.call_target):
                 # A function the project replaces by hand. recomp_lookup_manual
                 # is consulted on indirect calls, and without this a direct
                 # caller went straight to the generated body and bypassed the
@@ -3055,8 +3081,7 @@ class Lifter:
             if self._is_external_target(insn.jump_target):
                 # Tail call - no return address push (reuses current frame's)
                 # Bridge ebp so the target function can inherit our frame pointer.
-                if (insn.jump_target in self.manual_functions
-                        and insn.jump_target not in self.wrapped_functions):
+                if self._enters_through_dispatcher(insn.jump_target):
                     tail = (
                         f"g_seh_ebp = ebp; "
                         f"RECOMP_ITAIL(0x{insn.jump_target:08X}u); return; "
@@ -3754,20 +3779,18 @@ class Lifter:
             if nops >= 2:
                 src = _fmt_operand_read(ops[1])
                 return [_sse_write(ops[0], f"(float)(int32_t){src}") + " /* cvtsi2ss */"]
-        # Through SSE_CVT_F2I, not a C cast: out of range a cast is UB and
-        # differs between x86 and ARM hosts, and cvtss2si rounds.
-        if m in ("cvtss2si", "cvttss2si"):
+        # Scalar float to int32: SSE_CVT_F2I reproduces the guest's result,
+        # including the integer-indefinite 0x80000000 for NaN and out-of-range
+        # inputs and the choice between rounding and truncating.
+        if m in _F2I_CONVERSION_MODE:
             if nops >= 2:
-                trunc = 1 if m.startswith("cvtt") else 0
-                return [_fmt_operand_write(ops[0], f"SSE_CVT_F2I({_sse_read(ops[1])}, {trunc})") + f" /* {m} */"]
+                mode = _F2I_CONVERSION_MODE[m]
+                value = f"SSE_CVT_F2I({_sse_read(ops[1])}, {mode})"
+                return [_fmt_operand_write(ops[0], value) + f" /* {m} */"]
         if m == "cvtsi2sd":
             if nops >= 2:
                 src = _fmt_operand_read(ops[1])
                 return [_sse_write(ops[0], f"(double)(int32_t){src}") + " /* cvtsi2sd */"]
-        if m in ("cvtsd2si", "cvttsd2si"):
-            if nops >= 2:
-                trunc = 1 if m.startswith("cvtt") else 0
-                return [_fmt_operand_write(ops[0], f"SSE_CVT_F2I({_sse_read(ops[1])}, {trunc})") + f" /* {m} */"]
         if m == "cvtss2sd":
             if nops >= 2:
                 return [_sse_write(ops[0], f"(double){_sse_read(ops[1])}") + " /* cvtss2sd */"]
@@ -4607,11 +4630,10 @@ def lift_basic_block(lifter, bb, flag_state=None, edge_bits=None):
             i += 1
             continue
 
-        # LAHF: AH = SF:ZF:0:AF:0:PF:1:CF. It lifted to a comment, so the
-        # compiler's float-compare idiom `ucomiss; lahf; test ah, 0x44; jnp`
-        # tested whatever AH held before -- NFSU2's audio engine decided its
-        # fades and pans with it. Built from the flags' owner where every bit
-        # has an expression; AF is left 0 (nothing tests it after a compare).
+        # LAHF gets the direct AH write when the block knows which
+        # instruction set the flags and that setter can answer all four flags
+        # LAHF copies. With no known setter, or one that leaves a flag
+        # unanswered, the generic lowering handles it below.
         if curr.mnemonic == "lahf" and last_flag_setter:
             ah = _lahf_value(last_flag_setter, last_flag_ops)
             _note_flag_read(lifter, curr, last_flag_setter, ah)

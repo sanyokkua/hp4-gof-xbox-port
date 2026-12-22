@@ -240,8 +240,8 @@ def test_the_prune_pass_does_not_let_a_data_body_vouch_for_itself():
     det = detector(img, engine, [Function(g_at, g_at + len(g), "g", detection_method="call_target"),
                                  Function(t_at, t_at + 3, "t", detection_method="call_target")])
     det._candidates = {g_at: (0.9, "call_target"), t_at: (0.9, "call_target")}
-    det._split_call_targets = {t_at}
-    assert det._prune_data_call_targets()
+    det._overlapping_call_targets = {t_at}
+    assert det._drop_unvouched_overlaps()
     assert t_at not in det._candidates
 
 

@@ -289,11 +289,12 @@ def main():
                              "the answer changes, and the emitted code is "
                              "inert unless RECOMP_FORCE_RETURN is set")
     parser.add_argument("--mmio-sections", metavar="NAMES", default="",
-                        help="Comma-separated XBE sections (e.g. DSOUND) whose "
-                             "functions access hardware registers. Their memory "
-                             "accesses go through MMIO_RD/MMIO_WR so the runtime "
-                             "can route device addresses to a device model "
-                             "without trapping faults")
+                        help="Emit checked MMIO_RDn/MMIO_WRn calls instead of "
+                             "plain 8/16/32-bit memory accesses in every "
+                             "function of the named XBE sections (for code "
+                             "that drives device registers). Give several "
+                             "sections as one comma-separated list, e.g. "
+                             "DSOUND,XPP")
     parser.add_argument("--coalesce-functions", metavar="JSON", action="append",
                         help="Explicit owner bounds and false interior starts "
                              "to merge before translation; repeatable")
@@ -534,12 +535,6 @@ def main():
             mmio_sections={n.strip() for n in args.mmio_sections.split(",")
                            if n.strip()},
         )
-        if stats.get("spin_loops"):
-            print(f"Poll loops marked with RECOMP_SPIN_HINT: {stats['spin_loops']}",
-                  file=sys.stderr)
-        if stats.get("mmio_functions"):
-            print(f"MMIO accessors: {stats['mmio_functions']} functions in "
-                  f"{args.mmio_sections}", file=sys.stderr)
 
         t_translate = time.time() - t0
         print(f"\n=== Split Translation Complete ({t_translate:.1f}s) ===",
@@ -549,6 +544,12 @@ def main():
               f"{stats['total_lines']} lines of C, "
               f"{stats['num_chunks']} source files",
               file=sys.stderr)
+        if stats.get("mmio_functions"):
+            print(f"{stats['mmio_functions']} functions use checked MMIO "
+                  f"accessors (sections {args.mmio_sections})", file=sys.stderr)
+        if stats.get("spin_loops"):
+            print(f"{stats['spin_loops']} wait loops yield through "
+                  f"RECOMP_SPIN_HINT", file=sys.stderr)
         if stats.get("unresolved_stubs"):
             print(f"{stats['unresolved_stubs']} unresolved call targets stubbed "
                   f"(addresses called but not detected as functions)",

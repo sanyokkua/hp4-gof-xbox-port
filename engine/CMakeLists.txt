@@ -44,7 +44,7 @@ if(GAME)
     endif()
     # The lifted code is ~100 MB of C generated from the retail XBE. It is never committed.
     set(RECOMP_GEN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/gen/${GAME}" CACHE PATH
-        "Directory holding the tools.recomp output (recomp_*.c, recomp_funcs.h)")
+        "Directory containing the generated C sources and declarations")
     if(NOT EXISTS "${RECOMP_GEN_DIR}/recomp_funcs.h")
         message(FATAL_ERROR "No generated code in ${RECOMP_GEN_DIR}. Run engine/tools/regen.sh ${GAME}, "
                             "or pass -DRECOMP_GEN_DIR=<dir>.")
@@ -64,8 +64,7 @@ if(GAME)
 
     target_link_libraries(${PROJECT_NAME} PRIVATE xboxrecomp)
 
-    # AppKit owns the main thread: window and events there, the title on its own
-    # thread (src/apple/mac_main.c, our own Mac host).
+    # The Mac host. Run lifted game code on a worker so the macOS main thread can service SDL.
     target_sources(${PROJECT_NAME} PRIVATE src/apple/mac_main.c src/apple/mac_perf.m src/apple/host_calc.c
                                            ${GAME_PAD_SRC} src/apple/apple_window.m
                                            src/apple/apple_menu.m src/apple/apple_player.c src/apple/paths_ini.c)
@@ -112,22 +111,17 @@ if(GAME)
 
     # The generated chunks are huge straight-line functions; Apple clang on arm64 gets -O2.
     set(RECOMP_GEN_OPT "-O2" CACHE STRING "Optimisation for the lifted code")
-    # RECOMP_LTO: link-time optimisation of the lifted code and its manual
-    # overrides, so lifted callers inline each other and the native leaves
-    # (_ftol2, ...). The runtime and renderers are compiled as usual.
-    # RECOMP_LTO_JOBS parallel LTRANS jobs (memory: ~1-2 GB each).
     option(RECOMP_LTO "Link-time optimisation of the lifted code" OFF)
-    set(RECOMP_LTO_JOBS "4" CACHE STRING "Parallel LTO link jobs")
-    # -ffp-contract=off: x86 rounds every SSE mul and add; GCC on AArch64
-    # fuses a*b+c into fmadd by default, so arm64 computed different floats
-    # from the same guest code.
+    set(RECOMP_LTO_JOBS "4" CACHE STRING "Parallel LTO link jobs")   # LTRANS jobs at the game's link; ~1-2 GB each
+    # Per-source flags of the lifted chunks (RECOMP_GEN_SOURCES, set below). -ffp-contract=off keeps a*b+c as two
+    # rounded operations, as the guest's SSE code computed it.
     set(RECOMP_GEN_FLAGS "${RECOMP_GEN_OPT};-w;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
     if(RECOMP_LTO)
-        list(APPEND RECOMP_GEN_FLAGS "-flto=auto")
-        set_property(SOURCE ${GAME_HOOKS_SRC} APPEND PROPERTY
+        list(APPEND RECOMP_GEN_FLAGS "-flto=auto")                     # the lifted chunks
+        set_property(SOURCE ${GAME_HOOKS_SRC} APPEND PROPERTY          # the game's hook sources, same flags
             COMPILE_OPTIONS "-flto=auto;-fno-strict-aliasing;-fwrapv;-ffp-contract=off")
-        target_link_options(${PROJECT_NAME} PRIVATE
-            "-flto=${RECOMP_LTO_JOBS}" "-flto-partition=balanced" ${RECOMP_GEN_OPT})
+        target_link_options(${PROJECT_NAME} PRIVATE                    # the game executable's link step only;
+            "-flto=${RECOMP_LTO_JOBS}" "-flto-partition=balanced" ${RECOMP_GEN_OPT})   # runtime libraries get no LTO
     endif()
     set_source_files_properties(${RECOMP_GEN_SOURCES} PROPERTIES
         COMPILE_OPTIONS "${RECOMP_GEN_FLAGS}")
@@ -233,6 +227,11 @@ add_test(NAME nv2a_exec COMMAND test_nv2a_exec)
 add_executable(test_nv2a_2d tests/test_nv2a_2d.c ${XBOXRECOMP_DIR}/src/kernel/nv2a_2d.c)
 target_include_directories(test_nv2a_2d PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME nv2a_2d COMMAND test_nv2a_2d)
+# The pushbuffer walk: jumps, call/return and method runs up to PUT; the stop reason and where the scan resumes.
+add_executable(test_nv2a_pb_scan tests/test_nv2a_pb_scan.c)
+target_include_directories(test_nv2a_pb_scan PRIVATE ${XBOXRECOMP_DIR}/src)
+add_test(NAME nv2a_pb_scan COMMAND test_nv2a_pb_scan)
+set_tests_properties(nv2a_pb_scan PROPERTIES SKIP_RETURN_CODE 77)
 
 # The APU voice fetch: a looping voice plays its last sample (EBO) on every lap.
 add_executable(test_apu_loop_end tests/test_apu_loop_end.c)
@@ -249,6 +248,44 @@ add_test(NAME apu_mixmath COMMAND test_apu_mixmath)
 add_executable(test_apu_ff tests/test_apu_ff.c)
 target_include_directories(test_apu_ff PRIVATE ${XBOXRECOMP_DIR}/src/apu)
 add_test(NAME apu_ff COMMAND test_apu_ff)
+
+# Host audio output: volume + limiter, and on the SDL path the queue limit, counters and RECOMP_AUDIO_DUMP
+# (SDL's dummy driver; exit 77 = skipped when SDL cannot open it).
+add_executable(test_apu_output tests/test_apu_output.c)
+target_include_directories(test_apu_output PRIVATE ${XBOXRECOMP_DIR}/src/apu)
+target_link_libraries(test_apu_output PRIVATE xbox_apu m)
+if(NOT WIN32)
+    find_package(SDL2 REQUIRED)
+    target_link_libraries(test_apu_output PRIVATE SDL2::SDL2)   # it includes apu_xaudio2.c, which includes SDL.h
+endif()
+add_test(NAME apu_output COMMAND test_apu_output ${CMAKE_CURRENT_BINARY_DIR}/apu_output_dump.raw)
+set_tests_properties(apu_output PROPERTIES SKIP_RETURN_CODE 77)
+
+# The APU stereo downmix of the 32 mix bins (apu_dsp.c).
+add_executable(test_apu_downmix tests/test_apu_downmix.c)
+target_include_directories(test_apu_downmix PRIVATE ${XBOXRECOMP_DIR}/src/apu ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_apu_downmix PRIVATE xbox_apu m)
+add_test(NAME apu_downmix COMMAND test_apu_downmix)
+
+# The voice processor: guest memory access, the Hermite resampler at other pitches and on a seek, the per-route
+# gain ramp, voice locks, the ring-staleness counters and the per-frame vitals (apu_vp.c, apu_shim.h).
+add_executable(test_apu_voice tests/test_apu_voice.c)
+target_include_directories(test_apu_voice PRIVATE ${XBOXRECOMP_DIR}/src/apu ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_apu_voice PRIVATE xbox_apu m)
+add_test(NAME apu_voice COMMAND test_apu_voice)
+
+# A fixed voice scene through the VP, the stereo fold and the output stage, hashed: pins the normal-path PCM.
+add_executable(test_apu_pcm_hash tests/test_apu_pcm_hash.c)
+target_include_directories(test_apu_pcm_hash PRIVATE ${XBOXRECOMP_DIR}/src/apu ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_apu_pcm_hash PRIVATE xbox_apu m)
+add_test(NAME apu_pcm_hash COMMAND test_apu_pcm_hash)
+
+# The APU frame thread's pacing against the wall clock, its counters and their [perf] line, the interrupt line and
+# the guest-side lock taker (apu_core.c).
+add_executable(test_apu_pacing tests/test_apu_pacing.c)
+target_include_directories(test_apu_pacing PRIVATE ${XBOXRECOMP_DIR}/src/apu ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_apu_pacing PRIVATE xbox_apu m)
+add_test(NAME apu_pacing COMMAND test_apu_pacing)
 
 # The front end's idle-voice trap as DirectSound's ISR sees it: one FETINTSTS per trap, and a second idle voice in a
 # frame waits for the trap to end (apu_core.c, apu_vp.c).
@@ -278,6 +315,26 @@ add_test(NAME wideview_logic COMMAND test_wideview_logic)
 add_executable(test_diag_logic tests/test_diag_logic.c)
 target_include_directories(test_diag_logic PRIVATE src/common)
 add_test(NAME diag_logic COMMAND test_diag_logic)
+
+# The lifted code's runtime header (xboxrecomp/templates/runtime/recomp_types.h): x87 accessors, lock-prefixed
+# read-modify-writes, spin hint, device-aware accesses, leaf register accessors, indirect-call failure sync, SSE_CVT_F2I.
+# Built with the lifted code's own flags.
+add_executable(test_recomp_types tests/test_recomp_types.c)
+target_include_directories(test_recomp_types PRIVATE ${XBOXRECOMP_DIR}/templates/runtime)
+target_compile_options(test_recomp_types PRIVATE -O2 -fno-strict-aliasing -fwrapv -ffp-contract=off)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+    # The MMIO write test relies on the macros sequencing address before value; Clang reports a violation.
+    target_compile_options(test_recomp_types PRIVATE -Werror=unsequenced)
+endif()
+target_link_libraries(test_recomp_types PRIVATE m)
+add_test(NAME recomp_types COMMAND test_recomp_types)
+# The same tests with the measuring override -DRECOMP_MEM_VOLATILE= (plain guest RAM accesses).
+add_executable(test_recomp_types_plain tests/test_recomp_types.c)
+target_include_directories(test_recomp_types_plain PRIVATE ${XBOXRECOMP_DIR}/templates/runtime)
+target_compile_options(test_recomp_types_plain PRIVATE -O2 -fno-strict-aliasing -fwrapv -ffp-contract=off)
+target_compile_definitions(test_recomp_types_plain PRIVATE RECOMP_MEM_VOLATILE= EXPECT_PLAIN_MEM=1)
+target_link_libraries(test_recomp_types_plain PRIVATE m)
+add_test(NAME recomp_types_plain COMMAND test_recomp_types_plain)
 
 # The shared engine names no game (tests/shared_neutral.sh).
 add_test(NAME shared_neutral COMMAND sh ${REPO_DIR}/tests/shared_neutral.sh)

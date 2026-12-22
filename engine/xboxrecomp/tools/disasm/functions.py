@@ -40,6 +40,24 @@ _FLAG_WRITERS = frozenset({
 _FLAG_FREE_JCC = frozenset({"jecxz", "jcxz", "loop"})
 
 
+def _union_lookup(ranges):
+    """Return a test `addr -> bool` for membership in the union of the
+    half-open ranges [lo, hi). Overlapping or touching ranges are merged
+    first, so an address in any of them is found."""
+    merged: List[List[int]] = []
+    for lo, hi in sorted(r for r in ranges if r[0] < r[1]):
+        if merged and lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    los = [m[0] for m in merged]
+
+    def contains(addr: int) -> bool:
+        i = bisect.bisect_right(los, addr) - 1
+        return i >= 0 and addr < merged[i][1]
+    return contains
+
+
 @dataclass
 class Function:
     """A detected function with boundaries and metadata."""
@@ -96,9 +114,12 @@ class FunctionDetector:
 
         # Candidate function starts: address -> (confidence, method)
         self._candidates: Dict[int, Tuple[float, str]] = {}
-        # Call targets that land inside an instruction the sweep decoded
-        # coherently, with no function-shaped bytes there (_pass_call_targets).
-        self._split_call_targets: Set[int] = set()
+        # Provisional entries: direct-call destinations that overlap an
+        # instruction the sweep already decoded and have no entry shape of
+        # their own. Whether they stay is decided only after the first build,
+        # when it is known which function owns each caller
+        # (_drop_unvouched_overlaps).
+        self._overlapping_call_targets: Set[int] = set()
 
         # Final function list
         self.functions: Dict[int, Function] = {}
@@ -144,7 +165,7 @@ class FunctionDetector:
             print(f"  {len(claimed)} called function start(s) decoded over data: "
                   + ", ".join(f"0x{a:08X}" for a in claimed) + "; detecting again")
             self._candidates = dict(seeded)
-            self._split_call_targets = set()
+            self._overlapping_call_targets = set()
             self._alias_entries = {}
             self._data_ptr_values = set()
             self.functions.clear()
@@ -172,7 +193,8 @@ class FunctionDetector:
 
         # Pass 5: Build functions from candidates
         self._build_functions(sections)
-        if self._prune_data_call_targets():
+        dropped_any = self._drop_unvouched_overlaps()
+        if dropped_any:
             self.functions.clear()
             self._build_functions(sections)
 
@@ -258,27 +280,29 @@ class FunctionDetector:
             i = bisect.bisect_right(starts, addr) - 1
             return not (i >= 0 and addr < bounds[i][1])
 
-        # A conditional branch lands on a label of its own function, never on
-        # another function's start. NFSU1's sub_000C3EA0, a screen's message
-        # handler reached only through its vtable, sits in a gap and parks a
-        # "push edi" block after a "ret 0x10" that two of its je's reach;
-        # taken for a start, it cut the handler short and left the blocks
-        # past it as stubs, so every pad message unbalanced the stack.
-        jcc_targets = {insn.jump_target
-                       for insn in self.engine.instructions.values()
-                       if getattr(insn, "is_cond_jump", False)}
+        # One walk over the instructions gives both the ret ends to look at
+        # and the destinations of conditional jumps. A block that a
+        # conditional jump enters is still reachable from the code before
+        # the ret, so the ret did not end anything there: such an address is
+        # a label of the function above, not an entry.
+        ret_ends = []
+        cond_jump_destinations = set()
+        for insn in self.engine.instructions.values():
+            if insn.is_ret:
+                ret_ends.append(insn.end_address)
+            if getattr(insn, "is_cond_jump", False):
+                destination = getattr(insn, "jump_target", None)
+                if destination is not None:
+                    cond_jump_destinations.add(destination)
 
         table_starts = set(getattr(self.engine, "jump_tables", {}))
 
         added = False
-        for insn in list(self.engine.instructions.values()):
-            if not insn.is_ret:
-                continue
-            nxt = insn.end_address
+        for nxt in ret_ends:
             if nxt in self._candidates or nxt in self.functions:
                 continue
-            if nxt in jcc_targets:
-                continue                    # a label, not a start
+            if nxt in cond_jump_destinations:
+                continue
             # MSVC pads a switch table to 4 bytes after the function's last ret, often with "mov edi, edi" (8B FF),
             # which probes as a hot-patch prologue. FlatOut (Xbox) has such padding before the tables at 0x49CFC,
             # 0x4B380 and 0x137B50: each was taken for a start, its pointers decoded as jp/jnp/jl jumps into the
@@ -490,14 +514,11 @@ class FunctionDetector:
             section = self.image.get_section_at_va(target)
             if not (section and section.executable):
                 continue
-            # A "call" decoded out of data can land in the middle of an
-            # instruction of real code; see _prune_data_call_targets, which
-            # needs the function bodies and so runs after the first build.
             if (self.engine.instruction_covering(target) is not None
                     and not (self.engine.probes_as_prologue(target)
                              or self.engine.probes_as_constant_stub(target)
                              or self.engine.probes_as_vcall_thunk(target))):
-                self._split_call_targets.add(target)
+                self._overlapping_call_targets.add(target)
             # A direct call to an executable address is the strongest evidence
             # of a function start there is -- stronger than a prologue match,
             # which is a guess about bytes. It used to be discarded whenever the
@@ -537,72 +558,81 @@ class FunctionDetector:
             print(f"  Realigned {realigned} call targets the sweep stepped over"
                   f" ({unaligned} rejected: bytes do not decode as a function)")
 
-    def _prune_data_call_targets(self) -> bool:
-        """
-        Drop call-target starts that split a decoded instruction and are
-        called only from outside every function -- calls decoded out of data.
+    def _drop_unvouched_overlaps(self) -> bool:
+        """Settle the provisional entries recorded by _pass_call_targets.
 
-        NFS Carbon's XPP section opens with a driver table; one of its bytes
-        decodes as `call 0x0039E9B0`, the last byte of a `mov eax, [0x4B8B74]`
-        in the USB enumerator sub_0039E8F0. As a function start it cut the
-        enumerator off after its first call, GET_DESCRIPTOR(config) was never
-        sent, and no pad ever enumerated. NFSU2's XNET header has one too
-        (0x003016A2). Targets with a caller inside a real function stay: the
-        sweep decodes out of phase after tables, and a real call landing there
-        is the better evidence (NFSU1 0x0019C4C0, after int3 padding).
+        Such an entry overlaps decoded code, so the only evidence that it
+        starts a function is the calls that reach it. A call is credible when
+        the instruction lies inside a built function whose own standing does
+        not rest on calls from unowned bytes alone. An entry with no credible
+        call loses its candidate record.
+
+        The result depends on order, on purpose (it is what the shipped
+        lifts were made with): entries are settled from the lowest address
+        up, against a set of the functions that rest on unowned calls that
+        is taken once at the start and then loses each entry as that entry
+        is removed. A function whose provisional record was removed thus
+        vouches, through the calls inside it, for higher entries settled
+        after it, but not for lower ones settled before it.
+
+        Returns True when at least one entry was removed.
         """
-        if not self._split_call_targets:
+        if not self._overlapping_call_targets:
             return False
         bounds = sorted((f.start, f.end) for f in self.functions.values())
         starts = [b[0] for b in bounds]
 
-        def function_at(addr: int):
+        def owning_function(addr: int) -> Optional[int]:
             i = bisect.bisect_right(starts, addr) - 1
-            return starts[i] if i >= 0 and addr < bounds[i][1] else None
+            if i >= 0 and addr < bounds[i][1]:
+                return bounds[i][0]
+            return None
 
-        callers: Dict[int, List[int]] = {}
+        # Call destination -> the owning function of each call to it (None for
+        # a call in bytes no built function covers).
+        caller_owners: Dict[int, List[Optional[int]]] = {}
         for insn in self.engine.instructions.values():
-            if insn.is_call:
-                callers.setdefault(insn.call_target, []).append(insn.address)
+            destination = getattr(insn, "call_target", None)
+            if destination is not None:
+                caller_owners.setdefault(destination, []).append(
+                    owning_function(insn.address))
 
-        # A function known only as a call target, and called only from outside
-        # every function, is itself a body decoded out of data: its calls are
-        # no evidence either. PoA's XGRPH tables decode as sub_002B48AE (its one
-        # caller is in the tables too), whose "call 0x002B87FF" cut DSOUND's
-        # pool allocator after ExQueryPoolBlockSize: every DirectSound object
-        # got its block size as its address. Such functions are kept; only
-        # their calls stop counting as a real caller.
-        def from_data(start) -> bool:
-            # Its own call to itself is no caller either: data does not vouch for itself.
-            cand = self._candidates.get(start)
-            return (cand is not None and cand[1] == "call_target"
-                    and not any(function_at(a) not in (None, start) for a in callers.get(start, [])))
+        def is_provisional_call_entry(addr: int) -> bool:
+            record = self._candidates.get(addr)
+            return record is not None and record[1] == "call_target"
 
-        def real_caller(addr: int) -> bool:
-            f = function_at(addr)
-            return f is not None and not from_data(f)
+        # Functions that make calls but are known only through calls from
+        # bytes no built function owns, or through their own call to their
+        # start (data does not vouch for itself): a call made inside one is
+        # no evidence.
+        calling_functions = {o for owners in caller_owners.values()
+                             for o in owners if o is not None}
+        unowned_only = {f for f in calling_functions
+                        if is_provisional_call_entry(f)
+                        and all(o is None or o == f
+                                for o in caller_owners.get(f, ()))}
 
-        dropped = []
-        for target in sorted(self._split_call_targets):
-            cand = self._candidates.get(target)
-            if not cand or cand[1] != "call_target":
+        removed = []
+        for entry in sorted(self._overlapping_call_targets):
+            if not is_provisional_call_entry(entry):
                 continue
-            if any(real_caller(a) for a in callers.get(target, [])):
+            if any(o is not None and o not in unowned_only
+                   for o in caller_owners.get(entry, ())):
                 continue
-            del self._candidates[target]
-            dropped.append(target)
-        if dropped:
-            print(f"  {len(dropped)} call target(s) dropped: they split an"
-                  f" instruction and are only called from data ("
-                  + ", ".join(f"0x{t:08X}" for t in dropped) + ")")
-        return bool(dropped)
+            del self._candidates[entry]
+            unowned_only.discard(entry)
+            removed.append(entry)
+        if removed:
+            print("  Provisional call entries removed (no credible caller): "
+                  + ", ".join(f"0x{a:08X}" for a in removed))
+        return bool(removed)
 
     def _claim_called_starts(self, sections: List[SectionInfo]) -> List[int]:
         """
         Direct call targets that a rel32 call from real code proves, decoded over the data decode covering them.
 
         The linear sweep decodes a byte table as instructions, and the last one can run into the function packed
-        right after it. A call to that function then splits a decoded instruction, and _prune_data_call_targets,
+        right after it. A call to that function then splits a decoded instruction, and _drop_unvouched_overlaps,
         which runs before every function is known, can take its callers for data: Harry Potter GoF's 0x1B2F0 (a
         switch after its neighbour's index table) has three callers, in 0x1B3C0 and in 0x1C270, and 0x1C270 is only
         found later, through a vtable. The function was dropped and its callers called a stub.
@@ -615,12 +645,12 @@ class FunctionDetector:
         code does hold leaves everything as it was. Returns the targets claimed.
         """
         code = [(s.virtual_addr, s.virtual_addr + s.virtual_size) for s in sections]
-        callers: Dict[int, List[int]] = {}
+        call_sites: Dict[int, List[int]] = {}
         for insn in self.engine.instructions.values():
             t = insn.call_target
             if insn.is_call and t is not None and any(lo <= t < hi for lo, hi in code):
-                callers.setdefault(t, []).append(insn.address)
-        covered = sorted(t for t in callers if self.engine.instruction_covering(t) is not None)
+                call_sites.setdefault(t, []).append(insn.address)
+        covered = sorted(t for t in call_sites if self.engine.instruction_covering(t) is not None)
         if not covered:
             return []
 
@@ -647,16 +677,16 @@ class FunctionDetector:
                     yield funcs[k]
                 k -= 1
 
-        def from_data(f) -> bool:
+        def rests_on_data(f) -> bool:
             """A call target whose every caller lies outside every function, or in itself: a body decoded out of
             data does not vouch for itself with a call to its own start."""
             if f.detection_method != "call_target":
                 return False
             return not any(h.start != f.start and not (f.start <= a < f.end)
-                           for a in callers.get(f.start, []) for h in holding(a))
+                           for a in call_sites.get(f.start, []) for h in holding(a))
 
         def proven(addr: int) -> bool:
-            return any(addr in stream(f.start, f.end) and not from_data(f) for f in holding(addr))
+            return any(addr in stream(f.start, f.end) and not rests_on_data(f) for f in holding(addr))
 
         def owner(addr: int):
             """A real body (not an alias, not decoded out of data) that has addr on its final decode past its
@@ -665,7 +695,7 @@ class FunctionDetector:
             k = bisect.bisect_left(starts, addr) - 1
             before = [funcs[k]] if k >= 0 and funcs[k].end <= addr else []
             for f in list(holding(addr)) + before:
-                if f.start == addr or f.detection_method == "tail_jump_alias" or from_data(f):
+                if f.start == addr or f.detection_method == "tail_jump_alias" or rests_on_data(f):
                     continue
                 end = f.end
                 if end <= addr:
@@ -682,7 +712,7 @@ class FunctionDetector:
                 insns = self.engine.instructions
                 evidence[target] = (owner(target) is None and any(
                     a in insns and insns[a].is_call and insns[a].call_target == target and proven(a)
-                    for a in callers[target]))
+                    for a in call_sites[target]))
             return evidence[target]
 
         pointers = getattr(self, "_data_ptr_values", set())
@@ -691,7 +721,7 @@ class FunctionDetector:
             """Not decoded out of data. An alias (a tail-jump or data-pointer target) counts when a word in data
             points at it (a function reached only through a vtable is one: a bogus body decoded over a table may
             hold the bytes before it) or when its first byte lies inside no instruction real code holds."""
-            if from_data(f):
+            if rests_on_data(f):
                 return False
             if f.detection_method == "tail_jump_alias":
                 return f.start in pointers or not any(proven(c.address) for c in self.engine._overlapping(f.start, 1))
@@ -699,7 +729,7 @@ class FunctionDetector:
 
         def owned_start(addr: int) -> bool:
             """Starts a claim must not run over: real functions', and the other targets real callers prove."""
-            if addr in callers and self.engine.instruction_covering(addr) is not None and proves(addr):
+            if addr in call_sites and self.engine.instruction_covering(addr) is not None and proves(addr):
                 return True
             f = self.functions.get(addr)
             return f is not None and real_start(f)
@@ -830,23 +860,22 @@ class FunctionDetector:
         def in_code_section(addr: int) -> bool:
             return any(lo <= addr < hi for lo, hi in code_ranges)
 
-        # D3D's immediates are NV2A pushbuffer words, never game addresses:
-        # `mov [edi], 0x00100A20` is "4 dwords to method 0xA20", and NFSU1's
-        # .text runs through 0x00100A20 -- two such words split sub_001009C0
-        # three ways, its switch lost its range check, and the race load
-        # crashed. The library takes no game function's address by value.
-        d3d_ranges = [(sec.virtual_addr, sec.virtual_addr + sec.virtual_size)
-                      for sec in sections if sec.name.upper() == "D3D"]
-
-        def in_d3d(addr: int) -> bool:
-            return any(lo <= addr < hi for lo, hi in d3d_ranges)
+        # Where the referencing instruction lives decides whether its
+        # immediate may name code. In the D3D section immediates are the words
+        # of GPU command streams, and those can equal a code address by
+        # chance; elsewhere they are taken at face value. A section without a
+        # name is not D3D.
+        in_command_stream_code = _union_lookup(
+            (sec.virtual_addr, sec.virtual_addr + sec.virtual_size)
+            for sec in sections
+            if (getattr(sec, "name", "") or "").upper() == "D3D")
 
         targets = set()
         for insn in self.engine.instructions.values():
             target = insn.imm_ref
             if target is None or target in self.functions:
                 continue
-            if in_d3d(insn.address):
+            if in_command_stream_code(insn.address):
                 continue
             if inside_a_function(target) or not in_code_section(target):
                 continue

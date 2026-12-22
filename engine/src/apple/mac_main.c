@@ -273,7 +273,7 @@ static int handle(const SDL_Event *e)
             apple_set_fullscreen(!s_fullscreen);
         } else if (k->scancode == SDL_SCANCODE_F && (k->mod & KMOD_GUI) && (k->mod & KMOD_ALT)) {
             nv2a_mtl_fps_overlay = !nv2a_mtl_fps_overlay;
-            fprintf(stderr, "[fps] counter %s\n", nv2a_mtl_fps_overlay ? "on" : "off");
+            fprintf(stderr, "[fps] show_frame_rate=%d\n", nv2a_mtl_fps_overlay ? 1 : 0);
         }
     }
     return -1;

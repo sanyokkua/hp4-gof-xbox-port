@@ -23,7 +23,7 @@ import pytest
 from tools.recomp.__main__ import _load_caller_pop_sites
 from tools.recomp.disasm import Instruction, Operand
 from tools.recomp.lifter import Lifter
-from tools.recomp.test_flag_sse_compare import translate
+from tools.recomp.test_flag_sse_compare import translate  # noqa: F401 (a fixture)
 from tools.recomp.test_icall_guarded_runtime import _inline_function, _macro
 
 GOF = ("52" "ff76f8" "c7460401000000" "ffd1" "8b06" "83660400" "59" "59" "8906" "c3")
@@ -53,10 +53,10 @@ def test_unlisted_site_keeps_the_rewind():
     assert _site_saved_esp(_lift_call({SITE + 2})) == "_icall_esp"     # the return address is not the site
 
 
-def test_nothing_is_inferred_from_the_code():
+def test_nothing_is_inferred_from_the_code(translate):  # noqa: F811
     # The GoF shape, a deferred add esp, and the ambiguous `push; call; pop ecx; ret`: all unlisted, all unchanged.
     for code in (GOF, "52" "52" "ffd1" "8b06" "83c408" "c3", "51" "ffd1" "59" "c3"):
-        assert _site_saved_esp(translate(bytes.fromhex(code))) == "_icall_esp"
+        assert _site_saved_esp(translate(code)) == "_icall_esp"
 
 
 def _pop_file(d, body):

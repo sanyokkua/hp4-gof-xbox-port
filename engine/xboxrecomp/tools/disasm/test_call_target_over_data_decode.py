@@ -2,7 +2,7 @@
 """A function packed right after a byte table, reached by rel32 calls from real code.
 
 The linear sweep decodes the byte table as instructions, and the last one runs into the function's first bytes.
-The call target then "splits" that decode, and _prune_data_call_targets runs before every function is known: when
+The call target then "splits" that decode, and _drop_unvouched_overlaps runs before every function is known: when
 the callers' functions are found only later (a function reached through a data table, materialised as an alias),
 the calls looked like calls from data and the function was dropped. Its callers then called a stub.
 

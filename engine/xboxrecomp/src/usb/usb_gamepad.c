@@ -428,9 +428,9 @@ int usb_gamepad_present(int pad)
 }
 
 /* Called with each report's digital-button byte before the report goes out;
- * the host's overlay (the game's host file) sets it. `dev` is the pad index. It may
+ * the host's overlay (the game's host file) sets it. `pad` is the pad index. It may
  * set or clear bits of that byte; nothing else of the report. */
-void (*usb_gamepad_report_hook)(int dev, uint8_t *digital);
+void (*usb_pad_buttons_hook)(int pad, uint8_t *buttons);
 
 int usb_gamepad_report(int pad, uint8_t *out, int max)
 {
@@ -491,8 +491,8 @@ int usb_gamepad_report(int pad, uint8_t *out, int max)
     pad_script_apply(pad, now, out);
     if (pad == 0)
         pad_cmd_apply(now, out);
-    if (usb_gamepad_report_hook)
-        usb_gamepad_report_hook(pad, &out[2]);
+    if (usb_pad_buttons_hook)
+        usb_pad_buttons_hook(pad, &out[2]);
     return USB_PAD_REPORT_LEN;
 }
 

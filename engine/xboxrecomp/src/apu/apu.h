@@ -52,8 +52,10 @@ typedef struct APUMixerVoice {
     float            volume;       /* 0.0 to 1.0 */
 } APUMixerVoice;
 
-/* APU frames processed in the last second (1500 = real time) and the frame
- * thread's busy share of it. */
+/* The frame thread's last closed measuring window (at least one second): APU frames per second (1500 = real time)
+ * and the fraction of the window it spent working. rate_sample returns both from the same window; either pointer
+ * may be NULL. */
+void  mcpx_apu_rate_sample(int *frames_per_s, float *busy);
 int   mcpx_apu_frames_per_second(void);
 float mcpx_apu_utilization(void);
 

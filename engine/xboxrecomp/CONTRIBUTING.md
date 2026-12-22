@@ -21,7 +21,7 @@ cmake -S . -B build
 cmake --build build --config Release
 ```
 
-This produces six static libraries in `build/src/*/Release/`. See the [README](README.md) for the full architecture diagram and library descriptions.
+This produces six static libraries in `build/src/*/Release/`.
 
 ### macOS
 
@@ -58,7 +58,6 @@ The repository has two halves:
 1. **Python toolchain** (`tools/`) -- parses XBE files, disassembles x86, identifies library functions, and lifts machine code to C.
 2. **C runtime libraries** (`src/`) -- six static libraries that replace Xbox hardware and kernel at link time.
 
-See the [README](README.md) for the detailed directory tree and architecture diagram.
 
 ## How to Contribute
 
@@ -182,11 +181,9 @@ it, or already stuck on it.
 
 ## Credit
 
-Contributors are listed in **[CONTRIBUTORS.md](CONTRIBUTORS.md)**, and that
-includes people who only ever filed an issue. A good bug report is a
-contribution — several of the entries there are exactly that. If you land
-something and your name doesn't appear, that's our mistake: open a PR against
-the file, or just say so on the issue.
+Contributors to xboxrecomp are listed in CONTRIBUTORS.md of the upstream
+project, https://github.com/sp00nznet/xboxrecomp, and that includes people who
+only ever filed an issue.
 
 ## License
 

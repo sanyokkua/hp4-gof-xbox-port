@@ -5,10 +5,10 @@
 # Scanned: every tracked code or script file (.c .h .m .mm .cpp .hpp .inc .swift .py .sh .cmake, CMakeLists.txt)
 # outside games/, docs/, vendored third_party/, the repo's tests of its own games (tests/test_*.py, installer/tests/:
 # their fixtures name the game) and this script, under the TARGETS below. A hit is
-#  - a title id (HP1 45410037, CoS 4541000E, HP3 4541004C, HP4 45410077, the 454D00.. family),
+#  - a title id (HP1 45410037, CoS 4541000E, HP3 4541004C, HP4 45410077, Futurama 56550008, the 454D00.. family),
 #  - a game's settings prefix (HP1_..., NFSU2_..., or lower case: hp1_..., fo1_...),
 #  - a game title word in a string ('...' or "..."),
-#  - a bare game id (hp1, hpcos, hppoa, hpgof, flatout, nfsu, ...).
+#  - a bare game id (hp1, hpcos, hppoa, hpgof, flatout, nfsu, futurama, ...).
 # Allowed: a port's project name as a credit (<id>-xbox-port) and its docs (PORTING-<id>.md); games/<id> paths.
 # KNOWN lists files that still hold another game's names (each with its reason); they must exist.
 cd "${1:-$(dirname "$0")/..}" || exit 2
@@ -25,9 +25,9 @@ if [ -n "$missing" ]; then
     echo "shared_neutral: scan targets missing:$missing"
     exit 1
 fi
-IDS='hp1|hp3|hp4|hpcos|hppoa|hpgof|flatout|flatout1|flatout2|fo1|fo2|nfsu|nfsu1|nfsu2'
-WORDS='FlatOut|Flatout|flatout|Underground|NFSU|nfsu|Harry|Potter|Sorcerer|Chamber|Prisoner|Azkaban|Goblet'
-PAT="0x454[Dd]00|0x4541(0037|000[Ee]|004[Cc]|0077)|\\b(HP[0-9]|HPCOS|HPPOA|HPGOF|NFSU[0-9]?|FO[0-9])_[A-Z]|\\b($IDS)_[a-z]"
+IDS='hp1|hp3|hp4|hpcos|hppoa|hpgof|flatout|flatout1|flatout2|fo1|fo2|nfsu|nfsu1|nfsu2|futurama'
+WORDS='FlatOut|Flatout|flatout|Underground|NFSU|nfsu|Harry|Potter|Sorcerer|Chamber|Prisoner|Azkaban|Goblet|Futurama|Bender|Fry'
+PAT="0x454[Dd]00|0x4541(0037|000[Ee]|004[Cc]|0077)|0x56550008|\\b(HP[0-9]|HPCOS|HPPOA|HPGOF|NFSU[0-9]?|FO[0-9]|FUTURAMA)_[A-Z]|\\b($IDS)_[a-z]"
 # a single quote after a letter is an apostrophe (FlatOut's), not the start of a string
 PAT="$PAT|\"[^\"]*($WORDS)[^\"]*\"|(^|[^A-Za-z0-9])'[^']*($WORDS)[^']*'|\\b($IDS)\\b"
 list=$(git ls-files -- $TARGETS | $GREP -E '\.(c|h|m|mm|cpp|hpp|inc|swift|py|sh|cmake)$|(^|/)CMakeLists\.txt$' |

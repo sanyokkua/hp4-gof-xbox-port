@@ -393,4 +393,4 @@ Once the game boots and shows something on screen, you're past the hardest part.
 - **Keep notes** — document every address, every function you identify, every patch you make
 - **Don't try to fix everything at once** — stub what you can, fix what you must
 - **The 80/20 rule applies** — 80% of functions "just work" in recompiled form. The other 20% is where you spend your time.
-- **Read the technical docs** — especially [indirect-calls.md](technical/indirect-calls.md) and [lessons-learned.md](technical/lessons-learned.md)
+- **Read the technical docs** — especially [indirect-calls.md](technical/indirect-calls.md)

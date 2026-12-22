@@ -2873,7 +2873,7 @@ static void kernel_service_irq_lines(void)
         r = kernel_raise_interrupt(v);
         if (said < 5) {
             said++;
-            fprintf(stderr, "  [KERNEL] irq %u -> ISR %s\n", v,
+            fprintf(stderr, "  [KERNEL] interrupt line %u: ISR %s\n", v,
                     r < 0 ? "not connected" : r ? "claimed it" : "declined it");
         }
     }
@@ -3179,14 +3179,13 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
     (void)unused;
     xbox_guest_pin(1);
     if (slot < 0) {
-        fprintf(stderr, "  [KERNEL] timer thread has no worker stack; "
-                        "timer DPCs will not run\n");
+        fprintf(stderr, "  [KERNEL] timer DPCs disabled: every worker slot is in use\n");
         fflush(stderr);
         return 0;
     }
     g_esp = XBOX_WORKER_STACK_TOP(slot);
-    fprintf(stderr, "  [KERNEL] timer thread on worker stack slice %d (top 0x%08X)\n",
-            slot, (unsigned)XBOX_WORKER_STACK_TOP(slot));
+    fprintf(stderr, "  [KERNEL] timer DPC thread ready: esp=0x%08X from worker slot %d\n",
+            (unsigned)g_esp, slot);
     {
         /* Its own TIB, for the same reason bridge_thread_main gives one to
          * every worker: a DPC routine with an SEH prologue reads fs:[0],
@@ -3258,8 +3257,8 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     EnterCriticalSection(&g_timer_lock);
     if (ktimer_find(g_timers, XBOX_MAX_TIMERS, timer_va)
             || ktimer_find(g_timers, XBOX_MAX_TIMERS, 0)) {
-        /* A freshly set timer starts unsignaled, like the real KeSetTimer --
-         * reset before the entry is visible to the timer thread. */
+        /* Unsignal the timer object while the timer thread cannot see the entry yet: a signal from the new
+         * period must not be the one that is cleared. */
         HANDLE ev = ke_shadow_lookup(timer_va);
         if (ev)
             ResetEvent(ev);
@@ -3269,8 +3268,8 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
     } else {
         static int dropped;
         if (dropped++ < 16)
-            fprintf(stderr, "[timer] all %d timer slots armed: timer %08X (due %lld ms) dropped\n",
-                    XBOX_MAX_TIMERS, timer_va, delay_ms);
+            fprintf(stderr, "[timer] arm rejected timer=%08X delay_ms=%lld capacity=%d\n",
+                    timer_va, delay_ms, XBOX_MAX_TIMERS);
     }
     LeaveCriticalSection(&g_timer_lock);
     g_eax = (uint32_t)was_set;
@@ -8164,7 +8163,7 @@ static void bridge_KiUnlockDispatcherDatabase(void)
 }
 
 /* --- KeGetCurrentIrql (ordinal 103, 0 args = 0 bytes)
- * Stack-based with 0 args (not the Kf* fastcall form). */
+ * No arguments, so it pops only its return address; it is not one of the fastcall Kf* exports. */
 static void bridge_KeGetCurrentIrql(void)
 {
     g_eax = xbox_CurrentIrql();

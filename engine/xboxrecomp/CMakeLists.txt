@@ -36,7 +36,7 @@ add_subdirectory(src/kernel)
 # Graphics: D3D8 → D3D11 compatibility layer
 add_subdirectory(src/d3d)
 
-option(XBOXRECOMP_METAL "Also build the Metal renderer (nv2a_metal, Apple only)" OFF)
+option(XBOXRECOMP_METAL "Enable NV2A rendering through Metal on Apple hosts" OFF)
 
 # Audio: DirectSound → software mixer compatibility
 add_subdirectory(src/audio)
@@ -54,8 +54,7 @@ add_subdirectory(src/input)
 # Shared FMV player (Media Foundation -> D3D8 texture)
 add_subdirectory(src/video)
 
-# Renderer for the pushbuffer executor: Metal (Apple only), with its own NV2A
-# shader translator (src/nv2a_metal/mtl_translate.c).
+# Metal renderer for the NV2A (macOS only).
 if(APPLE AND XBOXRECOMP_METAL)
     add_subdirectory(src/nv2a_metal)
 endif()

@@ -808,10 +808,10 @@ static void ohci_publish_done(OhciController *hc)
         if (n++ < 40) {
             uint32_t t = held;
             int i;
-            fprintf(stderr, "  [OHCI%d] done list:", hc->index);
+            fprintf(stderr, "  [OHCI%d] done queue published, newest first:", hc->index);
             for (i = 0; i < 12 && t; i++, t = rd32(t + 8) & ED_PTR_MASK)
-                fprintf(stderr, " %08X", t);
-            fprintf(stderr, "%s\n", t ? " ..." : "");
+                fprintf(stderr, " td=%08X", t);
+            fprintf(stderr, "%s\n", t ? " (list continues)" : "");
             fflush(stderr);
         }
     }
@@ -911,14 +911,14 @@ static int ohci_call_isr(OhciController *hc)
             said = 1;
             prev_context = context;
             last_word = word;
-            fprintf(stderr, "  [OHCI%d] ISR 0x%08X kinterrupt 0x%08X context 0x%08X "
-                            "[context]=0x%08X\n", hc->index, routine, kinterrupt, context, word);
+            fprintf(stderr, "  [OHCI%d] guest ISR fn=0x%08X ctx=0x%08X (first word 0x%08X), "
+                            "interrupt object 0x%08X\n", hc->index, routine, context, word, kinterrupt);
             fflush(stderr);
         }
     }
     fn = recomp_lookup(routine);
     if (!fn) {
-        fprintf(stderr, "  [OHCI%d] ISR 0x%08X has no translation\n",
+        fprintf(stderr, "  [OHCI%d] guest ISR fn=0x%08X is not in the lifted code; not called\n",
                 hc->index, routine);
         fflush(stderr);
         return -1;
@@ -929,7 +929,7 @@ static int ohci_call_isr(OhciController *hc)
      * is not starved by a controller that interrupts. */
     slot = xbox_worker_stack_alloc();
     if (slot < 0) {
-        fprintf(stderr, "  [OHCI%d] no worker stack for the ISR\n", hc->index);
+        fprintf(stderr, "  [OHCI%d] guest ISR not called: every worker slot is in use\n", hc->index);
         fflush(stderr);
         return -1;
     }
@@ -938,7 +938,7 @@ static int ohci_call_isr(OhciController *hc)
         static int prev_slice = -1;
         if (slot != prev_slice) {
             prev_slice = slot;
-            fprintf(stderr, "  [OHCI%d] ISR on worker stack slice %d (top 0x%08X)\n",
+            fprintf(stderr, "  [OHCI%d] guest ISR now uses worker slot %d (esp=0x%08X)\n",
                     hc->index, slot, (uint32_t)XBOX_WORKER_STACK_TOP(slot));
             fflush(stderr);
         }
@@ -981,10 +981,10 @@ static void ohci_raise(OhciController *hc, uint32_t source)
     if (s_trace || claimed >= 0) {
         static unsigned n;
         if (n++ < 20) {
-            fprintf(stderr, "  [OHCI%d] raised %08X -> ISR %s\n",
+            fprintf(stderr, "  [OHCI%d] interrupt status bits %08X: guest ISR %s\n",
                     hc->index, source,
-                    claimed < 0 ? "not callable" :
-                    claimed ? "claimed it" : "declined it");
+                    claimed < 0 ? "unavailable" :
+                    claimed ? "handled them" : "returned FALSE");
             fflush(stderr);
         }
     }
@@ -1195,7 +1195,7 @@ static DWORD WINAPI ohci_thread(LPVOID unused)
 
         if (hc->reg[HcHCCA / 4] != last_hcca) {
             last_hcca = hc->reg[HcHCCA / 4];
-            fprintf(stderr, "  [OHCI%d] HcHCCA = 0x%08X, HcControlHeadED = 0x%08X\n",
+            fprintf(stderr, "  [OHCI%d] guest programmed HcHCCA=0x%08X (HcControlHeadED=0x%08X)\n",
                     hc->index, last_hcca, hc->reg[HcControlHeadED / 4]);
             fflush(stderr);
         }

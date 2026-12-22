@@ -10,7 +10,7 @@
 # call sites verified to have the caller pop the arguments: a skipped call there pops only its return address;
 # {"xbe_sha1": <sha1 of the XBE they were checked against>, "sites": [...]}, refused for another XBE).
 # Environment:
-#   XBOXRECOMP_DIR  toolkit            (default: the vendored xboxrecomp/)
+#   XBOXRECOMP_DIR  overrides the bundled toolkit path (unset: xboxrecomp/)
 #   PYTHON          python with capstone<6 (default: python3)
 #   GAME_XBE        default.xbe        (default: <repo>/game/<id>/default.xbe)
 #   RECOMP_GEN_DIR  output directory   (default: <repo>/engine/gen/<id>)
@@ -18,9 +18,10 @@
 #                   (engine/tools/lift_stamp.py, <gen>/.lift_stamp) is written by a full run only, and removed here when
 #                   it is not that of these inputs and lifter switches
 #
-# The toolkit's tools/*/output/ folders hold the last game lifted (stamped in tools/disasm/output/.game); lift one
-# game at a time. Grow the seeds with python -m tools.seed_from_log and review every addition: a seed inside a
-# function splits it.
+# The toolkit's output folders (tools/disasm/output and friends) hold one game at a time, the last one lifted
+# (tools/disasm/output/.game names it): lift games one after the other, never in parallel. Seeds from a run log
+# (python -m tools.seed_from_log) grow the function list; check each before keeping it, since a seed that lands
+# inside a function splits that function in two.
 set -euo pipefail
 
 [ $# -eq 1 ] || { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit 1; }

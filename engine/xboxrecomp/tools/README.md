@@ -263,7 +263,7 @@ Once you have the generated C files:
 3. **Add recomp_types.h** from `templates/runtime/` (or use the template as reference)
 4. **Build** — MSVC compiles the generated code into a native .exe
 5. **Run** — it will crash. That's normal.
-6. **Debug iteratively** — see [docs/pipeline/06-debugging.md](../docs/pipeline/06-debugging.md)
+6. **Debug iteratively** — fix the first crash, rebuild, run again
 
 The generated code is intentionally verbose and mechanical — it's not meant to be pretty, it's meant to be correct. Each function maps 1:1 to the original Xbox binary.
 

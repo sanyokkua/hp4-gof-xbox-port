@@ -14,7 +14,7 @@
  * The names stay what they were (macros), so the runtime, the kernel bridge and
  * the hooks read and write the registers as before, `&g_esp` included: the
  * address of this thread's field. A lifted function that keeps registers in C
- * locals (translator.py, _localize_*) #undefs the names it shadows for its own
+ * locals (translator.py, _cache_*) #undefs the names it shadows for its own
  * body and #defines them back after it.
  *
  * The one header for the generated code (recomp_types.h) and the runtime

@@ -820,7 +820,7 @@ static void report_host_error(const char *op, int e, const char *path)
     static volatile LONG s_reported;
     int saved = errno;
     if (e != ENOENT && InterlockedIncrement(&s_reported) <= 64)
-        fprintf(stderr, "[file] %s failed, errno %d: %s\n", op, e, path ? path : "?");
+        fprintf(stderr, "[file] host error: op=%s path=%s errno=%d\n", op, path ? path : "(none)", e);
     errno = saved;
 }
 
