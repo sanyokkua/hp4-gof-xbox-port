@@ -121,7 +121,7 @@ static OverlayRow g_rows[] = {
    "A fresh press of Start or Back on controller 1 ends the movie and the game goes on. A press held when the movie begins does not.",
    "Changes the game. The menu's Back + Start chord never skips. The attract, character and reward movies are only skipped by a press.",
    k_cutscenes, COUNT(k_cutscenes), 0, 0, 1, "HPGOF_SKIP_CUTSCENES", k_012, cutscenes_apply, 0, 0, 0, 0, 0},
-  ROW_KEYBOARD("Arrows or WASD move and steer the menus; Enter selects, Esc goes back, P pauses. The full list is under Controls.")
+  ROW_KEYBOARD("Arrows or WASD move and steer the menus; Enter selects, Esc goes back, P is Start: it leaves the title screen and pauses. The full list is under Controls.")
 };
 
 static void hpgof_paths(OverlayPaths *out) {
@@ -130,19 +130,21 @@ static void hpgof_paths(OverlayPaths *out) {
 }
 static const OverlayGameInfo g_info = {"Harry Potter Goblet of Fire", "Xbox", OV_PAD_XBOX, hpgof_paths, 0};
 
-// Default keys by pad position. What each button does is checked in play in a later phase; until then the labels say
-// only what the game's own screens show (A selects, B goes back, Start pauses and joins a second player).
+// Default keys by pad position. The actions are the ones the game's own hint screens show for these buttons: its interface
+// script gives A to jinx, X to charm, Y to Accio, B to Magicus Extremos, R and L to accelerate and brake (docs/PORTING.md, section 7).
+// No hint, no level script and no player code uses White, Black or Back alone (Back: our Skip Cutscenes tweak). Enter is A only: with Start on it too, a
+// jinx would also open the pause menu.
 static const OverlayControl g_controls[] = {
-  {XB_A, "Select", "Space|Return|Keypad Enter", nullptr},
-  {XB_B, "Back", "Escape|Backspace", nullptr},
-  {XB_X, "Not checked yet", "Left Shift", nullptr},
-  {XB_Y, "Not checked yet", "F", nullptr},
-  {XB_WHITE, "Not checked yet", "Q", nullptr},
-  {XB_BLACK, "Not checked yet", "E", nullptr},
-  {XB_L, "Not checked yet", "Z", nullptr},
-  {XB_R, "Not checked yet", "X", nullptr},
-  {XB_START, "Pause menu; a second player joins", "P|Return|Keypad Enter", nullptr},
-  {XB_BACK, "Not checked yet", "Tab", nullptr},
+  {XB_A, "Jinx; menus: select", "Space|Return|Keypad Enter", nullptr},
+  {XB_B, "Magicus Extremos; back", "Escape|Backspace", nullptr},
+  {XB_X, "Charm; menus: info", "Left Shift", nullptr},
+  {XB_Y, "Accio; menus: cards", "F", nullptr},
+  {XB_WHITE, "No use found", "Q", nullptr},
+  {XB_BLACK, "No use found", "E", nullptr},
+  {XB_L, "Broom: brake", "Z", nullptr},
+  {XB_R, "Broom: accelerate", "X", nullptr},
+  {XB_START, "Pause; player 2 joins", "P", nullptr},
+  {XB_BACK, "Skips movies (Tweaks)", "Tab", nullptr},
   {XB_UP, "Menus", "Up", nullptr},
   {XB_DOWN, "Menus", "Down", nullptr},
   {XB_LEFT, "Menus", "Left", nullptr},

@@ -72,17 +72,18 @@ the game runs. The sticks have a small dead zone, so a pad that rests a little o
 
 | Key | Xbox controller | In the game |
 |---|---|---|
-| Arrows | D-pad and left stick | menus, walking |
-| A / D | left stick left / right | walking |
-| W / S | right / left trigger | |
-| Enter | A and Start | select, "press Start", pause |
-| Esc, Backspace | B | back |
-| Space / Left Shift | X / Y | |
-| Q / E | White / Black | |
-| Tab / P | Back / Start | pause |
+| W A S D, arrows | left stick (arrows: D-pad too) | walk, menus |
+| Space, Enter | A | jinx; select |
+| Esc, Backspace | B | Magicus Extremos (all players press it together); back |
+| Left Shift | X | charm; info in the menus |
+| F | Y | Accio; collector's cards in the menus |
+| Z / X | left / right trigger | broom: brake / accelerate |
+| P | Start | "Press START" on the title screen; pause; a second player joins |
+| Tab | Back | ends a movie when Skip Cutscenes is on |
+| Q / E | White / Black | no use found |
 | I J K L | right stick | the camera |
 
-The keys can't be changed yet. The controller's buttons are the game's own Xbox layout. A modern pad's bumpers stand in for the
+The keys can be changed in Settings > Controls. The controller's buttons are the game's own Xbox layout. A modern pad's bumpers stand in for the
 original controller's White and Black buttons: **LB is White, RB is Black** (as in xemu), the triggers are the triggers and the stick
 clicks are L3 / R3. A press shorter than one of the game's frames is still seen once.
 

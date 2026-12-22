@@ -222,3 +222,17 @@ and game copy, the method of hp1-xbox-port's PORTING 3g: rows changed live with 
 
 Found: nothing to change. GoF already tells the game a 4:3 TV unless Widescreen is on (`630ab53`); the same fix was
 missing in HP1, CoS and PoA (their Picture Fit stretched 4:3 to 16:9) and is in their repos now.
+
+## 7. What the buttons do (2026-12-22)
+
+- **Where it comes from.** `InputMaps.xim` maps 20 logical buttons (PS2 order) to the pad: 0-7 = X, B, Y, A, White, Black, L, R; 8 Back;
+  9 and 10 = L and R again; 11 Start; 12-15 = up, right, down, left. The interface script (`GOF_LVL_BASE.apt`, platform `XBX`) names
+  the icon of each action: AccioButton Y, CharmButton X, JinxButton A, SuperMagicButton B, AccelerateButton R, BrakeButton L; in
+  menus ShowInfo X, CardShop Y, Accept A, Decline B, next and previous card set R and L. The hints in the levels name the action by
+  number (1 accelerate, 2 charm, 3 stick, 4 jinx, 5 Magicus Extremos, 6 brake, 7 Accio).
+- **White, Black, Back.** No hint names them. The code asks for White and Black only together (`0x106820`) and in a class no level
+  places (`PadComboEventSender`), and for Back only in the chord R + Black + Back (`0xFE000`). The menu says "No use found".
+- **Enter** was on A and Start: in play it cast a jinx and opened the pause menu at once. It is A only now, P is Start.
+  The title screen takes Start only (four A presses left it standing), so the keyboard help names P for it
+  (`games/hpgof/tests/test_controls.py`).
+- Still to be seen in a played scene: the broom's R and L, Magicus Extremos, and that White and Black do nothing.
