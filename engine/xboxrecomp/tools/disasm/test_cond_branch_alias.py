@@ -48,9 +48,10 @@ class _Image:
 
 
 class _Engine:
-    def __init__(self, insns, returning=()):
+    def __init__(self, insns, returning=(), tails=None):
         self.instructions = {i.address: i for i in insns}
         self._returning = set(returning)
+        self._tails = dict(tails or {})
 
     def probes_as_returning_body(self, addr, max_insns=256):
         return addr in self._returning
@@ -59,16 +60,16 @@ class _Engine:
         return False
 
     def block_tail_jump(self, addr):
-        return None
+        return self._tails.get(addr)
 
 
 def _code(lo, hi, jccs, extra=()):
     return [_Insn(a, jcc=jccs.get(a)) for a in range(lo, hi, 4)] + list(extra)
 
 
-def _aliases(insns, bodies, returning=()):
+def _aliases(insns, bodies, returning=(), tails=None):
     det = FunctionDetector.__new__(FunctionDetector)
-    det.engine = _Engine(insns, returning)
+    det.engine = _Engine(insns, returning, tails)
     det.image = _Image()
     bodies = sorted(bodies)
     det.functions = {b[0]: b for b in bodies}     # stands in for Function objects: only membership is read
@@ -121,6 +122,16 @@ class CondBranchAliasTest(unittest.TestCase):
         self.assertEqual(_aliases(real, bodies, returning={0x1020}), {0x1020: 0x1040})
         obsolete = _code(0x1000, 0x1060, jccs={}, extra=[_Insn(0x1009, jcc=0x1020, size=2)])
         self.assertEqual(_aliases(obsolete, bodies, returning={0x1020}), {})
+
+
+    def test_gap_tail_jmp_target_must_be_on_the_final_decode(self):
+        # A gap block at 0x1020 (reached by A's jcc) ends in a jmp into B = 0x1040..0x1060. The landing becomes an
+        # alias too, but only where B's final decode has an instruction start.
+        bodies = [(0x1000, 0x1020), (0x1040, 0x1060)]
+        ok = _code(0x1000, 0x1060, jccs={0x1008: 0x1020})
+        self.assertEqual(_aliases(ok, bodies, tails={0x1020: 0x1048}), {0x1020: 0x1040, 0x1048: 0x1060})
+        bad = _code(0x1000, 0x1060, jccs={0x1008: 0x1020}, extra=[_Insn(0x104A, size=2)])
+        self.assertEqual(_aliases(bad, bodies, tails={0x1020: 0x104A}), {0x1020: 0x1040})
 
 
 if __name__ == "__main__":
