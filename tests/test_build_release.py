@@ -26,7 +26,7 @@ echo "${2:-$1}" >> "$CALLS"
 if [ "$2" = tools.recomp ]; then
   [ -z "${EDIT_DURING_LIFT:-}" ] || echo "edited" >> "$EDIT_DURING_LIFT"
   sleep "${LIFT_SECONDS:-0}"
-  while [ $# -gt 0 ]; do [ "$1" = --gen-dir ] && gen="$2"; shift; done
+  while [ $# -gt 0 ]; do [ "$1" = --gen-dir ] && gen="$2"; [ "$1" = --game-name ] && echo "$2" > "$CALLS.name"; shift; done
   cp "$FAKE_TPL"/recomp_types.h "$FAKE_TPL"/recomp_cpu.h "$gen"/ && echo x > "$gen/recomp_dispatch.c"
 fi
 '''
@@ -160,6 +160,24 @@ class Relift(unittest.TestCase):
         self.assertEqual(self.build()[0], 0)
         self.assertLess(time.monotonic() - t0, 5)
         self.assertFalse(os.path.exists(lock))
+
+    def test_regen_reads_lift_env_once_it_holds_the_lock(self):
+        self.build()
+        lock = os.path.join(self.gen, ".lift.lock")
+        os.mkdir(lock)
+        self.write(os.path.relpath(os.path.join(lock, "pid"), self.root), str(os.getpid()))   # a live holder
+        regen = subprocess.Popen(["/bin/bash", os.path.join(self.root, "engine/tools/regen.sh"), "g1"],
+                                 env=self.env(RECOMP_GEN_DIR=self.gen, PYTHON=os.path.join(self.root, ".venv/bin/python3")),
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)                                                        # regen waits for the lock
+        self.write("games/g1/lift.env", 'GAME_NAME="G2"\nMMIO_SECTIONS=""\n')   # the holder's last edit
+        shutil.rmtree(lock)
+        out, err = regen.communicate(timeout=60)
+        self.assertEqual(regen.returncode, 0, err)
+        with open(self.calls + ".name") as f:
+            self.assertEqual(f.read().strip(), "G2")
+        os.remove(self.calls)
+        self.assertEqual(self.build()[:2], (0, False))                         # its stamp is that lift.env's
 
     def test_make_dmg_refuses_a_stale_lift(self):
         self.build()

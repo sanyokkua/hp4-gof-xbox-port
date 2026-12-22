@@ -28,8 +28,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 GAMEDIR="$REPO/games/$ID"
 [ -f "$GAMEDIR/lift.env" ] || { echo "regen: no $GAMEDIR/lift.env" >&2; exit 1; }
-# shellcheck source=/dev/null
-. "$GAMEDIR/lift.env"
 TK="${XBOXRECOMP_DIR:-$HERE/xboxrecomp}"
 PY="${PYTHON:-python3}"
 XBE="${GAME_XBE:-$REPO/game/$ID/default.xbe}"
@@ -48,6 +46,9 @@ if [ "${LIFT_ONLY:-0}" != "1" ]; then
     rm -f "$GEN/.lift_stamp"
     STAMP="$(/usr/bin/python3 -IB "$HERE/tools/lift_stamp.py" "$ID" --xbe "$XBE")"
 fi
+# lift.env is read under the lock and after the stamp: an edit before this is in both, one after it fails the check
+# shellcheck source=/dev/null
+. "$GAMEDIR/lift.env"
 
 cd "$TK"
 if [ "${LIFT_ONLY:-0}" != "1" ]; then
