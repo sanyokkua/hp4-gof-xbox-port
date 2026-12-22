@@ -94,6 +94,7 @@ class Relift(unittest.TestCase):
                           ("engine/xboxrecomp/templates/runtime/recomp_cpu.h", None),
                           ("games/g1/hooks.c", "void sub_00013000(void) { }\n"),          # a new hook
                           ("games/g1/hooks.c", "extern void sub_00014000_gen(void);\n"),   # a new wrapper
+                          ("games/g1/icall_caller_pop.json", "[]\n"),                     # S2's per-game list
                           ("default.xbe", None)):
             self.append(rel, text or "\n# edited\n")
             self.assertEqual(self.build()[:2], (0, True), rel)

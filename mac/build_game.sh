@@ -88,11 +88,11 @@ lift_status() {
     }'
 }
 
-# GAME_NAME and MMIO_SECTIONS of the game, from the lift.env that engine/tools/regen.sh reads too.
+# GAME_NAME, MMIO_SECTIONS and SSE_FZ of the game, from the lift.env that engine/tools/regen.sh reads too.
 load_lift_env() {
   local env="$1/games/$2/lift/lift.env"
   [ -f "$env" ] || die "The kit has no lift settings for the game $2."
-  GAME_NAME="" MMIO_SECTIONS=""
+  GAME_NAME="" MMIO_SECTIONS="" SSE_FZ=0
   # shellcheck source=/dev/null
   . "$env"
   [ -n "$GAME_NAME" ] || die "The lift settings of the game $2 name no game."
@@ -137,6 +137,10 @@ translate() {
     # makes the tool report its progress. Keep this in step with regen.sh.
     LIFT_KIT="$kit"; LIFT_WORK="$work"
     local lift="$kit/games/$game/lift" analysis="$work/tk/tools/disasm/output/default_analysis.json"
+    # the per-game lift options, as engine/tools/regen.sh passes them
+    local opts=()
+    [ -f "$lift/icall_caller_pop.json" ] && opts=(--icall-caller-pop "$lift/icall_caller_pop.json")
+    [ "${SSE_FZ:-0}" = "1" ] && opts+=(--sse-fz)
     mkdir -p "$(dirname "$analysis")"
     cd "$work/tk" || die "The work folder could not be entered."
     phase "Reading the game's program" other 1 3 \
@@ -147,7 +151,7 @@ translate() {
     phase "Analysing the calling conventions" other 28 30 lift_py -m tools.abi_analysis "$xbe" &&
     phase "Translating the game's functions" recomp 30 99 \
         lift_py -m tools.recomp "$xbe" --game-name "$GAME_NAME" --all --split 250 --gen-dir "$work/gen" \
-          --exclude-manual "$lift/hooks.c" --mmio-sections "$MMIO_SECTIONS" -v ||
+          --exclude-manual "$lift/hooks.c" --mmio-sections "$MMIO_SECTIONS" ${opts[@]+"${opts[@]}"} -v ||
       die "The game's program could not be translated. Details: $(lift_lines | tail -n 2 | tr '\n' ' ')"
     { printf '%s\n' "$stamp"; lift_files "$work/gen"; } > "$work/gen/.done.tmp" && mv "$work/gen/.done.tmp" "$work/gen/.done" ||
       die "The translation could not be recorded in the work folder."

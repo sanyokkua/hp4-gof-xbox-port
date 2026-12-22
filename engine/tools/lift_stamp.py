@@ -6,7 +6,7 @@
     lift_stamp.py <game id> [--xbe <default.xbe>]             prints the stamp (two lines)
     lift_stamp.py <game id> --check <gen dir> [--xbe <xbe>]   exit 0 when <gen dir>/.lift_stamp is that stamp, else 1
 
-Line 1, "inputs <sha256>": the game's seed_functions.json and lift.env (games/<id>/), the hook declarations of its
+Line 1, "inputs <sha256>": the game's seed_functions.json, lift.env and icall_caller_pop.json if any (games/<id>/), the hook declarations of its
 hooks.c as the lifter reads them (tools/recomp/manual_scan.py: the functions it defines, wraps and names; not the
 bodies), and every file of the toolkit's tools/ (Python and the data files it reads, not tests, docs or output) and
 templates/runtime/ (the register model). The toolkit is XBOXRECOMP_DIR's, as engine/tools/regen.sh uses it, else
@@ -62,6 +62,9 @@ def stamp(game, xbe=None):
     h = hashlib.sha256()
     for name in ("seed_functions.json", "lift.env"):
         h.update(name.encode() + b"\0" + _sha_file(os.path.join(game_dir, name)).encode() + b"\n")
+    pops = os.path.join(game_dir, "icall_caller_pop.json")      # optional (regen.sh passes it when present)
+    if os.path.exists(pops):
+        h.update(b"icall_caller_pop.json\0" + _sha_file(pops).encode() + b"\n")
     h.update(b"hooks\0" + _hooks(tk, os.path.join(game_dir, "hooks.c")) + b"\n")
     for top in (os.path.join(tk, "tools"), os.path.join(tk, "templates", "runtime")):
         for path in _files(top):

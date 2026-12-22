@@ -87,6 +87,15 @@ class GameFiles(unittest.TestCase):
             kit.copy_game_files("hp1", k)
             self.assertEqual(sorted(os.listdir(os.path.join(k, "games", "hp1", "lift"))), sorted(kit.GAME_FILES))
 
+    def test_the_optional_lift_files_go_in_when_the_game_has_them(self):
+        with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory() as k:
+            src = os.path.join(repo, "games", "g")
+            os.makedirs(src)
+            for name in kit.GAME_FILES + ("icall_caller_pop.json",):
+                open(os.path.join(src, name), "w").close()
+            kit.copy_game_files("g", k, repo=repo)
+            self.assertIn("icall_caller_pop.json", os.listdir(os.path.join(k, "games", "g", "lift")))
+
     def test_a_builder_folder_called_gen_keeps_the_games_objects(self):
         cmds = ["cc -o x.o -c /b/gen/foo/recomp_0000.c",
                 'cd "/Volumes/gen/A&&B" && c++ CMakeFiles/foo_recomp.dir/Volumes/gen/r/games/foo/hooks.c.o '
