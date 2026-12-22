@@ -3706,13 +3706,15 @@ class Lifter:
             return [f"/* movd {insn.op_str} */"]
 
         # ── Arithmetic ──
-        # With sse_fz the ss forms go through MXCSR.FZ (recomp_fz_f); the sd
-        # forms are SSE2, which the Xbox CPU does not have, and stay as they were.
+        # With sse_fz the ss forms go through MXCSR.FZ and x86 NaNs
+        # (recomp_ss_*); the sd forms are SSE2, which the Xbox CPU does not
+        # have, and stay as they were.
         _SCALAR_OP = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
         if m[:3] in _SCALAR_OP and m[3:] in ("ss", "sd") and nops >= 2:
-            val = f"{_sse_read(ops[0])} {_SCALAR_OP[m[:3]]} {_sse_read(ops[1])}"
             if self.sse_fz and m.endswith("ss"):
-                val = f"recomp_fz_f({val})"
+                val = f"recomp_ss_{m[:3]}({_sse_read(ops[0])}, {_sse_read(ops[1])})"
+            else:
+                val = f"{_sse_read(ops[0])} {_SCALAR_OP[m[:3]]} {_sse_read(ops[1])}"
             return [_sse_write(ops[0], val) + f" /* {m} */"]
         if m in ("sqrtss", "sqrtsd"):
             if nops >= 2:

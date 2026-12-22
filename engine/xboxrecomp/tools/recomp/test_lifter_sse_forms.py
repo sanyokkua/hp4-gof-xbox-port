@@ -5,8 +5,10 @@ lifted C against answers taken from the Intel SDM (Vol. 2) definitions.
 - cmpps/cmpss: all eight predicates (imm8[2:0]: EQ_OQ, LT_OS, LE_OS, UNORD_Q, NEQ_UQ, NLT_US, NLE_US, ORD_Q), the
   alias spellings capstone prints (cmpnleps, cmpltss, ...) and the raw three-operand form. cmpss writes lane 0 only.
 - ldmxcsr/stmxcsr: a per-thread MXCSR word (reset value 0x1F80). For a game lifted with SSE_FZ=1, FZ (with UM masked)
-  flushes denormal results of add/sub/mul/div ss/ps to a signed zero; otherwise FZ is stored, not applied, and logged
-  once. DAZ is not on the Pentium III; rounding control and exceptions are not applied.
+  flushes tiny results of add/sub/mul/div ss/ps (tiny after rounding with an unbounded exponent) to a signed zero, and
+  those ops give x86 NaNs; otherwise FZ is stored, not applied, and logged once per process. DAZ is not on the
+  Pentium III; rounding control and exceptions are not applied.
+- NaNs from sqrt/rsqrt/rcp and the opt-in ops: a NaN source quieted, else the default QNaN 0xFFC00000.
 - movdqa/movdqu, paddw/psubw/pmulhuw/psraw on xmm (word lanes), pxor/pand/pandn/por on xmm (were a bare comment).
 - sqrtps/rsqrtps/rcpps on all four lanes (the lane-0-only form left lanes 1-3 stale). rsqrtps/rcpps follow the SDM's
   special cases (denormal source as 0.0, +-0 -> +-inf, rcp's tiny results flushed to 0.0); otherwise the exact value is
@@ -128,7 +130,7 @@ class _Program:
             test.skipTest("no C compiler")
         src = "\n".join([
             '#include "recomp_types.h"', "#include <stdio.h>",
-            "RECOMP_TLS RecompCpu g_recomp_cpu;",
+            "RECOMP_TLS RecompCpu g_recomp_cpu; int g_recomp_mxcsr_fz_warned;",
             "volatile int g_gil_contended; void recomp_preempt(void) {}",
             'void recomp_unimpl(const char *t, uint32_t va) { (void)t; printf("UNIMPL %08x\\n", va); }',
             "static uint8_t mem[0x1000]; ptrdiff_t g_xbox_mem_offset;",
@@ -254,26 +256,68 @@ class MxcsrTest(unittest.TestCase):
 FZ_MXCSR = [(0x1F80, False), (0x9F80, True), (0x9780, False), (0x1FC0, False), (0x9FC0, True)]
 P2 = lambda e: f2u(2.0 ** e)                                        # noqa: E731
 N2 = lambda e: f2u(-(2.0 ** e))                                     # noqa: E731
-FZ_CASES = [   # (a, b) pairs whose exact result is representable, so only FZ decides
+FZ_CASES = [   # (a, b) pairs; the golden answer below rounds the exact result itself
     (0x00800001, 0x00800000), (0x80800000, 0x80800001), (0x80800001, 0x80800000),  # sub: +-2^-149 (denormal)
     (P2(-70), P2(-70)), (N2(-70), P2(-70)), (P2(-126), f2u(4.0)), (N2(-126), f2u(4.0)),
     (f2u(1.5), f2u(2.0)), (P2(-126), P2(-126)), (0x00000001, P2(100)), (f2u(3.0), f2u(3.0)),
+    # Tininess is judged after rounding with an unbounded exponent (SDM Vol. 1 4.9.1.5 and 11.5.2.5: "the magnitude
+    # of the rounded result ... with unbounded exponent" below 2^-126). FLT_MIN * (1 - 2^-24) = 2^-126 - 2^-150 is
+    # exact in 24 bits, so it is tiny and FZ flushes it, though the bounded rounding gives FLT_MIN (0x00800000).
+    (0x00800000, 0x3F7FFFFF), (0x80800000, 0x3F7FFFFF),
+    # (1 + 2^-23) * (2^-126 - 2^-149) = 2^-126 (1 - 2^-46): rounds to 2^-126 even with an unbounded exponent: not
+    # tiny, kept as FLT_MIN.
+    (0x3F800001, 0x007FFFFF),
+    (P2(-100), f2u(3.0)),                                       # a quotient that is not exact in any precision
+]
+FZ_NAN_CASES = [   # only the opt-in helpers promise x86 NaNs
+    (INF, INF), (0x00000000, INF), (0x00000000, 0x00000000), (INF, NINF),
+    (0x7FC12345, f2u(1.0)), (f2u(1.0), 0xFFC54321), (0x7F812345, f2u(1.0)), (f2u(1.0), 0x7F812345),
+    (0x7FC11111, 0x7FC22222), (0x7F811111, 0x7FC22222), (0x7FC11111, 0x7F822222),
 ]
 FZ_OPS = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b, "div": lambda a, b: a / b}
 
 
+def _round24_unbounded(q):
+    """q (a nonzero Fraction) rounded to 24 significant bits, ties to even, with no exponent limit."""
+    from fractions import Fraction
+    sign, q = (-1 if q < 0 else 1), abs(q)
+    e = q.numerator.bit_length() - q.denominator.bit_length()
+    if Fraction(2) ** e > q:
+        e -= 1                                                   # now 2^e <= q < 2^(e+1)
+    unit = Fraction(2) ** (e - 23)
+    n = q / unit
+    k = n.numerator // n.denominator
+    rem = n - k
+    if rem > Fraction(1, 2) or (rem == Fraction(1, 2) and k % 2):
+        k += 1
+    return sign * k * unit
+
+
 def _fz_golden(op, ua, ub, fz):
-    # The inputs are powers of two or one ulp apart: the double result is exact, f32() is the IEEE single rounding.
-    # A denormal source is used as is (no DAZ on the Pentium III), even with bit 6 set.
-    r = f2u(f32(FZ_OPS[op](u2f(ua), u2f(ub))))
-    if fz and (r & 0x7F800000) == 0 and (r & 0x007FFFFF) != 0:
-        return r & 0x80000000
-    return r
+    """SSE add/sub/mul/div from the SDM. A denormal source is used as is (no DAZ on the Pentium III)."""
+    from fractions import Fraction
+    if is_nan_bits(ua) or is_nan_bits(ub):                       # first NaN source, quieted
+        return _quiet(ua if is_nan_bits(ua) else ub)
+    a, b = u2f(ua), u2f(ub)
+    if op == "div" and b == 0:
+        if a == 0:
+            return INDEFINITE
+        return INF if (ua ^ ub) >> 31 == 0 else NINF
+    r = FZ_OPS[op](a, b)
+    if math.isnan(r):
+        return INDEFINITE                                         # inf - inf, 0 * inf, inf / inf
+    if math.isinf(a) or math.isinf(b) or r == 0:
+        return f2u(f32(r))
+    q = FZ_OPS[op](Fraction(a), Fraction(b))
+    if fz and abs(_round24_unbounded(q)) < Fraction(2) ** -126:
+        return 0x80000000 if q < 0 else 0                          # FZ: a zero with the sign of the true result
+    return f2u(f32(float(q)))                                      # IEEE single rounding (bounded exponent)
 
 
 class FlushToZeroTest(unittest.TestCase):
-    def _rows(self, op, mxcsr, fz):
-        return [([mxcsr, a, b], [_fz_golden(op, a, b, fz)]) for a, b in FZ_CASES]
+    def _rows(self, op, mxcsr, fz, nans=True):
+        cases = FZ_CASES + (FZ_NAN_CASES if nans else [])
+        return [([mxcsr, a, b], [_fz_golden(op, a, b, fz)]) for a, b in cases]
 
     def test_recomp_and_regen_take_the_option(self):
         import sys
@@ -287,7 +331,7 @@ class FlushToZeroTest(unittest.TestCase):
 
     def test_opt_in_lift_text(self):
         self.assertEqual(_lift_fz("mulss", _reg("xmm0"), _reg("xmm1")),
-                         ["xmm0.f[0] = recomp_fz_f(xmm0.f[0] * xmm1.f[0]); /* mulss */"])
+                         ["xmm0.f[0] = recomp_ss_mul(xmm0.f[0], xmm1.f[0]); /* mulss */"])
         self.assertEqual(_lift_fz("addps", _reg("xmm0"), _reg("xmm1")), ["xmm0 = XMM_ADD_FZ(xmm0, xmm1); /* addps */"])
 
     def test_scalar_forms(self):
@@ -304,7 +348,7 @@ class FlushToZeroTest(unittest.TestCase):
         ld = _lift_fz("ldmxcsr", _mem("esi", size=4))
         for op in FZ_OPS:
             for mxcsr, fz in FZ_MXCSR:
-                for a, b in FZ_CASES:
+                for a, b in FZ_CASES + FZ_NAN_CASES:
                     lanes = [(a, b), (b, a), (a, a), (b, b)]
                     want = [_fz_golden(op, x, y, fz) for x, y in lanes]
                     p.table(ld + _lift_fz(op + "ps", _reg("xmm1"), _reg("xmm2")),
@@ -322,7 +366,7 @@ class FlushToZeroTest(unittest.TestCase):
         ld = _lift("ldmxcsr", _mem("esi", size=4))
         for op in FZ_OPS:
             p.table(ld + _lift(op + "ss", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)", "xmm1.u[0]", "xmm2.u[0]"],
-                    ["xmm1.u[0]"], self._rows(op, 0x9F80, False), pre=["esi = 0x300u;"])
+                    ["xmm1.u[0]"], self._rows(op, 0x9F80, False, nans=False), pre=["esi = 0x300u;"])
             p.table(ld + _lift(op + "ps", _reg("xmm1"), _reg("xmm2")), ["MEM32(0x300u)"] + _lanes("xmm1") +
                     _lanes("xmm2"), _lanes("xmm1"),
                     [([0x9F80, a, a, a, a, b, b, b, b], [_fz_golden(op, a, b, False)] * 4) for a, b in FZ_CASES],
@@ -339,6 +383,34 @@ class FlushToZeroTest(unittest.TestCase):
         err = p.run(self)
         self.assertEqual(err.count("title sets MXCSR.FZ; lift with SSE_FZ=1 to apply it"), 1, err)
         self.assertEqual(_lift_fz("ldmxcsr", _mem("esi", size=4)), ["recomp_ldmxcsr(MEM32(esi)); /* ldmxcsr */"])
+
+    def test_off_warning_is_once_per_process_not_per_file(self):
+        # Two lifted files each run an FZ-setting ldmxcsr: one line in all. The flag lives in the runtime
+        # (xbox_memory_layout.c), not in a static of the header inline.
+        cc = shutil.which("clang") or shutil.which("cc")
+        if not cc:
+            self.skipTest("no C compiler")
+        ld = "\n".join(_lift("ldmxcsr", _mem("esi", size=4)))
+        unit = ('#include "recomp_types.h"\nvoid f@(void) { esi = 0x300u; MEM32(0x300u) = 0x9F80u;\n' + ld + "\n}\n")
+        main = ('#include "recomp_types.h"\nRECOMP_TLS RecompCpu g_recomp_cpu; int g_recomp_mxcsr_fz_warned;\n'
+                "volatile int g_gil_contended; void recomp_preempt(void) {}\n"
+                "void recomp_unimpl(const char *t, uint32_t va) { (void)t; (void)va; }\n"
+                "static uint8_t mem[0x1000]; ptrdiff_t g_xbox_mem_offset;\nvoid f1(void); void f2(void);\n"
+                "int main(void) { g_xbox_mem_offset = (ptrdiff_t)(uintptr_t)mem; f1(); f2(); f1(); return 0; }\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            srcs = []
+            for name, text in (("a.c", unit.replace("@", "1")), ("b.c", unit.replace("@", "2")), ("m.c", main)):
+                srcs.append(os.path.join(tmp, name))
+                with open(srcs[-1], "w") as fh:
+                    fh.write(text)
+            exe = os.path.join(tmp, "t")
+            r = subprocess.run([cc, "-O1", "-w", "-DRECOMP_GENERATED_CODE", "-I", HEADER_DIR, *srcs, "-o", exe, "-lm"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+            run = subprocess.run([exe], capture_output=True, text=True)
+        self.assertEqual(run.stderr.count("title sets MXCSR.FZ"), 1, run.stderr)
+        with open(MEMORY_LAYOUT_C, encoding="utf-8") as fh:
+            self.assertIn("int g_recomp_mxcsr_fz_warned;", fh.read())
 
     def test_flush_is_per_thread_state_reset_off(self):
         # The cached FZ flag starts clear with the reset MXCSR, and stmxcsr still returns the loaded word.
@@ -456,7 +528,16 @@ class XmmBitwiseAndMovesTest(unittest.TestCase):
 
 
 ROOT_INPUTS = [f2u(4.0), f2u(2.0), f2u(0.25), 0x00000000, 0x80000000, f2u(-1.0), INF, NINF, NAN, 0x00000001,
-               0x7F7FFFFF, f2u(3.0), 0x807FFFFF, f2u(2.0 ** 126), f2u(-(2.0 ** 126)), f2u(1.5 * 2.0 ** 125)]
+               0x7F7FFFFF, f2u(3.0), 0x807FFFFF, f2u(2.0 ** 126), f2u(-(2.0 ** 126)), f2u(1.5 * 2.0 ** 125),
+               0x7F812345, 0xFFC54321, f2u(-4.0), 0x80000001]
+# NaNs, SDM Vol. 1 4.8.3.5 / Table 4-7 and 11.5.2.1: a NaN source comes back as a QNaN (an SNaN gets bit 22 set,
+# payload and sign kept); an invalid operation with no NaN source returns the default QNaN, 0xFFC00000 (the "real
+# indefinite"). The host's own default NaN (ARM: 0x7FC00000) must not leak out of these helpers.
+INDEFINITE = 0xFFC00000
+
+
+def _quiet(u):
+    return u | 0x00400000
 
 
 def _is_zero_or_subnormal(u):
@@ -465,8 +546,10 @@ def _is_zero_or_subnormal(u):
 
 def _sqrt(u):
     x = u2f(u)
-    if math.isnan(x) or x < 0:
-        return NAN
+    if is_nan_bits(u):
+        return _quiet(u)
+    if x < 0:
+        return INDEFINITE
     return f2u(f32(math.sqrt(x)))          # -0.0 -> -0.0 (math.sqrt keeps the sign of zero)
 
 
@@ -476,8 +559,8 @@ def _rcp(u):
     12-bit estimate is not modelled)."""
     x = u2f(u)
     sign = u >> 31
-    if math.isnan(x):
-        return NAN
+    if is_nan_bits(u):
+        return _quiet(u)
     if _is_zero_or_subnormal(u):
         return NINF if sign else INF
     if abs(x) >= 2.0 ** 126:                # also +-inf -> +-0
@@ -489,12 +572,12 @@ def _rsqrt(u):
     """SDM RSQRTPS: a denormal source is treated as 0.0 of its sign; +-0 -> +-inf; a negative source -> NaN;
     +inf -> +0; otherwise the exact 1/sqrt (rounded twice, as 1.0f / sqrtf: the estimate is not modelled)."""
     x = u2f(u)
-    if math.isnan(x):
-        return NAN
+    if is_nan_bits(u):
+        return _quiet(u)
     if _is_zero_or_subnormal(u):
         return NINF if u >> 31 else INF
     if x < 0:
-        return NAN
+        return INDEFINITE
     if math.isinf(x):
         return 0
     return f2u(f32(1.0 / f32(math.sqrt(x))))
@@ -506,9 +589,9 @@ class PackedRootTest(unittest.TestCase):
         for m, fn in (("sqrtps", _sqrt), ("rsqrtps", _rsqrt), ("rcpps", _rcp)):
             rows = [(ROOT_INPUTS[i:i + 4], [fn(u) for u in ROOT_INPUTS[i:i + 4]])
                     for i in range(0, len(ROOT_INPUTS), 4)]
-            p.table(_lift(m, _reg("xmm0"), _reg("xmm1")), _lanes("xmm1"), _lanes("xmm0"), rows, nan_ok=True,
+            p.table(_lift(m, _reg("xmm0"), _reg("xmm1")), _lanes("xmm1"), _lanes("xmm0"), rows, nan_ok=False,
                     pre=["xmm0 = XMM_ZERO();"])
-            p.table(_lift(m, _reg("xmm0"), _mem("ebx")), _mem_words(0x700), _lanes("xmm0"), rows, nan_ok=True,
+            p.table(_lift(m, _reg("xmm0"), _mem("ebx")), _mem_words(0x700), _lanes("xmm0"), rows, nan_ok=False,
                     pre=["ebx = 0x700u;", "xmm0 = XMM_ZERO();"])
         p.run(self)
 
@@ -519,10 +602,10 @@ class PackedRootTest(unittest.TestCase):
         for m, fn in (("rsqrtss", _rsqrt), ("rcpss", _rcp)):
             rows = [([u] + keep, [fn(u)] + keep) for u in ROOT_INPUTS]
             p.table(_lift(m, _reg("xmm0"), _reg("xmm1")), ["xmm1.u[0]", "xmm0.u[1]", "xmm0.u[2]", "xmm0.u[3]"],
-                    _lanes("xmm0"), rows, nan_ok=True, pre=["xmm0 = XMM_ZERO();"])
+                    _lanes("xmm0"), rows, nan_ok=False, pre=["xmm0 = XMM_ZERO();"])
             p.table(_lift(m, _reg("xmm0"), _mem("ebx", size=4)), ["MEM32(0x700u)", "xmm0.u[1]", "xmm0.u[2]",
                                                                     "xmm0.u[3]"],
-                    _lanes("xmm0"), rows, nan_ok=True, pre=["ebx = 0x700u;", "xmm0 = XMM_ZERO();"])
+                    _lanes("xmm0"), rows, nan_ok=False, pre=["ebx = 0x700u;", "xmm0 = XMM_ZERO();"])
         p.run(self)
 
 

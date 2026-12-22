@@ -1502,6 +1502,10 @@ uint32_t g_xbox_code_hi = 0;
  * expects before _control87, and MXCSR starts at its reset value; everything
  * else is zero (EFLAGS.DF 0: the string instructions walk forwards, the ABI's
  * resting state). */
+/* Set once a title lifted without SSE_FZ=1 loads an MXCSR with FZ set
+ * (recomp_ldmxcsr_nofz): the note is printed once per process. */
+int g_recomp_mxcsr_fz_warned;
+
 RECOMP_TLS RecompCpu g_recomp_cpu = {
     .r_fs_base = XBOX_TIB_MAIN,
     .r_fp_control_word = 0x037Fu,

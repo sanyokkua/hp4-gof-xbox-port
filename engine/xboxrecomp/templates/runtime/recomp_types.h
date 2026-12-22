@@ -683,44 +683,79 @@ static inline RecompXmm XMM_MOVE_HIGH_TO_LOW(RecompXmm a, RecompXmm b) {
     RecompXmm r; r.q[0] = b.q[1]; r.q[1] = a.q[1]; return r;
 }
 
+/* -- x86 NaNs (SDM Vol. 1 4.8.3.5, Table 4-7; 11.5.2.1) --
+ * A NaN source comes back quieted (an SNaN gets bit 22; sign and payload
+ * kept); with two NaN sources the first one wins. An invalid operation with
+ * no NaN source returns the default QNaN, "real indefinite" 0xFFC00000. The
+ * host's own default NaN (ARM: 0x7FC00000) is replaced by these. Used by the
+ * opt-in SSE helpers below and by sqrt/rsqrt/rcp; the plain helpers and the
+ * inline scalar ops keep the host's NaN. */
+static inline float recomp_f_from_bits(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static inline uint32_t recomp_bits_of_f(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static inline int recomp_is_nan_bits(uint32_t u) { return (u & 0x7FFFFFFFu) > 0x7F800000u; }
+static inline float recomp_sse_nan1(float a) {
+    uint32_t ua = recomp_bits_of_f(a);
+    return recomp_f_from_bits(recomp_is_nan_bits(ua) ? (ua | 0x00400000u) : 0xFFC00000u);
+}
+static inline float recomp_sse_nan2(float a, float b) {
+    uint32_t ua = recomp_bits_of_f(a), ub = recomp_bits_of_f(b);
+    if (recomp_is_nan_bits(ua)) return recomp_f_from_bits(ua | 0x00400000u);
+    if (recomp_is_nan_bits(ub)) return recomp_f_from_bits(ub | 0x00400000u);
+    return recomp_f_from_bits(0xFFC00000u);
+}
+
 /* -- MXCSR flush-to-zero (opt-in: recomp --sse-fz, lift.env SSE_FZ=1) --
  * SDM Vol. 1 10.2.3.3: with MXCSR.FZ (bit 15) set and underflow masked (UM,
- * bit 11), a tiny (denormal) SSE result becomes a zero with the sign of the
- * true result. g_sse_fz caches "FZ and UM" (set by ldmxcsr), so each _FZ
- * helper pays one predictable branch on that flag. A game lifted without the
- * option calls only recomp_ldmxcsr_nofz and the plain helpers: no flush, no
- * branch, the same arithmetic as before FZ existed. Applied to the SSE ops that can
- * underflow: add/sub/mul/div, scalar and packed. sqrt, rcp and rsqrt cannot
- * give a denormal result, min/max raise no underflow, and the SSE1
- * conversions are int -> float: nothing to flush there. Not the host
+ * bit 11), a tiny SSE result becomes a zero with the sign of the true result.
+ * Tiny is judged after rounding with an unbounded exponent (SDM Vol. 1
+ * 4.9.1.5, 11.5.2.5): FLT_MIN * (1 - 2^-24) is tiny although the IEEE
+ * single rounding gives FLT_MIN. Where the host result is FLT_MIN or smaller,
+ * the exact result is taken again in double (correct for + - * / of floats:
+ * 53 >= 2 * 24 + 2 bits), scaled by 2^64 out of the denormal range and
+ * rounded to 24 bits there. g_sse_fz caches "FZ and UM" (set by ldmxcsr);
+ * each helper pays one predictable branch on it (and on a NaN result). A
+ * game lifted without the option calls only recomp_ldmxcsr_nofz and the plain
+ * helpers: no flush, no branch, the same arithmetic as before FZ existed.
+ * Applied to the SSE ops that can underflow: add/sub/mul/div, scalar and
+ * packed. sqrt, rcp and rsqrt cannot give a denormal result, min/max raise no
+ * underflow, and the SSE1 conversions are int -> float. Not the host
  * FPCR.FZ: that would also flush the lifted x87 code, which MXCSR does not
  * touch. DAZ (bit 6) does not exist on the Pentium III (SDM Vol. 1 10.2.3.4,
- * 11.6.3): ignored. Rounding control and exception flags are not applied.
- * The host result (rounded with a bounded exponent) decides "denormal"; a
- * result that rounds up to FLT_MIN is kept (whether the console flushes that
- * one is not checked). */
+ * 11.6.3): ignored. Rounding control and exception flags are not applied. */
 static inline void recomp_ldmxcsr(uint32_t v) {
     g_mxcsr = v;
     g_sse_fz = (v & 0x8800u) == 0x8800u;
 }
-/* Without the option: store only, and say once (per lifted file) that the
- * title asks for FZ, so a port that needs it shows up in its log. */
+/* Without the option: store only, and say once per process (the flag is in
+ * the runtime, xbox_memory_layout.c) that the title asks for FZ, so a port
+ * that needs it shows up in its log. */
+extern int g_recomp_mxcsr_fz_warned;
 static inline void recomp_ldmxcsr_nofz(uint32_t v) {
-    static int warned;
     g_mxcsr = v;
-    if (__builtin_expect((v & 0x8000u) != 0, 0) && !__atomic_exchange_n(&warned, 1, __ATOMIC_RELAXED))
+    if (__builtin_expect((v & 0x8000u) != 0, 0)
+            && !__atomic_exchange_n(&g_recomp_mxcsr_fz_warned, 1, __ATOMIC_RELAXED))
         fprintf(stderr, "[MXCSR] 0x%04X: title sets MXCSR.FZ; lift with SSE_FZ=1 to apply it\n", v);
 }
-static inline float recomp_fz_flush(float x) {
-    uint32_t bits; memcpy(&bits, &x, 4);
-    if ((bits & 0x7F800000u) == 0) bits &= 0x80000000u;   /* denormal -> +-0 */
-    memcpy(&x, &bits, 4);
-    return x;
+/* The slow path of an opt-in op: r is the host result, exact the same op in
+ * double. */
+static inline float recomp_sse_fix(float r, double exact, float a, float b) {
+    if (r != r) return recomp_sse_nan2(a, b);
+    if (g_sse_fz && fabsf(r) <= 0x1p-126f && exact != 0.0
+            && fabsf((float)(exact * 0x1p64)) < 0x1p-62f)
+        return signbit(exact) ? -0.0f : 0.0f;
+    return r;
 }
-static inline float recomp_fz_f(float x) {
-    if (__builtin_expect(g_sse_fz != 0, 0)) return recomp_fz_flush(x);
-    return x;
-}
+#define RECOMP_SS_OP(name, OP)                                            \
+    static inline float name(float a, float b) {                          \
+        float r = a OP b;                                                 \
+        if (__builtin_expect((g_sse_fz != 0) | (r != r), 0))              \
+            r = recomp_sse_fix(r, (double)a OP (double)b, a, b);          \
+        return r;                                                         \
+    }
+RECOMP_SS_OP(recomp_ss_add, +)
+RECOMP_SS_OP(recomp_ss_sub, -)
+RECOMP_SS_OP(recomp_ss_mul, *)
+RECOMP_SS_OP(recomp_ss_div, /)
 
 /* -- packed arithmetic -- */
 
@@ -730,13 +765,17 @@ static inline float recomp_fz_f(float x) {
         for (i = 0; i < 4; ++i) { (void)a; (void)b; r.f[i] = (expr); }    \
         return r;                                                         \
     }
-/* The same, then the FZ flush of the four lanes (one branch per vector). */
-#define RECOMP_XMM_LANEWISE_FZ(name, expr)                                \
+/* The opt-in form: then FZ and x86 NaNs on the four lanes (one branch per
+ * vector, as RECOMP_SS_OP). */
+#define RECOMP_XMM_LANEWISE_FZ(name, OP)                                  \
     static inline RecompXmm name(RecompXmm a, RecompXmm b) {              \
-        RecompXmm r; int i;                                               \
-        for (i = 0; i < 4; ++i) r.f[i] = (expr);                          \
-        if (__builtin_expect(g_sse_fz != 0, 0))                           \
-            for (i = 0; i < 4; ++i) r.f[i] = recomp_fz_flush(r.f[i]);     \
+        RecompXmm r; int i, nan = 0;                                      \
+        for (i = 0; i < 4; ++i) {                                         \
+            r.f[i] = a.f[i] OP b.f[i]; nan |= r.f[i] != r.f[i]; }         \
+        if (__builtin_expect((g_sse_fz != 0) | nan, 0))                   \
+            for (i = 0; i < 4; ++i)                                       \
+                r.f[i] = recomp_sse_fix(r.f[i], (double)a.f[i] OP         \
+                                        (double)b.f[i], a.f[i], b.f[i]);  \
         return r;                                                         \
     }
 
@@ -744,10 +783,10 @@ RECOMP_XMM_LANEWISE(XMM_ADD, a.f[i] + b.f[i])
 RECOMP_XMM_LANEWISE(XMM_SUB, a.f[i] - b.f[i])
 RECOMP_XMM_LANEWISE(XMM_MUL, a.f[i] * b.f[i])
 RECOMP_XMM_LANEWISE(XMM_DIV, a.f[i] / b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_ADD_FZ, a.f[i] + b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_SUB_FZ, a.f[i] - b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_MUL_FZ, a.f[i] * b.f[i])
-RECOMP_XMM_LANEWISE_FZ(XMM_DIV_FZ, a.f[i] / b.f[i])
+RECOMP_XMM_LANEWISE_FZ(XMM_ADD_FZ, +)
+RECOMP_XMM_LANEWISE_FZ(XMM_SUB_FZ, -)
+RECOMP_XMM_LANEWISE_FZ(XMM_MUL_FZ, *)
+RECOMP_XMM_LANEWISE_FZ(XMM_DIV_FZ, /)
 /* MINPS/MAXPS return the second operand when the lanes are unordered or
  * equal -- that is the hardware's tie-break, not a C fmin/fmax. */
 RECOMP_XMM_LANEWISE(XMM_MIN, (a.f[i] < b.f[i]) ? a.f[i] : b.f[i])
@@ -807,17 +846,24 @@ static inline RecompXmm XMM_CMPSS(RecompXmm a, float b, uint32_t pred) {
  * cases: a denormal source counts as 0.0 of its sign, +-0 gives +-inf, and
  * rcpps flushes tiny results (|x| >= 2^126, FLT_MAX included) to 0.0 of the
  * operand's sign. NaN results carry the host's sign and payload. */
+static inline float recomp_sqrt_lane(float x) {
+    float r = sqrtf(x);                         /* -0 -> -0 */
+    return r != r ? recomp_sse_nan1(x) : r;     /* NaN in, or negative: x86 NaN */
+}
 static inline RecompXmm XMM_SQRT_PS(RecompXmm a) {
-    int i; for (i = 0; i < 4; ++i) a.f[i] = sqrtf(a.f[i]); return a;
+    int i; for (i = 0; i < 4; ++i) a.f[i] = recomp_sqrt_lane(a.f[i]); return a;
 }
 static inline float recomp_rsqrt_lane(float x) {
     uint32_t bits; memcpy(&bits, &x, 4);
+    if (recomp_is_nan_bits(bits)) return recomp_sse_nan1(x);   /* quieted */
     if ((bits & 0x7F800000u) == 0)              /* +-0 or denormal: +-inf */
         return (bits >> 31) ? -INFINITY : INFINITY;
-    return 1.0f / sqrtf(x);                     /* negative -> NaN, +inf -> +0 */
+    if (bits >> 31) return recomp_sse_nan1(x);  /* negative: indefinite */
+    return 1.0f / sqrtf(x);                     /* +inf -> +0 */
 }
 static inline float recomp_rcp_lane(float x) {
     uint32_t bits; memcpy(&bits, &x, 4);
+    if (recomp_is_nan_bits(bits)) return recomp_sse_nan1(x);
     if ((bits & 0x7F800000u) == 0)
         return (bits >> 31) ? -INFINITY : INFINITY;
     if (x == x && fabsf(x) >= 0x1p126f)         /* tiny result (and +-inf): +-0 */
