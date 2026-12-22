@@ -82,10 +82,13 @@ static int on_game_thread(void) { return s_game_set && pthread_equal(pthread_sel
 /* ---- GetTickCount ------------------------------------------------------------------------------------------------- */
 static int s_tick_based;
 static uint32_t s_tick_base;   /* host GetTickCount - lock ms at the first locked read */
+static void clock_probe(uint32_t host_ms);   /* HPGOF_CLOCK_PROBE, below */
 
 /* GetTickCount for a read made at return `ret` inside a helper called from `outer`; `host` is the real value. */
 uint32_t hpgof_tick_count(uint32_t ret, uint32_t outer, uint32_t host)
 {
+    if (ret == RET_MS_GTC && outer == RET_PUMP_MS)
+        clock_probe(host);
     int locked = (ret == RET_MS_GTC && outer == RET_PUMP_MS) ||
                  (ret == RET_APT_GTC && (outer == RET_APT_ATT || outer == RET_APT_UPD));
     if (!locked || !sl_lock_on() || !on_game_thread())
@@ -172,6 +175,27 @@ static void load_stats(void)
     }
 }
 
+/* ---- HPGOF_CLOCK_PROBE=1: the lock against the pump, every 2 host seconds ---------------------------------------- */
+static unsigned long s_timed, s_untimed, s_advances, s_nothing, s_pumps;
+static uint32_t s_last_host_ms;
+
+static void clock_probe(uint32_t host_ms)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HPGOF_CLOCK_PROBE");
+        on = e && *e == '1';
+    }
+    if (!on || host_ms - s_last_host_ms < 2000)
+        return;
+    s_last_host_ms = host_ms;
+    fprintf(stderr, "[clock] host %u ms: ticks %u lock %llu ms (on %d) D %llu R %llu epoch %u base %u | pumps %lu "
+            "timed %lu untimed %lu nothing-due %lu advances %lu queue %08x\n", host_ms, MEM32(TICKS),
+            (unsigned long long)sl_lock_ms(), sl_lock_on(), (unsigned long long)(mem64(PUMP_D) >> 16),
+            (unsigned long long)(mem64(PUMP_R) >> 16), MEM32(EPOCH), s_tick_base, s_pumps, s_timed, s_untimed,
+            s_nothing, s_advances, MEM32(LOAD_QUEUE));
+}
+
 /* ---- the pump ----------------------------------------------------------------------------------------------------- */
 static uint64_t s_d, s_r;
 
@@ -181,6 +205,7 @@ void hpgof_pump_enter(void)
         s_game = pthread_self();
         s_game_set = 1;
     }
+    s_pumps++;
     hpgof_sync_100hz();
     load_stats();
     s_d = mem64(PUMP_D);
@@ -196,11 +221,12 @@ void hpgof_pump_leave(void)
     uint64_t d = mem64(PUMP_D);
     if (d != s_d || mem64(PUMP_R) != s_r)
         return;
+    s_nothing++;
     uint32_t d_ms = (uint32_t)(d >> 16);
     uint64_t now = sl_lock_ms();
     int32_t ahead = (int32_t)(MEM32(EPOCH) + d_ms - s_tick_base - (uint32_t)now);   /* GetTickCount's 32-bit scale */
     if (ahead > 0)
-        sl_lock_advance_to_ms(now + (uint32_t)ahead);
+        s_advances += sl_lock_advance_to_ms(now + (uint32_t)ahead);
 }
 
 /* ---- presents ----------------------------------------------------------------------------------------------------- */
@@ -216,9 +242,9 @@ void hpgof_frame_end_leave(void)
         s_last_timed = s_in_frame;
     if (s_swapped) {
         if (s_in_frame)
-            sl_lock_swap();
+            s_timed++, sl_lock_swap();
         else
-            sl_lock_swap_untimed();
+            s_untimed++, sl_lock_swap_untimed();
     }
     s_in_frame = s_swapped = 0;
 }

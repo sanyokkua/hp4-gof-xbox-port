@@ -82,8 +82,9 @@ void sub_000FA9F0(void)
 extern void sub_000F43B2_gen(void);   /* GetTickCount */
 void sub_000F43B2(void)
 {
+    uint32_t ret = MEM32(esp), outer = MEM32(esp + 4);   /* before the body: its ret pops the return address */
     sub_000F43B2_gen();
-    eax = hpgof_tick_count(MEM32(esp), MEM32(esp + 4), eax);
+    eax = hpgof_tick_count(ret, outer, eax);
 }
 
 extern void sub_00048870_gen(void);   /* the clock pump */

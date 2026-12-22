@@ -118,5 +118,40 @@
  {
   "start": "0x0027BCEE",
   "note": "the zero/denormal path of the same C runtime x87 check; 0x27BC9D jumps to it past the 0x27BCB1 split"
+ },
+ {
+  "start": "0x001DC0C8",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x001E1D54",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x002B32C0",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x002B3CC7",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x002B7D87",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x001E1D59",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
+ },
+ {
+  "start": "0x002B7333",
+  "observed": true,
+  "note": "observed at runtime: unresolved ICALL"
  }
 ]
