@@ -179,6 +179,22 @@ static void test_period_and_state(void)
         CHECK(set(n, now.QuadPart - 10000000, 0, 0, 0) == STATUS_SUCCESS);   /* in the past: at once */
         CHECK(wait_ms(n, 0) == STATUS_SUCCESS);
     }
+    /* an absolute due time in the past with a period: fires at once, then on the grid of that due time
+     * (250 ms ago, 100 ms period: next in 50 ms, not 100) */
+    {
+        LARGE_INTEGER now;
+        long long t1, dt;
+        CHECK(create(1) == STATUS_SUCCESS);
+        s = G32(V_HANDLE);
+        xbox_KeQuerySystemTime(&now);
+        t1 = now_ms();
+        CHECK(set(s, now.QuadPart - 250 * 10000, 0, 100, 0) == STATUS_SUCCESS);
+        CHECK(wait_ms(s, 0) == STATUS_SUCCESS);
+        CHECK(wait_ms(s, 1000) == STATUS_SUCCESS);
+        dt = now_ms() - t1;
+        CHECK(dt >= 45 && dt < 95);
+        CHECK(cancel(s, 0) == STATUS_SUCCESS);
+    }
     /* an APC routine is accepted (not delivered: logged once); the timer still signals */
     CHECK(set(n, MS(5), 0x00012340u, 0, 0) == STATUS_SUCCESS);
     CHECK(wait_ms(n, 1000) == STATUS_SUCCESS);

@@ -6,6 +6,7 @@
 #include "win32_compat.h"
 
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -456,6 +457,8 @@ static void test_memory_status_keeps_no_port_reference(void)
 extern BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled);
 extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
 extern BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns);
+/* Test hook: called with no lock held each time a wait on a timer wakes from its sleep, before it re-tests. */
+extern void (*w32_test_timer_wake_hook)(void);
 
 static LONGLONG now_ms(void)
 {
@@ -686,6 +689,91 @@ static void test_timer_tick_thread(void)
     CHECK(n >= 10 && n <= 21);
 }
 
+/* A set that comes after the old due time passed, but before a waiter blocked on that due time has re-tested: the
+ * expiration belongs to the old arming, so it releases the waiter (NT), and PreviousState reports it. The hook holds
+ * the woken waiter outside the lock until the set is done, which forces that order. */
+static HANDLE     s_rearm_timer;
+static atomic_int s_rearm_in_hook, s_rearm_set_done, s_rearm_result;
+
+static void rearm_hook(void)
+{
+    int expect = 0;
+    if (!atomic_compare_exchange_strong(&s_rearm_in_hook, &expect, 1))
+        return;                                            /* only the first wake is held */
+    while (!atomic_load(&s_rearm_set_done))
+        usleep(1000);
+}
+
+static DWORD WINAPI rearm_waiter(LPVOID p)
+{
+    (void)p;
+    atomic_store(&s_rearm_result, (int)WaitForSingleObject(s_rearm_timer, 1500));
+    return 0;
+}
+
+static void rearm_case(BOOL manual)
+{
+    LARGE_INTEGER d = rel_ms(50);
+    HANDLE th;
+    int prev = -1, i;
+    s_rearm_timer = CreateWaitableTimerW(NULL, manual, NULL);
+    atomic_store(&s_rearm_in_hook, 0);
+    atomic_store(&s_rearm_set_done, 0);
+    atomic_store(&s_rearm_result, -1);
+    w32_test_timer_wake_hook = rearm_hook;
+    CHECK(SetWaitableTimer(s_rearm_timer, &d, 0, NULL, NULL, FALSE));
+    th = CreateThread(NULL, 0, rearm_waiter, NULL, 0, NULL);
+    for (i = 0; i < 2000 && !atomic_load(&s_rearm_in_hook); i++)
+        usleep(1000);                                      /* the waiter woke at the due time and is held */
+    CHECK(atomic_load(&s_rearm_in_hook));
+    d = rel_ms(5000);
+    CHECK(w32_waitable_timer_set(s_rearm_timer, &d, 0, &prev));
+    CHECK(prev == 1);                                      /* the old arming had expired */
+    atomic_store(&s_rearm_set_done, 1);
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    w32_test_timer_wake_hook = NULL;
+    CHECK(atomic_load(&s_rearm_result) == (int)WAIT_OBJECT_0);   /* released by the old expiration */
+    CHECK(WaitForSingleObject(s_rearm_timer, 0) == WAIT_TIMEOUT);  /* the new arming is not due */
+    CloseHandle(s_rearm_timer);
+}
+
+static void test_timer_rearm_releases_waiter(void)
+{
+    rearm_case(TRUE);
+    rearm_case(FALSE);
+}
+
+/* An absolute due time in the past fires at once; its period grid starts from that due time: 250 ms ago with a
+ * 100 ms period gives the next deadline 50 ms from now, not 100. */
+static void test_timer_past_absolute_period(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, FALSE, NULL);
+    LARGE_INTEGER d;
+    FILETIME ft;
+    LONGLONG t0, next;
+    GetSystemTimeAsFileTime(&ft);
+    t0 = now_ms();
+    d.QuadPart = (LONGLONG)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 250 * 10000;
+    CHECK(SetWaitableTimer(h, &d, 100, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
+    next = next_due_ms(h, t0);
+    CHECK(next >= 45 && next <= 52);
+    CloseHandle(h);
+}
+
+/* Saturation: a relative delay at the end of the range, with a period, is "never" (no wrap, no fire). */
+static void test_timer_never(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, FALSE, NULL);
+    LARGE_INTEGER d;
+    d.QuadPart = INT64_MIN;
+    CHECK(SetWaitableTimer(h, &d, 10, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(h, 30) == WAIT_TIMEOUT);
+    CHECK(timer_remaining_ms(h) > 1000LL * 3600 * 24 * 365);
+    CloseHandle(h);
+}
+
 int main(void)
 {
     test_timer_types();
@@ -694,6 +782,9 @@ int main(void)
     test_timer_missed_periods();
     test_timer_set_cancel_state();
     test_timer_tick_thread();
+    test_timer_rearm_releases_waiter();
+    test_timer_past_absolute_period();
+    test_timer_never();
     test_registry();
     test_held_fd();
     test_delete_on_close();
