@@ -145,7 +145,8 @@ void sub_002BACA9(void)
     if (hpgof_pause_pad(port, state)) {   /* pad 1's port */
         sl_pad_state(state);            /* a replay puts the recorded pad here */
         hpgof_tweaks_pad(state);        /* the movie skip sees the pad the game sees */
-    }
+    } else
+        hpgof_pad2(state);              /* nothing unless HPGOF_PAD2_STEPS is set (proof runs) */
 }
 
 /* ---- movies (tweaks.c) ---------------------------------------------------------------------------------------------

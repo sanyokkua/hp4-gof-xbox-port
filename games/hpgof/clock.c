@@ -41,10 +41,12 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "recomp_funcs.h"
 #include "common/steplock.h"
 #include "clock.h"
+#include "pad2_logic.h"
 
 /* ---- addresses ---------------------------------------------------------------------------------------------------- */
 #define EPOCH        0x00343508u   /* GetTickCount at the first read (both helpers) */
@@ -204,6 +206,9 @@ static uint64_t s_d, s_r;
  * the step lock's proof tools (step log, pad record and replay by pad reads) and the seed point (<P>_SEED). */
 static int is_loading(uint32_t st) { return (st >= 7 && st <= 10) || st == 12; }
 
+static long s_level;          /* level starts so far, as the step lock counts them */
+static uint64_t s_level_v0;   /* the lock's vblanks at the last one */
+
 static void level_watch(void)
 {
     static uint32_t last = 0xFFFFFFFFu;
@@ -214,8 +219,37 @@ static void level_watch(void)
         fprintf(stderr, "[lock] level load (state %u -> %u): a race start\n", last, st);
         sl_race_start();
         sl_race_load();
+        s_level++;
+        s_level_v0 = sl_lock_vblanks();
     }
     last = st;
+}
+
+/* HPGOF_PAD2_STEPS (pad2_logic.h; a proof tool, off unless set): controller 2 by game time. The pad itself must be there:
+ * RECOMP_PAD2_SCRIPT="0:a:1" plugs one in. Read and written on the game's thread, as pad 1's tools. */
+void hpgof_pad2(uint32_t state)
+{
+    static P2Step steps[P2_MAX];
+    static int n = -2;
+    static uint32_t packet = 0x50000000u;
+    static uint8_t last[18];
+    uint8_t *x = (uint8_t *)XBOX_PTR(state + 4), pad[18];
+
+    if (n == -2) {
+        const char *e = getenv("HPGOF_PAD2_STEPS");
+        n = e && *e ? p2_parse(e, steps) : 0;
+        if (e && *e)
+            fprintf(stderr, n < 0 ? "[pad2] HPGOF_PAD2_STEPS has an error: not used\n" : "[pad2] script with %d step(s)\n", n);
+    }
+    if (n <= 0)
+        return;
+    p2_pad(steps, n, s_level, (long)((sl_lock_vblanks() - s_level_v0) * 1001u / 60u), pad);
+    if (memcmp(pad, last, sizeof pad)) {
+        memcpy(last, pad, sizeof pad);
+        packet++;
+    }
+    memcpy(x, pad, sizeof pad);
+    MEM32(state) = packet;
 }
 
 void hpgof_pump_enter(void)
@@ -316,9 +350,12 @@ static void havok_fields(FILE *log)
 static void hpgof_step_fields(FILE *log)
 {
     uint32_t a = MEM32(RNG_A);
-    fprintf(log, "T%u rngA%08x,%08x rngD%08x c100 %u,%u", MEM32(TICKS), a ? MEM32(a) : 0, a ? MEM32(a + 4) : 0,
-            MEM32(RNG_D), MEM32(HZ100_A), MEM32(HZ100_B));
+    fprintf(log, "T%u rngA%08x,%08x c100 %u,%u", MEM32(TICKS), a ? MEM32(a) : 0, a ? MEM32(a + 4) : 0, MEM32(HZ100_A),
+            MEM32(HZ100_B));
     havok_fields(log);
+    /* Behind the first '|', where runs are not compared: only the sound library reads RNG D (four functions, 0x255690 to
+     * 0x25EA80), and it paces itself by the host's clock. A replay draws the same numbers, some a few ticks earlier or later. */
+    fprintf(log, " | rngD%08x", MEM32(RNG_D));
 }
 
 /* <P>_SEED at a level load: RNG A's two words (the seed and its complement; Park-Miller needs non-zero) and the audio
