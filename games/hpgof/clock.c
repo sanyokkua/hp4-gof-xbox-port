@@ -207,7 +207,7 @@ static uint64_t s_d, s_r;
 static int is_loading(uint32_t st) { return (st >= 7 && st <= 10) || st == 12; }
 
 static long s_level;          /* level starts so far, as the step lock counts them */
-static uint64_t s_level_v0;   /* the lock's vblanks at the last one */
+static uint32_t s_level_t0;   /* the gameplay ticks run at the last one */
 
 static void level_watch(void)
 {
@@ -220,12 +220,13 @@ static void level_watch(void)
         sl_race_start();
         sl_race_load();
         s_level++;
-        s_level_v0 = sl_lock_vblanks();
+        s_level_t0 = MEM32(TICKS);
     }
     last = st;
 }
 
-/* HPGOF_PAD2_STEPS (pad2_logic.h; a proof tool, off unless set): controller 2 by game time. The pad itself must be there:
+/* HPGOF_PAD2_STEPS (pad2_logic.h; a proof tool, off unless set): controller 2 by game time, counted in gameplay ticks of
+ * 50 ms (by vblanks a press could fall before a tick in one run and after it in the next). The pad itself must be there:
  * RECOMP_PAD2_SCRIPT="0:a:1" plugs one in. Read and written on the game's thread, as pad 1's tools. */
 void hpgof_pad2(uint32_t state)
 {
@@ -243,7 +244,7 @@ void hpgof_pad2(uint32_t state)
     }
     if (n <= 0)
         return;
-    p2_pad(steps, n, s_level, (long)((sl_lock_vblanks() - s_level_v0) * 1001u / 60u), pad);
+    p2_pad(steps, n, s_level, (long)(MEM32(TICKS) - s_level_t0) * 50, pad);
     if (memcmp(pad, last, sizeof pad)) {
         memcpy(last, pad, sizeof pad);
         packet++;
