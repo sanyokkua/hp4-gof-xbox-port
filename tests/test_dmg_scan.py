@@ -24,7 +24,9 @@ SHARED = ["bin/probe", "bin/install_steps.sh", "mac/xdvdfs.py", "mac/xbe_check.p
 READY = ["lift/seed_functions.json", "lift/hooks.c", "lift/lift.env", "lib/link.txt", "lib/cflags.txt"]
 
 
-class Scan(unittest.TestCase):
+class ScanCase(unittest.TestCase):
+    """A temporary DMG folder with a made-up kit."""
+
     def setUp(self):
         scan.failed = False
         self._tmp = tempfile.TemporaryDirectory()
@@ -53,6 +55,8 @@ class Scan(unittest.TestCase):
             fn(list(scan.dmg_files(self.top)), *args)
         return scan.failed, out.getvalue()
 
+
+class Scan(ScanCase):
     def test_a_folder_that_cannot_be_read_fails_the_scan_of_the_dmg_or_the_disc(self):
         self.kit()
         for top in (os.path.join(self.top, APP, "games"), os.path.join(self._tmp.name, "disc", "sub")):
@@ -133,10 +137,13 @@ class Scan(unittest.TestCase):
         self.put("extra/artwork/c.txt")                      # a folder name that only starts like one
         self.assertEqual(self.run_check(scan.check_names, [self.empty_disc], layout), (False, ""))
 
-    def test_hp1s_disc_layout_is_refused_through_its_game_json(self):
+    def test_the_repos_games_disc_layouts_are_refused_through_their_game_json(self):
         self.kit()
-        layout = scan.game_patterns.load(os.path.join(HERE, ".."))
-        for rel in ("extra/level.hog", "extra/resource/r.dat", "extra/cut/c.bik"):
+        layout = scan.game_patterns.load(os.path.join(HERE, ".."))   # fails when the repo has no game
+        top, data = layout
+        rels = ["extra/" + pattern.replace("*", "level") for pattern in data]
+        rels += ["extra/%s/a.bin" % name for name in top if name != "default.xbe"]
+        for rel in rels:
             scan.failed = False
             self.put(rel)
             failed, out = self.run_check(scan.check_names, [self.empty_disc], layout)

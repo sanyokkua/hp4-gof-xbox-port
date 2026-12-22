@@ -82,10 +82,16 @@ class Commands(unittest.TestCase):
 
 class GameFiles(unittest.TestCase):
     def test_game_files_go_into_the_folder_main_made_fresh(self):
-        with tempfile.TemporaryDirectory() as k:
-            kit.fresh_dir(os.path.join(k, "games", "hp1", "lift"))   # as main() does first
-            kit.copy_game_files("hp1", k)
-            self.assertEqual(sorted(os.listdir(os.path.join(k, "games", "hp1", "lift"))), sorted(kit.GAME_FILES))
+        games = os.path.join(HERE, "..", "games")
+        ids = [g for g in os.listdir(games) if os.path.isfile(os.path.join(games, g, "game.cmake"))]
+        self.assertTrue(ids)
+        for gid in ids:
+            own = [n for n in kit.GAME_FILES_OPTIONAL if os.path.exists(os.path.join(games, gid, n))]
+            with self.subTest(game=gid), tempfile.TemporaryDirectory() as k:
+                kit.fresh_dir(os.path.join(k, "games", gid, "lift"))   # as main() does first
+                kit.copy_game_files(gid, k)
+                self.assertEqual(sorted(os.listdir(os.path.join(k, "games", gid, "lift"))),
+                                 sorted(list(kit.GAME_FILES) + own))
 
     def test_the_optional_lift_files_go_in_when_the_game_has_them(self):
         with tempfile.TemporaryDirectory() as repo, tempfile.TemporaryDirectory() as k:

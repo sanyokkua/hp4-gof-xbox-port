@@ -14,7 +14,9 @@ import unittest
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
-class PublishCheck(unittest.TestCase):
+class PublishCase(unittest.TestCase):
+    """A temporary git repo with a copy of the check."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -36,6 +38,8 @@ class PublishCheck(unittest.TestCase):
                            text=True)
         return r.returncode, [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
 
+
+class PublishCheck(PublishCase):
     def test_a_clean_tree_passes(self):
         self.write("games/gx/game.json", json.dumps({"copy": ["default.xbe", "art"], "data_files": ["*.pak"]}))
         self.write("games/gx/game.cmake", "")
@@ -52,10 +56,18 @@ class PublishCheck(unittest.TestCase):
         for rel in ("art/a.tex", "notes.txt", "docs/level1.PAK"):
             self.assertTrue(any(l.endswith(": " + rel) for l in fails), (rel, fails))
 
-    def test_hp1s_disc_layout_is_still_caught(self):
-        shutil.copytree(os.path.join(REPO, "games", "hp1"), os.path.join(self.root, "games", "hp1"),
-                        ignore=shutil.ignore_patterns("*.c", "*.cpp", "*.h", "tests"))
-        rels = ("cut/intro.bik", "movies/m.xmv", "resource/r.dat", "disk.txt", "x/level.hog")
+    def test_each_of_the_repos_games_disc_layouts_is_caught(self):
+        ids = [g for g in os.listdir(os.path.join(REPO, "games"))
+               if os.path.isfile(os.path.join(REPO, "games", g, "game.json"))]
+        self.assertTrue(ids)
+        rels = []
+        for gid in ids:
+            shutil.copytree(os.path.join(REPO, "games", gid), os.path.join(self.root, "games", gid),
+                            ignore=shutil.ignore_patterns("*.c", "*.cpp", "*.h", "tests"))
+            with open(os.path.join(REPO, "games", gid, "game.json")) as f:
+                game = json.load(f)
+            rels += [name + "/a.bin" for name in game["copy"] if name != "default.xbe"]
+            rels += ["x/" + pattern.replace("*", "level") for pattern in game["data_files"]]
         for rel in rels:
             self.write(rel)
         code, fails = self.check()
