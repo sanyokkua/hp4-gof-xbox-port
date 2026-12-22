@@ -34,6 +34,10 @@ typedef struct {
     void (*step_fields)(FILE *log);  /* the step log's state fields, instead of the world/twister/car fields */
     void (*seed)(uint32_t seed);     /* <P>_SEED: the title's own reseed, instead of the MT19937 init */
     int pad_by_poll;                 /* 1: pad record/replay by the title's pad reads, not race batches */
+    int menu_by_read;                /* 1: outside a race, pad record/replay count the title's pad reads since boot, not
+                                      * GUI frames (a title whose menus do not all run the world update) */
+    int menu_by_ms;                  /* 1: outside a race, pad record/replay by the ms since the previous change (menus
+                                      * that follow host time: loads, pad polls as fast as the host) */
 } StepLockAddrs;
 
 extern const StepLockAddrs game_steplock_addrs;   /* games/<id>/ */

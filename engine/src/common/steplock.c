@@ -44,10 +44,20 @@
  *                          races, and a race starts on its own count whatever ran between (menus, movies). Reads
  *                          between a race start and its first race batch (the load, as long as the host takes) are
  *                          not counted: they keep the pad as it was.
+ *                          With StepLockAddrs menu_by_read, the first field outside a race is the count of the
+ *                          title's pad reads since boot instead of the GUI frame: menus a recording went through are
+ *                          played back read by read (a title whose menus do not all run the world update).
+ *                          With menu_by_ms, the first field is the ms since the previous change: a title whose menus
+ *                          follow host time (loads, busy pad polls) gets its menu presses back at the pacing they
+ *                          were made with, one row per read, and a race row waits for the race. With either, a race
+ *                          is over once 16 pad reads went by without a race batch. The race itself is exact (by race
+ *                          batch) either way.
  *   <P>_PAD_MS=1           <P>_PAD_STEPS counts ms of the game's time since the race loaded instead of batches (the
  *                          same input at 30 and 60 fps)
- *   <P>_PAD_RECORD=<file>  write pad 1 as the title reads it, one line each change: GUI frame, race batch, 18 bytes hex.
- *   <P>_PAD_REPLAY=<file>  play such a file back instead of the pad: by GUI frame outside a race, by race batch in one.
+ *   <P>_PAD_RECORD=<file>  write pad 1 as the title reads it, one line each change: GUI frame (or the menu key above),
+ *                          race batch, 18 bytes hex.
+ *   <P>_PAD_REPLAY=<file>  play such a file back instead of the pad: by GUI frame (or the menu key) outside a race, by
+ *                          race batch in one.
  *   <P>_STALL=<batch>:<ms> sleep that long on the host after that race batch (a deterministic hitch, for proofs).
  *   <P>_SHOT_STEPS=<b,...> with <P>_SHOT_DIR: a picture after each listed race batch.
  *   <P>_CAR_DUMP=<b>:<file> the first car's bytes (car_hash_bytes) after that batch.
@@ -463,6 +473,9 @@ static long s_race_frame = -1;
 static long s_race_no;                        /* race starts so far */
 static long s_polls = -1;                     /* pad reads since this race's first batch (pad_by_poll) */
 static int s_ticked;                          /* the level ran its first world tick (pad_by_poll) */
+static uint64_t s_reads;                      /* pad 1 reads since boot, held reads not counted (menu_by_read) */
+static uint64_t s_batch_read;                 /* s_reads at the last race batch (menu_by_read, menu_by_ms) */
+static uint64_t s_row_us, s_rec_us;           /* host time of the last pad change replayed / recorded (menu_by_ms) */
 
 long sl_race_steps(void)
 {
@@ -552,6 +565,7 @@ void sl_race_batch(uint32_t world)
     if (s_race_frame < 0)
         return;
     s_ticked = 1;
+    s_batch_read = s_reads;
     if (A->race_batch_hook)
         A->race_batch_hook();
     {
@@ -752,6 +766,7 @@ void sl_pad_state_held(uint32_t state)
 
 void sl_pad_skip_reads(long n)
 {
+    s_reads += (uint64_t)n;
     if (s_polls >= 0)
         s_polls += n;
 }
@@ -765,7 +780,10 @@ void sl_pad_state(uint32_t state)
     static uint32_t packet = 0x40000000u;
     uint8_t *x = (uint8_t *)XBOX_PTR(state + 4);
     int i, changed = 0, counted = !A->pad_by_poll || s_ticked;   /* reads while a level loads do not count */
+    int menu = A->menu_by_ms ? SL_MENU_BY_MS : A->menu_by_read ? SL_MENU_BY_READ : SL_MENU_BY_FRAME;
 
+    if (!s_held_read)
+        s_reads++;
     if (!pad_tools_on())
         return;
     if (s_held_read) {
@@ -780,14 +798,21 @@ void sl_pad_state(uint32_t state)
     if (s_play_on < 0)
         replay_load();
     if (s_play_on) {
-        /* the newest change at or before now: by race frame in a race, else by frame */
-        long at = A->pad_by_poll ? s_polls : s_race_frame;
+        /* the newest change at or before now: by race frame in a race, else by the menu key */
+        long at = A->pad_by_poll ? s_polls : sl_pad_race_at(menu, s_race_frame, s_reads, s_batch_read);
         const PadRec *nx;
+        uint64_t t_now = now_us();
+        if (!s_row_us)
+            s_row_us = t_now;                         /* the first read: the times count from here */
         while (counted && s_play_i + 1 < s_play_n &&
                ((nx = &s_play[s_play_i + 1]), A->pad_by_poll
                     ? nx->race_no < s_race_no || (nx->race_no == s_race_no && nx->race <= at)
-                    : (nx->race >= 0 && at >= 0 ? nx->race <= at : nx->frame <= s_frame)))
+                    : sl_pad_row_due(menu, nx->frame, nx->race, at, sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_row_us)))) {
             s_play_i++;
+            s_row_us = t_now;
+            if (menu == SL_MENU_BY_MS && at < 0)
+                break;                                /* one menu row per read: each is seen */
+        }
         memcpy(x, s_play[s_play_i].pad, 18);
         changed = 1;
     } else if (s_pad_n > 0 && s_race_frame >= 0) {
@@ -838,8 +863,13 @@ void sl_pad_state(uint32_t state)
         s_counted_packet = MEM32(state);
     }
     if (rec_on && counted && memcmp(x, last, 18)) {
+        uint64_t t_now = now_us();
         memcpy(last, x, 18);
-        fprintf(rec, "%llu %ld ", (unsigned long long)s_frame, A->pad_by_poll ? s_polls : s_race_frame);
+        if (!s_rec_us)
+            s_rec_us = t_now;                         /* the first change: the times count from here */
+        fprintf(rec, "%llu %ld ", (unsigned long long)sl_pad_menu_key(menu, s_frame, s_reads, t_now - s_rec_us),
+                A->pad_by_poll ? s_polls : sl_pad_race_at(menu, s_race_frame, s_reads, s_batch_read));
+        s_rec_us = t_now;
         for (i = 0; i < 18; i++)
             fprintf(rec, "%02x", x[i]);
         if (A->pad_by_poll)

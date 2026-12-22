@@ -400,6 +400,23 @@ int main(void)
         }
         CHECK(spins == 0 && extra >= 1 && extra <= 2 && close == 0);
     }
+    /* pad record/replay keys (StepLockAddrs menu_by_read / menu_by_ms): a race row by race batch, a menu row by the
+     * GUI frame, the reads since boot or the ms since the previous change */
+    CHECK(sl_pad_race_at(SL_MENU_BY_FRAME, 5, 100, 0) == 5);          /* by frame: a race lasts to the next start */
+    CHECK(sl_pad_race_at(SL_MENU_BY_READ, 5, 116, 100) == 5);         /* 16 reads without a batch: still the race */
+    CHECK(sl_pad_race_at(SL_MENU_BY_READ, 5, 117, 100) == -1);        /* 17: the menus after it */
+    CHECK(sl_pad_race_at(SL_MENU_BY_MS, 5, 117, 100) == -1);
+    CHECK(sl_pad_race_at(SL_MENU_BY_MS, -1, 0, 0) == -1);
+    CHECK(sl_pad_menu_key(SL_MENU_BY_FRAME, 7, 9, 12345) == 7);
+    CHECK(sl_pad_menu_key(SL_MENU_BY_READ, 7, 9, 12345) == 9);
+    CHECK(sl_pad_menu_key(SL_MENU_BY_MS, 7, 9, 12345) == 12);         /* whole ms, rounded down */
+    CHECK(sl_pad_row_due(SL_MENU_BY_FRAME, 10, -1, -1, 10) && !sl_pad_row_due(SL_MENU_BY_FRAME, 11, -1, -1, 10));
+    CHECK(sl_pad_row_due(SL_MENU_BY_FRAME, 99, 3, 3, 0) && !sl_pad_row_due(SL_MENU_BY_FRAME, 0, 4, 3, 99));
+    CHECK(sl_pad_row_due(SL_MENU_BY_FRAME, 10, 3, -1, 10));            /* by frame a race row's frame counts outside */
+    CHECK(sl_pad_row_due(SL_MENU_BY_READ, 50, -1, -1, 50) && !sl_pad_row_due(SL_MENU_BY_READ, 51, -1, -1, 50));
+    CHECK(sl_pad_row_due(SL_MENU_BY_MS, 20, -1, -1, 20) && !sl_pad_row_due(SL_MENU_BY_MS, 21, -1, -1, 20));
+    CHECK(!sl_pad_row_due(SL_MENU_BY_MS, 0, 0, -1, 1000));             /* by ms a race row waits for the race */
+    CHECK(sl_pad_row_due(SL_MENU_BY_MS, 5000, 0, 0, 0));               /* and in it goes by race batch */
     if (fails)
         return 1;
     printf("fo1_lock ok\n");

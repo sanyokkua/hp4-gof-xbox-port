@@ -321,4 +321,34 @@ static inline int sl_pad_row(const char *line, unsigned long long *frame, long *
     return 1;
 }
 
+/* Pad record/replay keys outside a race (StepLockAddrs menu_by_read / menu_by_ms; neither: the GUI frame). In a race
+ * a row is keyed by race batch either way. */
+enum { SL_MENU_BY_FRAME, SL_MENU_BY_READ, SL_MENU_BY_MS };
+
+/* The race batch a pad row is keyed by; -1 outside a race. Keyed by reads or ms, a race is over (its results, the
+ * menus after it, a pause) once 16 pad reads went by without a race batch: those reads are menu reads. */
+static inline long sl_pad_race_at(int menu, long race_frame, uint64_t reads, uint64_t batch_read)
+{
+    if (menu != SL_MENU_BY_FRAME && race_frame >= 0 && reads - batch_read > 16)
+        return -1;
+    return race_frame;
+}
+
+/* A menu row's key now: the GUI frame, the pad reads since boot, or the whole ms since the previous change. */
+static inline uint64_t sl_pad_menu_key(int menu, uint64_t frame, uint64_t reads, uint64_t since_us)
+{
+    return menu == SL_MENU_BY_MS ? since_us / 1000u : menu == SL_MENU_BY_READ ? reads : frame;
+}
+
+/* Whether the next row of a replay (its first and race fields) is due at this read: in a race (at, sl_pad_race_at)
+ * a race row by race batch; else by the menu key (sl_pad_menu_key), and keyed by ms a race row waits for the race. */
+static inline int sl_pad_row_due(int menu, unsigned long long row_first, long row_race, long at, uint64_t key)
+{
+    if (row_race >= 0 && at >= 0)
+        return row_race <= at;
+    if (menu == SL_MENU_BY_MS)
+        return row_race < 0 && key >= row_first;
+    return row_first <= key;
+}
+
 #endif
