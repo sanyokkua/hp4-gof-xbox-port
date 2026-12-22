@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include "recomp_funcs.h"
 #include "xdk/xdk_hooks.h"
+#include "common/steplock.h"
+#include "clock.h"
 
 /* ---- XDK library (bodies in engine/src/xdk) ----------------------------------------------------------------------
  * The title is built with XDK 5849, the version the bodies were written for. Each address was found with
@@ -73,3 +75,39 @@ void sub_000FA9F0(void)
     eax = 0;
     esp += 12;
 }
+
+/* ---- the step lock (clock.c, engine/src/common/steplock.c) -------------------------------------------------------
+ * GetTickCount is the first instruction of both millisecond helpers (0x486F0, 0x486C0), so [esp] is the helper and
+ * [esp + 4] its caller: clock.c answers lock time for the pump and the Apt UI only. */
+extern void sub_000F43B2_gen(void);   /* GetTickCount */
+void sub_000F43B2(void)
+{
+    sub_000F43B2_gen();
+    eax = hpgof_tick_count(MEM32(esp), MEM32(esp + 4), eax);
+}
+
+extern void sub_00048870_gen(void);   /* the clock pump */
+void sub_00048870(void) { hpgof_pump_enter(); sub_00048870_gen(); hpgof_pump_leave(); }
+
+extern void sub_000A7980_gen(void);   /* the frame end (draw end, present) */
+void sub_000A7980(void) { hpgof_frame_end_enter(MEM32(esp)); sub_000A7980_gen(); hpgof_frame_end_leave(); }
+
+extern void sub_00297DF0_gen(void);   /* D3D Swap */
+void sub_00297DF0(void) { hpgof_swap(); sub_00297DF0_gen(); }
+
+extern void sub_000F7E66_gen(void);   /* XAPI WaitForSingleObject */
+void sub_000F7E66(void) { if (!hpgof_park_timer_thread(MEM32(esp))) sub_000F7E66_gen(); }
+
+extern void sub_001D4D95_gen(void);   /* the owner thread's service pump */
+void sub_001D4D95(void) { hpgof_service_pump(MEM32(esp)); sub_001D4D95_gen(); }
+
+extern void sub_001D4E1C_gen(void);   /* 100 Hz counter A getter */
+void sub_001D4E1C(void) { hpgof_sync_100hz(); sub_001D4E1C_gen(); }
+
+/* AudioSequencer TSC reads (reset, accumulate and test the end, pause/resume) */
+extern void sub_00048C80_gen(void);
+extern void sub_00048FF0_gen(void);
+extern void sub_00049060_gen(void);
+void sub_00048C80(void) { sl_lock_tsc_call(sub_00048C80_gen); }
+void sub_00048FF0(void) { sl_lock_tsc_call(sub_00048FF0_gen); }
+void sub_00049060(void) { sl_lock_tsc_call(sub_00049060_gen); }

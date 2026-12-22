@@ -4,9 +4,7 @@
  * clock.c -- the step lock's hooks for Harry Potter and the Goblet of Fire (engine/src/common/steplock.c, the shared
  * virtual millisecond clock).
  *
- * DRAFT (2026-12-22): written against the S5 API before it landed; not in game.cmake and not built. The overrides at
- * the end move into hooks.c with the series (the lifter takes overrides from hooks.c only), and game.c's pass-through
- * game_steplock_vblank/flip/on go (steplock.c has them).
+ * The overrides that call these are in hooks.c (the lifter takes overrides from hooks.c only).
  *
  * How the title keeps time (static analysis, notes R1 and the S5 fact sheet):
  * - The main loop 0x13D91 calls 0x9AB30 forever with no sleep and no vblank wait: the loader steps (0xCDB00), then the
@@ -26,7 +24,11 @@
  *   threads pace themselves. Both helpers share the epoch, so lock time is answered on the host's scale:
  *   s_tick_base + sl_lock_ms(), with s_tick_base taken from the host at the first locked read.
  * - A pass with no tick and no render presents nothing, so time would never move again (the pump spins: notes S5
- *   section 3). After such a pass the lock advances to D, the moment the console's spin would have ended.
+ *   section 3). After such a pass the lock advances to D, the moment the console's spin would have ended, and the
+ *   host sleeps until then. Not while a load is queued ([0x422634], the loader 0xCDB00 runs up to 4 steps a pass):
+ *   on the console the spin gives the loader thousands of passes per tick, so the passes spin here too and the load
+ *   runs at the host's pace; lock time then waits for the load (loading screen presents are untimed), and the ticks
+ *   go on when the queue is empty.
  * - The 100 Hz counters [0x438BA8] (movie clock, EA audio ms, pad time stamps) and [0x438BAC] (the owner-thread
  *   service table) follow the lock: floor(t * 100) from their value at the take-over. The timer thread 0x1D4B8B that
  *   adds 1 to each every 10 ms is parked in its wait while the lock is on (its callback slots are never written).
@@ -48,6 +50,7 @@
 #define EPOCH_SET    0x0034350Cu   /* byte: the epoch is set */
 #define PUMP_D       0x00343558u   /* tick deadline D, 48.16 ms (low word, high word) */
 #define PUMP_R       0x00343550u   /* render time R, 48.16 ms */
+#define LOAD_QUEUE   0x00422634u   /* the loader's queue head (0 = nothing to load) */
 #define TICKS        0x0037C618u   /* gameplay ticks run */
 #define HZ100_A      0x00438BA8u   /* 100 Hz counter A (getter 0x1D4E1C) */
 #define HZ100_B      0x00438BACu   /* 100 Hz counter B (service table due times) */
@@ -86,10 +89,10 @@ uint32_t hpgof_tick_count(uint32_t ret, uint32_t outer, uint32_t host)
     if (!locked || !sl_lock_on() || !on_game_thread())
         return host;
     if (!s_tick_based) {
-        s_tick_base = host - sl_lock_ms();
+        s_tick_base = host - (uint32_t)sl_lock_ms();
         s_tick_based = 1;
     }
-    return s_tick_base + sl_lock_ms();
+    return s_tick_base + (uint32_t)sl_lock_ms();
 }
 
 /* ---- the 100 Hz counters ------------------------------------------------------------------------------------------ */
@@ -100,7 +103,7 @@ void hpgof_sync_100hz(void)
 {
     if (!sl_lock_on() || (!s_hz_based && !on_game_thread()))   /* the take-over is on the game thread */
         return;
-    uint32_t t = sl_lock_ticks(100);
+    uint32_t t = (uint32_t)sl_lock_ticks(100);
     if (!s_hz_based) {
         s_a0 = MEM32(HZ100_A) - t;
         s_b0 = MEM32(HZ100_B) - t;
@@ -151,15 +154,16 @@ void hpgof_pump_enter(void)
  * milliseconds after the epoch on the host's GetTickCount scale (the epoch is a GetTickCount value). */
 void hpgof_pump_leave(void)
 {
-    if (!sl_lock_on() || !s_tick_based || !MEM8(EPOCH_SET))
+    if (!sl_lock_on() || !s_tick_based || !MEM8(EPOCH_SET) || MEM32(LOAD_QUEUE))
         return;
     uint64_t d = mem64(PUMP_D);
     if (d != s_d || mem64(PUMP_R) != s_r)
         return;
     uint32_t d_ms = (uint32_t)(d >> 16);
-    uint32_t target = MEM32(EPOCH) + d_ms - s_tick_base;   /* lock ms; wraps like GetTickCount */
-    if ((int32_t)(target - sl_lock_ms()) > 0)
-        sl_lock_advance_to_ms(target);
+    uint64_t now = sl_lock_ms();
+    int32_t ahead = (int32_t)(MEM32(EPOCH) + d_ms - s_tick_base - (uint32_t)now);   /* GetTickCount's 32-bit scale */
+    if (ahead > 0)
+        sl_lock_advance_to_ms(now + (uint32_t)ahead);
 }
 
 /* ---- presents ----------------------------------------------------------------------------------------------------- */
@@ -193,37 +197,3 @@ const StepLockAddrs game_steplock_addrs = {
     .locked_rate = 61, .swap_frames = 1, .pace_ntsc = 1, .pad_by_poll = 1,
     .step_fields = hpgof_step_fields,
 };
-
-/* ==== overrides: move into hooks.c with the series ===================================================================
-
-extern void sub_000F43B2_gen(void);   // GetTickCount
-void sub_000F43B2(void)
-{
-    sub_000F43B2_gen();
-    eax = hpgof_tick_count(MEM32(esp), MEM32(esp + 4), eax);
-}
-
-extern void sub_00048870_gen(void);   // the clock pump
-void sub_00048870(void) { hpgof_pump_enter(); sub_00048870_gen(); hpgof_pump_leave(); }
-
-extern void sub_000A7980_gen(void);   // the frame end (draw end, present)
-void sub_000A7980(void) { hpgof_frame_end_enter(MEM32(esp)); sub_000A7980_gen(); hpgof_frame_end_leave(); }
-
-extern void sub_00297DF0_gen(void);   // D3D Swap
-void sub_00297DF0(void) { hpgof_swap(); sub_00297DF0_gen(); }
-
-extern void sub_000F7E66_gen(void);   // XAPI WaitForSingleObject
-void sub_000F7E66(void) { if (!hpgof_park_timer_thread(MEM32(esp))) sub_000F7E66_gen(); }
-
-extern void sub_001D4D95_gen(void);   // the owner thread's service pump
-void sub_001D4D95(void) { hpgof_service_pump(MEM32(esp)); sub_001D4D95_gen(); }
-
-extern void sub_001D4E1C_gen(void);   // 100 Hz counter A getter
-void sub_001D4E1C(void) { hpgof_sync_100hz(); sub_001D4E1C_gen(); }
-
-extern void sub_00048C80_gen(void), sub_00048FF0_gen(void), sub_00049060_gen(void);   // AudioSequencer TSC
-void sub_00048C80(void) { sl_lock_tsc_call(sub_00048C80_gen); }
-void sub_00048FF0(void) { sl_lock_tsc_call(sub_00048FF0_gen); }
-void sub_00049060(void) { sl_lock_tsc_call(sub_00049060_gen); }
-
-==================================================================================================================== */
