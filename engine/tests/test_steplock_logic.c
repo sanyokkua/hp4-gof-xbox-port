@@ -428,6 +428,6 @@ int main(void)
     CHECK(sl_pad_row_due(SL_MENU_BY_READ, 5, -1, -1, 9, 1));           /* by reads every due row in one read */
     if (fails)
         return 1;
-    printf("fo1_lock ok\n");
+    printf("steplock_logic ok\n");
     return 0;
 }

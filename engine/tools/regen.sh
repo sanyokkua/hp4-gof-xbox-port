@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Regenerate one game's lifted C from its XBE: disasm -> func_id -> abi -> recomp.
 #
-#   engine/tools/regen.sh <game id>        e.g. flatout
+#   engine/tools/regen.sh <game id>        (a folder games/<id>/)
 #
 # Inputs (games/<id>/): seed_functions.json (entry points the static pass cannot see), hooks.c (the one file of
 # overrides the lifter scans), lift.env (GAME_NAME, MMIO_SECTIONS, optional SSE_FZ=1: apply MXCSR.FZ to the SSE

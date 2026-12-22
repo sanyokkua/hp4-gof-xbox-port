@@ -1977,7 +1977,7 @@ static uint64_t golden_mix(uint64_t h, const XlText *t)
 }
 
 /* Digests recorded at commit e6de144 (before the fixed-function lighting, texgen and projective-q work). The pixel
- * digest was recorded again (fix/hp1-water) for two intended text changes: the bump-environment modes (6, 7 on stages
+ * digest was recorded again (the water fix branch) for two intended text changes: the bump-environment modes (6, 7 on stages
  * 1..3) and PROJECT3D (2) dividing by q like PROJECT2D. */
 #define GOLDEN_VERTEX 0x11F4825D95A691C0ull
 #define GOLDEN_PIXEL 0x9ABA96DB44B7C74Aull

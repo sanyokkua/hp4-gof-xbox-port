@@ -2,6 +2,7 @@
   "schema": 2,
   "title": "Harry Potter Goblet of Fire", "prefix": "HPGOF", "platform": "Xbox",
   "version": "0.2.0", "bundle_id": "io.github.sanyokkua.hpgof.installer",
+  "source": "https://github.com/sanyokkua/hp4-gof-xbox-port",
   "accepts": { "extensions": ["iso", "xiso", "bin", "cue"], "folders": true },
   "probe": "kit/bin/probe", "install": "kit/bin/install_steps.sh",
   "steps": [

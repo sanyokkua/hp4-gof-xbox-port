@@ -64,7 +64,7 @@ echo "$VERSION" > "$KIT/VERSION"
 cp -R LICENSES/. "$KIT/licenses/"
 cp -R build/deps/share/licenses/. "$KIT/licenses/"
 cp LICENSE NOTICE THIRD_PARTY_NOTICES.md "$KIT/"
-echo "$NAME for Mac $VERSION ($(git rev-parse --short HEAD)): the source of everything in this kit is https://github.com/sanyokkua/hp1-xbox-port/tree/v$VERSION plus the upstream projects listed in NOTICE." > "$KIT/SOURCE.txt"
+echo "$NAME for Mac $VERSION ($(git rev-parse --short HEAD)): the source of everything in this kit is $(json installer/installer.json source)/tree/v$VERSION plus the upstream projects listed in NOTICE." > "$KIT/SOURCE.txt"
 
 # the installer app: built here with the Command Line Tools' Swift, signed ad hoc. The script changes into installer/,
 # so every path is given absolute.

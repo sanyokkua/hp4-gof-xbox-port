@@ -1514,7 +1514,7 @@ static int lit_color(uint32_t index, float out[4])
      * what the hardware does.
      * ponytail: per vertex, not per face; exact for flat ground, a vertex on
      * a silhouette may pick the other side. */
-    {   /* hppoa (xemu audit finding 3): the NV2A has no such flip (xemu vsh-ff.c lights the stored normal);
+    {   /* hppoa-xbox-port (xemu audit finding 3): the NV2A has no such flip (xemu vsh-ff.c lights the stored normal);
          * on closed meshes it lit silhouette vertices facing away from the camera as if they faced it.
          * RECOMP_FF_FLIP_NORMALS=1 keeps the flip (X-Men Legends' streets); default here: off. */
         static int flip = -1;
@@ -2309,7 +2309,7 @@ static void send_raw(void)
     /* The attributes the backend cannot read in place: all of them without direct arrays, else the
      * present ones it does not read (packed normals). Only those are converted, vertex by vertex:
      * testing 16 attributes per vertex cost ~8M iterations a frame in a level of 600 draws of ~800
-     * vertices each (hpcos Mulpeppers, 2026-12-20). */
+     * vertices each (hpcos-xbox-port: Mulpeppers, 2026-12-20). */
     {
         uint16_t need = direct ? (uint16_t)(present & ~direct) : (uint16_t)0xFFFFu;
         for (i = 0; need && i < n; i++) {

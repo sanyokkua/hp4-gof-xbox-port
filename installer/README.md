@@ -43,6 +43,8 @@ work). The app shows the screens, keeps the manifest, and rolls back exactly wha
    are expanded in the target paths. A target the game cannot move gets `"changeable": false` and a `"why"` line.
    `probe` and `install` are paths inside the app's `Resources/`, normally `kit/bin/probe` and
    `kit/bin/install_steps.sh`.
+   `source` (this repo's URL, an addition read by the port's `tools/make_dmg.sh` for the kit's SOURCE.txt) is ignored
+   by the app.
 2. Copy `probe.example.py` to `kit/bin/probe` and fill every `TODO(port)`: expected files, the main executable and its
    SHA-1, other known editions, reading the disc image. It prints one JSON object (spec 2.3) and never writes.
 3. Copy `install_steps.example.sh` to `kit/bin/install_steps.sh` and fill every `TODO(port)`: one function per step,
