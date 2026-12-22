@@ -132,8 +132,8 @@ static const OverlayGameInfo g_info = {"Harry Potter Goblet of Fire", "Xbox", OV
 
 // Default keys by pad position. The actions are the ones the game's own hint screens show for these buttons: its interface
 // script gives A to jinx, X to charm, Y to Accio, B to Magicus Extremos, R and L to accelerate and brake (docs/PORTING.md, section 7).
-// No hint, no level script and no player code uses White, Black or Back alone (Back: our Skip Cutscenes tweak). Enter is A only: with Start on it too, a
-// jinx would also open the pause menu.
+// No hint, no level script and no player code uses White, Black or Back alone (Back: our Skip Cutscenes tweak).
+// Enter is A only: with Start on it too, a jinx would also open the pause menu.
 static const OverlayControl g_controls[] = {
   {XB_A, "Jinx; menus: select", "Space|Return|Keypad Enter", nullptr},
   {XB_B, "Magicus Extremos; back", "Escape|Backspace", nullptr},

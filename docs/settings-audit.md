@@ -18,8 +18,8 @@ Audit of 2026-12-22 on an Apple M1-series MacBook Pro, macOS 27, branch `migrate
 - **Step log** (`HPGOF_STEP_LOG`): one line per Havok world step (20 a second): game tick, RNG A, RNG D, the 100 Hz
   counters, island and body counts, a hash over every body's position and velocities, and three bodies' addresses and
   positions. Runs are compared over the campsite (the last level start) with RNG D and the 100 Hz counters left out:
-  - RNG D (the audio LCG) is drawn by the audio thread at host-timed moments; in the campsite its value differs
-    between two runs from step 241 on while every body stays identical;
+  - RNG D (the audio LCG) is drawn only inside the sound library, which paces itself by the host's clock. Three runs of one
+    recording drew the same numbers in the same order, up to 25 draws earlier or later, with every body identical;
   - the 100 Hz counters follow the lock (5 a step) from a start the front end leaves 1-3 apart; seeded runs move them
     to a round count at each level load.
 - **Pictures at fixed steps:** `HPGOF_SHOT_STEPS=300,400,800` with `RECOMP_SHOT_PRESENTED=1` (the window's drawable
