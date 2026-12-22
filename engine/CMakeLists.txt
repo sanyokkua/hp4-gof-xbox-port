@@ -179,6 +179,11 @@ add_executable(test_kernel_parts tests/test_kernel_parts.c ${XBOXRECOMP_DIR}/src
 target_include_directories(test_kernel_parts PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
 target_link_libraries(test_kernel_parts PRIVATE platform)
 add_test(NAME kernel_parts COMMAND test_kernel_parts)
+# The Nt timer exports through the kernel bridge (NtCreateTimer, NtSetTimerEx, NtCancelTimer, a wait on the timer).
+add_executable(test_kernel_timer tests/test_kernel_timer.c)
+target_include_directories(test_kernel_timer PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_kernel_timer PRIVATE xboxrecomp)
+add_test(NAME kernel_timer COMMAND test_kernel_timer)
 # The NV2A -> MSL translator, run on the GPU (skips itself without a Metal device).
 add_executable(test_mtl_translate tests/test_mtl_translate.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
 target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)

@@ -8253,21 +8253,32 @@ static void bridge_MmDbgWriteCheck(void)
  * ═══════════════════════════════════════════════════════════════════════════
  */
 
-/* --- NtCancelTimer (ordinal 185, 2 args = 8 bytes)
- * NTSTATUS NtCancelTimer(HANDLE TimerHandle);
- * Resolves the handle token (the pair created by NtCreateTimer) and cancels
- * the waitable timer. (No xbox_NtCancelTimer() exists in kernel.h; done
- * inline with the Win32 API.) */
+/* --- Nt timers (NtCreateTimer 194, NtSetTimerEx 229, NtCancelTimer 185)
+ * A timer handle is a win32_compat waitable timer behind a handle token, like
+ * NtCreateEvent's; the Nt waits take it as any other handle. The NT semantics
+ * (type, due time, period, signal state) live in win32_compat.c
+ * (w32_waitable_timer_*); these bridges unpack the guest arguments. Timer
+ * APCs are not delivered: no guest APC is queued on alertable waits here
+ * (NtQueueApcThread, KeInsertQueueApc are stubs). */
+extern BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled);
+extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
+
+/* NTSTATUS NtCancelTimer(HANDLE TimerHandle, PBOOLEAN CurrentState OPTIONAL);
+ * Disarms the timer; its signal state stays and goes to CurrentState. */
 static void bridge_NtCancelTimer(void)
 {
-    HANDLE h = bridge_resolve_handle(STACK_ARG(0));
-    (void)STACK_ARG(1);
+    HANDLE   h        = bridge_resolve_handle(STACK_ARG(0));
+    uint32_t state_va = STACK_ARG(1);
+    int      state    = 0;
 
-    if (h)
-        CancelWaitableTimer(h);
-    g_eax = 0;  /* STATUS_SUCCESS */
+    if (!w32_waitable_timer_cancel(h, &state)) {
+        g_eax = STATUS_INVALID_HANDLE;
+        return;
+    }
+    if (state_va)
+        BRIDGE_MEM8(state_va) = (uint8_t)state;
+    g_eax = STATUS_SUCCESS;
 }
-
 /* --- NtCreateIoCompletion (ordinal 191, 4 args = 16 bytes) --- */
 static void bridge_NtCreateIoCompletion(void)
 {
@@ -8281,16 +8292,21 @@ static void bridge_NtCreateIoCompletion(void)
 /* --- NtCreateTimer (ordinal 194, 3 args = 12 bytes)
  * NTSTATUS NtCreateTimer(PHANDLE TimerHandle, POBJECT_ATTRIBUTES
  *                        ObjectAttributes, TIMER_TYPE TimerType);
- * Creates a manual-reset waitable timer and hands its token out through the
- * handle table, matching the NtCreateEvent/NtCreateMutant pattern. */
+ * NotificationTimer (0) is manual-reset: it stays signalled until set again.
+ * SynchronizationTimer (1) is auto-reset: the wait it satisfies resets it.
+ * XAPI's CreateWaitableTimer passes 1 for bManualReset == FALSE. Named timers
+ * (ObjectAttributes) are not looked up: each call makes a new timer. */
 static void bridge_NtCreateTimer(void)
 {
+    uint32_t type = STACK_ARG(2);
     HANDLE h;
 
     (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-
-    h = CreateWaitableTimerW(NULL, TRUE, NULL);
+    if (type > 1) {
+        g_eax = STATUS_INVALID_PARAMETER;
+        return;
+    }
+    h = CreateWaitableTimerW(NULL, type == 0, NULL);
     if (!h) {
         fprintf(stderr, "  [KERNEL] NtCreateTimer: CreateWaitableTimerW failed (error %u)\n",
                 GetLastError());
@@ -8299,7 +8315,7 @@ static void bridge_NtCreateTimer(void)
     }
     if (STACK_ARG(0))
         bridge_write_handle(STACK_ARG(0), h);
-    g_eax = 0;  /* STATUS_SUCCESS */
+    g_eax = STATUS_SUCCESS;
 }
 
 /* --- NtOpenDirectoryObject (ordinal 201, 3 args = 12 bytes) --- */
@@ -8449,18 +8465,44 @@ static void bridge_NtSetIoCompletion(void)
     g_eax = 0;
 }
 
-/* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes) --- */
+/* --- NtSetTimerEx (ordinal 229, 8 args = 32 bytes)
+ * NTSTATUS NtSetTimerEx(HANDLE TimerHandle, PLARGE_INTEGER DueTime,
+ *                       PTIMER_APC_ROUTINE TimerApcRoutine, KPROCESSOR_MODE ApcMode,
+ *                       PVOID TimerContext, BOOLEAN WakeTimer, LONG Period,
+ *                       PBOOLEAN PreviousState OPTIONAL);
+ * DueTime in 100 ns units, negative relative, positive absolute (system time);
+ * Period in ms, 0 for one-shot. Replaces any pending due time and resets the
+ * signal; PreviousState gets the signal state before the call. WakeTimer has
+ * nothing to wake on this host. */
 static void bridge_NtSetTimerEx(void)
 {
-    (void)STACK_ARG(0);
-    (void)STACK_ARG(1);
-    (void)STACK_ARG(2);
-    (void)STACK_ARG(3);
-    (void)STACK_ARG(4);
-    (void)STACK_ARG(5);
-    (void)STACK_ARG(6);
-    (void)STACK_ARG(7);
-    g_eax = 0;
+    HANDLE   h       = bridge_resolve_handle(STACK_ARG(0));
+    uint32_t due_va  = STACK_ARG(1);
+    uint32_t apc     = STACK_ARG(2);
+    int32_t  period  = (int32_t)STACK_ARG(6);
+    uint32_t prev_va = STACK_ARG(7);
+    LARGE_INTEGER due;
+    int prev = 0;
+
+    (void)STACK_ARG(3); (void)STACK_ARG(4); (void)STACK_ARG(5);
+    if (!due_va || period < 0) {
+        g_eax = STATUS_INVALID_PARAMETER;
+        return;
+    }
+    due.QuadPart = (LONGLONG)((uint64_t)BRIDGE_MEM32(due_va) | ((uint64_t)BRIDGE_MEM32(due_va + 4) << 32));
+    if (!w32_waitable_timer_set(h, &due, period, &prev)) {
+        g_eax = STATUS_INVALID_HANDLE;
+        return;
+    }
+    if (apc) {
+        static int logged;
+        if (!logged++)
+            fprintf(stderr, "  [KERNEL] NtSetTimerEx: timer APC routine 0x%08X is not delivered "
+                    "(no guest APCs); the timer still signals\n", apc);
+    }
+    if (prev_va)
+        BRIDGE_MEM8(prev_va) = (uint8_t)prev;
+    g_eax = STATUS_SUCCESS;
 }
 
 /* --- NtSignalAndWaitForSingleObjectEx (ordinal 230, 5 args = 20 bytes) --- */
