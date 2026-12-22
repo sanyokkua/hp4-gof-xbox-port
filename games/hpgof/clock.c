@@ -40,6 +40,7 @@
 #define RECOMP_GENERATED_CODE 1
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 #include "recomp_funcs.h"
 #include "common/steplock.h"
@@ -51,6 +52,7 @@
 #define PUMP_D       0x00343558u   /* tick deadline D, 48.16 ms (low word, high word) */
 #define PUMP_R       0x00343550u   /* render time R, 48.16 ms */
 #define LOAD_QUEUE   0x00422634u   /* the loader's queue head (0 = nothing to load) */
+#define GAME_MGR     0x00338A60u   /* the game manager; its state at +8 (4 paused, 6 running, 7..10 and 12 loading) */
 #define TICKS        0x0037C618u   /* gameplay ticks run */
 #define HZ100_A      0x00438BA8u   /* 100 Hz counter A (getter 0x1D4E1C) */
 #define HZ100_B      0x00438BACu   /* 100 Hz counter B (service table due times) */
@@ -136,6 +138,40 @@ void hpgof_service_pump(uint32_t ret)
     hpgof_sync_100hz();
 }
 
+/* ---- HPGOF_LOAD_STATS=1: where the load queue is busy ---------------------------------------------------------------
+ * Per pass with a load queued: whether the pass before presented a timed frame (gameplay drawn) or not (a loading
+ * screen, a movie), and the game state. A line on every change of that pair and every 600 passes with a load queued;
+ * the totals at each line. The question (G2): does the queue ever stream while the game plays? */
+static int s_stats = -1;
+static int s_last_timed;                      /* the last pass's present was the game's frame */
+static unsigned long s_q_play, s_q_other, s_passes;
+
+static void load_stats(void)
+{
+    static int last_key = -1;
+    static unsigned long since;
+    if (s_stats < 0) {
+        const char *e = getenv("HPGOF_LOAD_STATS");
+        s_stats = e && *e == '1';
+    }
+    s_passes++;
+    if (!s_stats || !MEM32(LOAD_QUEUE))
+        return;
+    uint32_t mgr = MEM32(GAME_MGR), state = mgr ? MEM32(mgr + 8) : 0xFFFFFFFFu;
+    int key = (int)(state & 0xFF) << 1 | s_last_timed;
+    if (s_last_timed)
+        s_q_play++;
+    else
+        s_q_other++;
+    if (key != last_key || ++since >= 600) {
+        fprintf(stderr, "[loads] pass %lu: queue busy, state %u, %s; busy passes timed %lu, untimed %lu, lock ms %llu\n",
+                s_passes, state, s_last_timed ? "after a timed frame" : "no timed frame", s_q_play, s_q_other,
+                (unsigned long long)sl_lock_ms());
+        last_key = key;
+        since = 0;
+    }
+}
+
 /* ---- the pump ----------------------------------------------------------------------------------------------------- */
 static uint64_t s_d, s_r;
 
@@ -146,6 +182,7 @@ void hpgof_pump_enter(void)
         s_game_set = 1;
     }
     hpgof_sync_100hz();
+    load_stats();
     s_d = mem64(PUMP_D);
     s_r = mem64(PUMP_R);
 }
@@ -175,6 +212,8 @@ void hpgof_swap(void) { s_swapped = 1; }
 
 void hpgof_frame_end_leave(void)
 {
+    if (s_swapped)
+        s_last_timed = s_in_frame;
     if (s_swapped) {
         if (s_in_frame)
             sl_lock_swap();
