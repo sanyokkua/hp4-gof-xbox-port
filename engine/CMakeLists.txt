@@ -163,7 +163,7 @@ add_executable(test_usb_pad tests/test_usb_pad.c ${XBOXRECOMP_DIR}/src/usb/usb_p
                ${XBOXRECOMP_DIR}/src/usb/ohci_core.c)
 target_include_directories(test_usb_pad PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME usb_pad COMMAND test_usb_pad)
-# win32_compat: handle registry, PulseEvent and waiter count, delete on close, InterlockedOr/And, GetThreadId.
+# win32_compat: waitable timers, handle registry, PulseEvent and waiter count, delete on close, InterlockedOr/And, GetThreadId.
 add_executable(test_win32_compat tests/test_win32_compat.c)
 target_link_libraries(test_win32_compat PRIVATE platform)
 add_test(NAME win32_compat COMMAND test_win32_compat)

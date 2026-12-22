@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 sanyokkua and contributors */
-/* Unit tests for win32_compat.c: the handle registry, PulseEvent and the event
+/* Unit tests for win32_compat.c: waitable timers (types, due times, period, cancel), the handle registry, PulseEvent and the event
  * waiter count, delete on close, InterlockedOr/And and GetThreadId.
  * Plain C; exit code 0 = pass. */
 #include "win32_compat.h"
@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -446,8 +447,235 @@ static void test_memory_status_keeps_no_port_reference(void)
     CHECK(after <= before + 1);
 }
 
+/* Waitable timers, as NtCreateTimer / NtSetTimerEx / NtCancelTimer use them (NT semantics): a notification
+ * (manual-reset) timer stays signalled until it is set again; a synchronization (auto-reset) timer is reset by the
+ * wait it satisfies. Due time in 100 ns units, negative = relative, positive = absolute FILETIME; period in ms. A
+ * periodic timer's deadlines are due + k * period (no drift), and periods missed while nobody waited give one
+ * signal, not one per period. Setting replaces the old due time and resets the signal; cancelling disarms and
+ * keeps the signal state. */
+extern BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled);
+extern BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled);
+extern BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns);
+
+static LONGLONG now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (LONGLONG)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static LARGE_INTEGER rel_ms(LONGLONG ms)
+{
+    LARGE_INTEGER li;
+    li.QuadPart = -ms * 10000;
+    return li;
+}
+
+static int timer_signaled(HANDLE h)
+{
+    int s = -1;
+    LONGLONG rem = 0;
+    return w32_waitable_timer_query(h, &s, &rem) ? s : -1;
+}
+
+static LONGLONG timer_remaining_ms(HANDLE h)
+{
+    int s = 0;
+    LONGLONG rem = -1;
+    return w32_waitable_timer_query(h, &s, &rem) ? rem / 10000 : -1;
+}
+
+static void test_timer_types(void)
+{
+    HANDLE n = CreateWaitableTimerW(NULL, TRUE, NULL);    /* notification */
+    HANDLE s = CreateWaitableTimerW(NULL, FALSE, NULL);   /* synchronization */
+    LARGE_INTEGER d = rel_ms(10);
+    CHECK(n && s);
+    CHECK(WaitForSingleObject(n, 0) == WAIT_TIMEOUT);     /* created unsignalled */
+    CHECK(SetWaitableTimer(n, &d, 0, NULL, NULL, FALSE));
+    CHECK(SetWaitableTimer(s, &d, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(n, 0) == WAIT_TIMEOUT);     /* not yet due */
+    CHECK(WaitForSingleObject(n, 1000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(n, 0) == WAIT_OBJECT_0);    /* stays signalled */
+    CHECK(WaitForSingleObject(n, 0) == WAIT_OBJECT_0);
+    CHECK(timer_signaled(n) == 1);
+    CHECK(WaitForSingleObject(s, 1000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(s, 0) == WAIT_TIMEOUT);     /* the wait reset it */
+    CHECK(timer_signaled(s) == 0);
+    CHECK(WaitForSingleObject(s, 50) == WAIT_TIMEOUT);    /* one-shot: no second signal */
+    /* re-set resets a notification timer's signal */
+    d = rel_ms(2000);
+    CHECK(SetWaitableTimer(n, &d, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(n, 0) == WAIT_TIMEOUT);
+    CloseHandle(n);
+    CloseHandle(s);
+}
+
+static void test_timer_due_times(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, FALSE, NULL);
+    LARGE_INTEGER d = rel_ms(40);
+    FILETIME ft;
+    LONGLONG t0 = now_ms(), rem;
+    CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));
+    rem = timer_remaining_ms(h);
+    CHECK(rem > 20 && rem <= 40);
+    CHECK(WaitForSingleObject(h, 1000) == WAIT_OBJECT_0);
+    CHECK(now_ms() - t0 >= 39);
+    /* absolute: now + 40 ms as a FILETIME */
+    GetSystemTimeAsFileTime(&ft);
+    d.QuadPart = (LONGLONG)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) + 40 * 10000;
+    t0 = now_ms();
+    CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));
+    rem = timer_remaining_ms(h);
+    CHECK(rem > 20 && rem <= 40);
+    CHECK(WaitForSingleObject(h, 1000) == WAIT_OBJECT_0);
+    CHECK(now_ms() - t0 >= 39);
+    /* an absolute time in the past fires at once */
+    d.QuadPart = (LONGLONG)(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 10000000;
+    CHECK(SetWaitableTimer(h, &d, 0, NULL, NULL, FALSE));
+    CHECK(WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
+    CloseHandle(h);
+}
+
+/* Ten periods of 20 ms: every wake is at or after due + k * period, and the tenth ends near due + 9 periods, not
+ * after ten times (period + wake latency). The remaining time after each wake points at the next multiple. */
+static void test_timer_period(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, FALSE, NULL);
+    LARGE_INTEGER d = rel_ms(20);
+    LONGLONG t0 = now_ms(), t = 0;
+    int k, ok = 1, phase_ok = 1;
+    CHECK(SetWaitableTimer(h, &d, 20, NULL, NULL, FALSE));
+    for (k = 0; k < 10; k++) {
+        if (WaitForSingleObject(h, 500) != WAIT_OBJECT_0) { ok = 0; break; }
+        t = now_ms() - t0;
+        if (t < 20 + 20 * k - 1) ok = 0;                 /* never early */
+        {
+            LONGLONG rem = timer_remaining_ms(h);         /* next deadline: due + (k+1) * period */
+            LONGLONG next = now_ms() - t0 + rem;
+            if (rem < 0 || rem > 20 || next < 20 + 20 * (k + 1) - 2 || next > 20 + 20 * (k + 1) + 2)
+                phase_ok = 0;
+        }
+        /* a little work between waits: latency must not push the next deadline */
+        usleep(3000);
+    }
+    CHECK(ok);
+    CHECK(phase_ok);
+    CHECK(t >= 199 && t < 199 + 30);                        /* no drift over ten periods */
+    CHECK(CancelWaitableTimer(h));
+    CHECK(WaitForSingleObject(h, 60) == WAIT_TIMEOUT);    /* cancel stops the period */
+    CloseHandle(h);
+}
+
+/* Nobody waits for five periods: one signal, then the next deadline is in the future and on the period grid. */
+static void test_timer_missed_periods(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, FALSE, NULL);
+    HANDLE n = CreateWaitableTimerW(NULL, TRUE, NULL);
+    LARGE_INTEGER d = rel_ms(10);
+    LONGLONG t0 = now_ms(), rem, next;
+    CHECK(SetWaitableTimer(h, &d, 10, NULL, NULL, FALSE));
+    CHECK(SetWaitableTimer(n, &d, 10, NULL, NULL, FALSE));
+    usleep(65000);
+    CHECK(timer_signaled(h) == 1);                         /* a query does not consume it */
+    CHECK(WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(h, 0) == WAIT_TIMEOUT);      /* only one signal for the missed periods */
+    rem = timer_remaining_ms(h);
+    next = now_ms() - t0 + rem;
+    CHECK(rem >= 0 && rem <= 10);
+    CHECK(next % 10 <= 2 || next % 10 >= 8);               /* on the 10 ms grid from the first due time */
+    CHECK(WaitForSingleObject(h, 100) == WAIT_OBJECT_0);   /* and it keeps going */
+    /* a periodic notification timer stays signalled */
+    CHECK(WaitForSingleObject(n, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(n, 0) == WAIT_OBJECT_0);
+    CloseHandle(h);
+    CloseHandle(n);
+}
+
+static void test_timer_set_cancel_state(void)
+{
+    HANDLE h = CreateWaitableTimerW(NULL, TRUE, NULL);
+    LARGE_INTEGER d = rel_ms(5);
+    int prev = -1;
+    CHECK(w32_waitable_timer_set(h, &d, 0, &prev));
+    CHECK(prev == 0);
+    CHECK(WaitForSingleObject(h, 1000) == WAIT_OBJECT_0);
+    /* cancel keeps the signal and reports it */
+    prev = -1;
+    CHECK(w32_waitable_timer_cancel(h, &prev));
+    CHECK(prev == 1);
+    CHECK(WaitForSingleObject(h, 0) == WAIT_OBJECT_0);
+    /* set reports the old state, then resets it */
+    d = rel_ms(2000);
+    prev = -1;
+    CHECK(w32_waitable_timer_set(h, &d, 0, &prev));
+    CHECK(prev == 1);
+    CHECK(timer_signaled(h) == 0);
+    /* set while armed replaces the due time: 2 s becomes 20 ms */
+    d = rel_ms(20);
+    CHECK(w32_waitable_timer_set(h, &d, 0, NULL));
+    CHECK(WaitForSingleObject(h, 500) == WAIT_OBJECT_0);
+    /* and the other way: 20 ms becomes 2 s */
+    CHECK(w32_waitable_timer_set(h, &d, 0, NULL));
+    d = rel_ms(2000);
+    CHECK(w32_waitable_timer_set(h, &d, 0, NULL));
+    CHECK(WaitForSingleObject(h, 100) == WAIT_TIMEOUT);
+    /* cancel before the due time: it never fires */
+    d = rel_ms(20);
+    CHECK(w32_waitable_timer_set(h, &d, 0, NULL));
+    prev = -1;
+    CHECK(w32_waitable_timer_cancel(h, &prev));
+    CHECK(prev == 0);
+    CHECK(WaitForSingleObject(h, 80) == WAIT_TIMEOUT);
+    /* not a timer */
+    {
+        HANDLE e = CreateEventW(NULL, TRUE, FALSE, NULL);
+        CHECK(!w32_waitable_timer_set(e, &d, 0, NULL));
+        CHECK(!w32_waitable_timer_cancel(e, NULL));
+        CloseHandle(e);
+    }
+    CloseHandle(h);
+}
+
+/* A thread blocked on a periodic synchronization timer wakes once per period (the guest tick-thread pattern). */
+static HANDLE        s_tick_timer;
+static volatile LONG s_ticks, s_tick_stop;
+static DWORD WINAPI ticker(LPVOID p)
+{
+    (void)p;
+    while (!s_tick_stop)
+        if (WaitForSingleObject(s_tick_timer, 200) == WAIT_OBJECT_0)
+            InterlockedIncrement(&s_ticks);
+    return 0;
+}
+
+static void test_timer_tick_thread(void)
+{
+    LARGE_INTEGER d = rel_ms(10);
+    HANDLE th;
+    LONG n;
+    s_tick_timer = CreateWaitableTimerW(NULL, FALSE, NULL);
+    s_ticks = 0; s_tick_stop = 0;
+    CHECK(SetWaitableTimer(s_tick_timer, &d, 10, NULL, NULL, FALSE));
+    th = CreateThread(NULL, 0, ticker, NULL, 0, NULL);
+    usleep(205000);
+    n = s_ticks;
+    s_tick_stop = 1;
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+    CloseHandle(s_tick_timer);
+    CHECK(n >= 18 && n <= 21);                             /* 100 Hz for ~200 ms */
+}
+
 int main(void)
 {
+    test_timer_types();
+    test_timer_due_times();
+    test_timer_period();
+    test_timer_missed_periods();
+    test_timer_set_cancel_state();
+    test_timer_tick_thread();
     test_registry();
     test_held_fd();
     test_delete_on_close();

@@ -308,8 +308,9 @@ typedef struct w32_object {
     /* waitable timer */
     int             waitable_manual_reset;
     struct timespec waitable_due_time;
-    int             waitable_triggered;
-    int             waitable_armed;
+    LONGLONG        waitable_period_ns;  /* 0 = one-shot */
+    int             waitable_triggered;  /* the signal state */
+    int             waitable_armed;      /* a due time is pending */
 
     /* file mapping / fd-backed file handle */
     int             fd;
@@ -671,16 +672,43 @@ static int timespec_before(const struct timespec *a, const struct timespec *b)
     return a->tv_sec != b->tv_sec ? a->tv_sec < b->tv_sec : a->tv_nsec < b->tv_nsec;
 }
 
-/* Signalled once the due time passes; latched, so a manual-reset timer stays
- * signalled until it is set or cancelled again. Caller holds o->lock. */
+/* 100-ns intervals between 1601-01-01 and 1970-01-01 */
+#define FILETIME_EPOCH_DIFF 116444736000000000ULL
+
+static LONGLONG timespec_ns(const struct timespec *t)
+{
+    return (LONGLONG)t->tv_sec * 1000000000LL + t->tv_nsec;
+}
+
+static struct timespec ns_timespec(LONGLONG ns)
+{
+    struct timespec t;
+    t.tv_sec  = (time_t)(ns / 1000000000LL);
+    t.tv_nsec = (long)(ns % 1000000000LL);
+    return t;
+}
+
+/* Brings a waitable timer up to now and returns its signal state. Once the due time passes the timer is signalled;
+ * the signal latches (a notification timer keeps it until it is set again, a synchronization timer until a wait takes
+ * it). A one-shot timer then disarms; a periodic one moves its due time on by whole periods from the first due time
+ * (due + k * period, no drift) to the first one after now, so periods nobody waited for add no extra signals: a
+ * signalled timer that expires again stays signalled once, as in the NT kernel. Caller holds o->lock. */
 static int waitable_due(w32_object *o)
 {
     struct timespec now;
-    if (o->waitable_triggered) return 1;
-    if (!o->waitable_armed) return 0;
+    LONGLONG due, t;
+    if (!o->waitable_armed) return o->waitable_triggered;
     clock_gettime(CLOCK_REALTIME, &now);
-    if (timespec_before(&now, &o->waitable_due_time)) return 0;
+    if (timespec_before(&now, &o->waitable_due_time)) return o->waitable_triggered;
     o->waitable_triggered = 1;
+    if (o->waitable_period_ns <= 0) {
+        o->waitable_armed = 0;
+        return 1;
+    }
+    due = timespec_ns(&o->waitable_due_time);
+    t = timespec_ns(&now);
+    due += ((t - due) / o->waitable_period_ns + 1) * o->waitable_period_ns;
+    o->waitable_due_time = ns_timespec(due);
     return 1;
 }
 
@@ -753,8 +781,8 @@ static DWORD wait_single(w32_object *o, DWORD ms)
             if (counted && !pulsed && o->set_seq != set0)
                 o->event_wakes++;           /* a waiter the set found blocked has left: the hand-off's mark */
             break;
-        case K_WAITABLE_TIMER:
-            if (!o->waitable_manual_reset) { o->waitable_triggered = 0; o->waitable_armed = 0; }
+        case K_WAITABLE_TIMER:   /* a synchronization timer's wait takes the signal; a period stays armed */
+            if (!o->waitable_manual_reset) o->waitable_triggered = 0;
             break;
         case K_SEM:   o->sem_count--; break;
         case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
@@ -1335,52 +1363,85 @@ HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, LPCWSTR 
     (void)sa;
     (void)name;
     w32_object *o = obj_alloc(K_WAITABLE_TIMER);
-    o->waitable_manual_reset = manualReset;
+    o->waitable_manual_reset = manualReset ? 1 : 0;
     return (HANDLE)o;
 }
 
+/* Arms a waitable timer (NtSetTimerEx / KeSetTimerEx semantics). dueTime is in 100 ns units: negative is relative to
+ * now, positive an absolute FILETIME (1601 epoch). period is in ms, 0 for one-shot. Setting replaces any pending due
+ * time and resets the signal; *prevSignaled (if given) gets the signal state before the call. FALSE for a handle that
+ * is not a waitable timer. */
+BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled)
+{
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    LONGLONG due;
+    if (!o || !dueTime) return FALSE;
+    pthread_mutex_lock(&o->lock);
+    if (prevSignaled) *prevSignaled = waitable_due(o);
+    if (dueTime->QuadPart <= 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        due = timespec_ns(&now) - dueTime->QuadPart * 100LL;
+    } else {
+        due = (dueTime->QuadPart - (LONGLONG)FILETIME_EPOCH_DIFF) * 100LL;
+    }
+    o->waitable_due_time  = ns_timespec(due);
+    o->waitable_period_ns = period > 0 ? (LONGLONG)period * 1000000LL : 0;
+    o->waitable_armed     = 1;
+    o->waitable_triggered = 0;
+    pthread_mutex_unlock(&o->lock);
+    pthread_cond_broadcast(&o->cond);   /* waiters re-read the due time */
+    return TRUE;
+}
+
+/* Disarms a waitable timer; the signal state stays as it is (NtCancelTimer, CancelWaitableTimer). *prevSignaled (if
+ * given) gets it. */
+BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled)
+{
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    int s;
+    if (!o) return FALSE;
+    pthread_mutex_lock(&o->lock);
+    s = waitable_due(o);
+    if (prevSignaled) *prevSignaled = s;
+    o->waitable_armed = 0;
+    pthread_mutex_unlock(&o->lock);
+    return TRUE;
+}
+
+/* The signal state and the time to the next due time in 100 ns units (0 when not armed), without taking the
+ * signal (NtQueryTimer's TimerBasicInformation). */
+BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns)
+{
+    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    struct timespec now;
+    LONGLONG rem = 0;
+    int s;
+    if (!o) return FALSE;
+    pthread_mutex_lock(&o->lock);
+    s = waitable_due(o);
+    if (o->waitable_armed) {
+        clock_gettime(CLOCK_REALTIME, &now);
+        rem = (timespec_ns(&o->waitable_due_time) - timespec_ns(&now)) / 100;
+        if (rem < 0) rem = 0;
+    }
+    pthread_mutex_unlock(&o->lock);
+    if (signaled) *signaled = s;
+    if (remaining100ns) *remaining100ns = rem;
+    return TRUE;
+}
+
+/* The completion routine is not run: the guest kernel queues no timer APCs (NtSetTimerEx logs it). */
 BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
                       PTIMERAPCROUTINE completion, PVOID arg, BOOL resume)
 {
-    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
     (void)completion; (void)arg; (void)resume;
-    if (!o || !dueTime) return FALSE;
-    pthread_mutex_lock(&o->lock);
-    /* Win32 100ns units: negative is relative to now, positive is an absolute
-     * FILETIME. ponytail: period is ignored -- one-shot only, revisit if a
-     * title actually arms a repeating timer. */
-    if (dueTime->QuadPart <= 0) {
-        clock_gettime(CLOCK_REALTIME, &o->waitable_due_time);
-        LONGLONG ns = -dueTime->QuadPart * 100LL;
-        o->waitable_due_time.tv_sec  += (time_t)(ns / 1000000000LL);
-        o->waitable_due_time.tv_nsec += (long)(ns % 1000000000LL);
-        if (o->waitable_due_time.tv_nsec >= 1000000000L) {
-            o->waitable_due_time.tv_sec++;
-            o->waitable_due_time.tv_nsec -= 1000000000L;
-        }
-    } else {
-        /* FILETIME epoch is 1601-01-01; Unix is 1970-01-01. */
-        LONGLONG unix100ns = dueTime->QuadPart - 116444736000000000LL;
-        o->waitable_due_time.tv_sec  = (time_t)(unix100ns / 10000000LL);
-        o->waitable_due_time.tv_nsec = (long)((unix100ns % 10000000LL) * 100LL);
-    }
-    (void)period;
-    o->waitable_armed = 1;
-    o->waitable_triggered = 0;
-    pthread_mutex_unlock(&o->lock);
-    pthread_cond_broadcast(&o->cond);
-    return TRUE;
+    return w32_waitable_timer_set(h, dueTime, period, NULL);
 }
 
 BOOL CancelWaitableTimer(HANDLE h)
 {
-    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
-    if (!o) return FALSE;
-    pthread_mutex_lock(&o->lock);
-    o->waitable_triggered = 0;
-    o->waitable_armed = 0;
-    pthread_mutex_unlock(&o->lock);
-    return TRUE;
+    return w32_waitable_timer_cancel(h, NULL);
 }
 
 /* ===================================================================== */
@@ -1566,9 +1627,6 @@ BOOL VirtualProtect(LPVOID address, SIZE_T size, DWORD newProtect, PDWORD oldPro
 /* ===================================================================== */
 /* Time                                                                  */
 /* ===================================================================== */
-
-/* 100-ns intervals between 1601-01-01 and 1970-01-01 */
-#define FILETIME_EPOCH_DIFF 116444736000000000ULL
 
 VOID GetSystemTimeAsFileTime(LPFILETIME ft)
 {
