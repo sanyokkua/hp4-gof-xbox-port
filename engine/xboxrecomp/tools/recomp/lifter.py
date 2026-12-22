@@ -1548,6 +1548,13 @@ def normalise_zero_test(mnemonic, ops):
     return mnemonic, ops
 
 
+def table_slots(bounds, table_va):
+    """Slots to read of a jump table: 256, or more when the dispatch's own
+    range check allows more (`bounds`: table VA -> slots, _switch_bounds in
+    translator.py)."""
+    return max(256, bounds.get(table_va, 0))
+
+
 class Lifter:
     """Translates x86 instructions to C statements."""
 
@@ -1651,6 +1658,9 @@ class Lifter:
         self.SETJMP_FN = setjmp_fn
         self.LONGJMP_FN = longjmp_fn
         self.jump_table_targets = {}
+        # table VA -> slots its dispatch's range check allows (`cmp idx, K; ja`), set per function by the
+        # translator: a table may be longer than the default read.
+        self.switch_bounds = {}
         # call-site VA -> targets the title was measured reaching from it
         # (tools/recomp/output/icall_sites.json). A site whose whole recorded
         # set is small and translated is guarded with direct calls; the
@@ -2974,17 +2984,17 @@ class Lifter:
         """Check if a jump target is outside the current function."""
         return not (self.func_start <= addr < self.func_end)
 
-    def _read_jump_table(self, table_va, max_entries=256):
+    def _read_jump_table(self, table_va):
         """Read 32-bit jump table entries from the XBE at a given VA.
         Returns list of target addresses. Stops when an entry is not a
-        valid code address or max_entries is reached."""
+        valid code address or table_slots is reached."""
         if not self.xbe_data:
             return []
         offset = va_to_file_offset(table_va)
         if offset is None:
             return []
         targets = []
-        for i in range(max_entries):
+        for i in range(table_slots(self.switch_bounds, table_va)):
             o = offset + i * 4
             if o + 4 > len(self.xbe_data):
                 break

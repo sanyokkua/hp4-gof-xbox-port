@@ -405,11 +405,6 @@ void mu_offscreen_size(double drawable_w, double drawable_h, uint32_t pic_w, uin
     }
 }
 
-int mu_present_takes_shot(int plan, int from_flip)
-{
-    return plan == MU_PRESENT_DRAWABLE || (plan == MU_PRESENT_OFFSCREEN && from_flip);
-}
-
 int mu_fps_counter_env(const char *value)
 {
     return value && value[0] == '1';

@@ -12,6 +12,7 @@
 #include "mtl_repeat.h"
 
 #include "mtl_renderer.h"
+#include "mtl_util.h"
 
 #include <stdatomic.h>
 
@@ -61,11 +62,18 @@ static int same_texture(const Nv2aRawBatch *b, int s)
 {
     static const int words[] = { 0, 1, 2, 3, 4, 5, 7, 8, 9 };
     const uint32_t *st0 = &b->regs[0x1B00u / 4], *sts = &b->regs[(0x1B00u + 0x40u * (uint32_t)s) / 4];
-    if (b->tex_va[s] != b->tex_va[0] || b->pal_va[s] != b->pal_va[0])
+    uint32_t color = (st0[1] >> 8) & 0xFFu;
+    int linear = mu_tex_is_linear(color), indexed = color == 0x0Bu;
+    if (b->tex_va[s] != b->tex_va[0] || (indexed && b->pal_va[s] != b->pal_va[0]))
         return 0;
-    for (unsigned i = 0; i < sizeof words / sizeof words[0]; i++)
+    for (unsigned i = 0; i < sizeof words / sizeof words[0]; i++) {
+        /* Pitch (4) and size (7) are read for linear images only, the palette (8) for 8-bit indexed ones only: in
+         * another image's state they are leftovers of the stage's former image. */
+        if (((words[i] == 4 || words[i] == 7) && !linear) || (words[i] == 8 && !indexed))
+            continue;
         if (st0[words[i]] != sts[words[i]])
             return 0;
+    }
     return 1;
 }
 

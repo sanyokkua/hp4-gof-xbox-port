@@ -9,6 +9,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -136,6 +137,47 @@ class Scan(ScanCase):
         scan.failed = False
         self.put("extra/artwork/c.txt")                      # a folder name that only starts like one
         self.assertEqual(self.run_check(scan.check_names, [self.empty_disc], layout), (False, ""))
+
+    def test_only_the_repos_own_tool_file_may_lie_in_a_folder_named_like_one_on_the_disc(self):
+        """A disc with a folder `data`, and the lifter's own recomp/data/ in the kit: that file passes only while it is
+        the tracked file it was staged from, byte for byte."""
+        repo = os.path.join(self._tmp.name, "repo")
+        own = os.path.join(repo, "engine/xboxrecomp/tools/recomp/data")
+        os.makedirs(own)
+        for name in ("names.txt", "untracked.txt", "level.pak"):
+            with open(os.path.join(own, name), "w") as f:
+                f.write("own")
+        for cmd in (["init", "-q"], ["add", "engine/xboxrecomp/tools/recomp/data/names.txt",
+                                     "engine/xboxrecomp/tools/recomp/data/level.pak"]):
+            subprocess.run(["git", "-C", repo] + cmd, check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "t"], check=True)
+        layout = (["data"], ["*.pak"])
+        tool = "lift/tools/recomp/data/"
+        for rel, text, refused in ((tool + "names.txt", "own", False),
+                                   (tool + "names.txt", "owN", True),              # one byte changed
+                                   (tool + "untracked.txt", "own", True),
+                                   (tool + "extra.txt", "own", True),              # no such file in the repo
+                                   (tool + "level.pak", "own", True),              # the other name checks still hold
+                                   ("data/names.txt", "own", True),                # a disc folder copied into the kit
+                                   ("extra/" + tool + "names.txt", "own", True)):  # not where the kit has its tools
+            with self.subTest(rel=rel, text=text):
+                scan.failed = False
+                self.put(rel, text)
+                failed, out = self.run_check(scan.check_names, [self.empty_disc], layout, repo)
+                self.assertEqual(failed, refused, out)
+                os.remove(os.path.join(self.top, APP, rel))
+        with open(os.path.join(own, "names.txt"), "w") as f:                       # the source itself was overwritten
+            f.write("disc")
+        for staged in (False, True):
+            if staged:
+                subprocess.run(["git", "-C", repo, "add", "-A"], check=True)
+            scan.failed = False
+            self.put(tool + "names.txt", "disc")
+            self.assertTrue(self.run_check(scan.check_names, [self.empty_disc], layout, repo)[0])
+        shutil.rmtree(os.path.join(repo, ".git"))                                  # not a repository: nothing is excused
+        scan.failed = False
+        self.put(tool + "names.txt", "own")
+        self.assertTrue(self.run_check(scan.check_names, [self.empty_disc], layout, repo)[0])
 
     def test_the_repos_games_disc_layouts_are_refused_through_their_game_json(self):
         self.kit()

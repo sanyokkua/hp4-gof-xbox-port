@@ -263,6 +263,26 @@ class CopyRestTests(unittest.TestCase):
 
 
 class MergeTests(Base):
+    def test_a_folder_with_a_name_of_our_record_is_not_ours(self):
+        sys.path.insert(0, os.path.join(ROOT, "mac"))
+        import copy_disc
+        for name in (".merge-log", ".merge-done"):
+            with self.subTest(name):
+                theirs = self.dest + name
+                os.makedirs(theirs)
+                with open(os.path.join(theirs, "mine.txt"), "w") as f:
+                    f.write("mine")
+                os.makedirs(self.dest, exist_ok=True)
+                copy_disc.recover(self.dest)
+                self.assertTrue(os.path.isfile(os.path.join(theirs, "mine.txt")))
+                part = self.dest + ".part"
+                os.makedirs(part)
+                with self.assertRaisesRegex(copy_disc.CopyError, "in the way"):
+                    copy_disc.merge(part, self.dest)
+                self.assertTrue(os.path.isfile(os.path.join(theirs, "mine.txt")))
+                shutil.rmtree(theirs)
+                shutil.rmtree(part)
+
     def test_merge_keeps_saves_and_other_files(self):
         self.write("UDATA/4541/save1.dat", b"SAVE")
         self.write("TDATA/4541/profile.dat", b"PROFILE")
@@ -435,8 +455,11 @@ class MergeTests(Base):
         sys.path.insert(0, os.path.join(ROOT, "mac"))
         import copy_disc
         self.write("Default.xbe", b"X")
-        os.makedirs(os.path.join(self.dest, "movies"))
+        self.write("movies/a/m.xmv", b"M")
         copy_disc.check_installed(self.dest, ["default.xbe", "Movies"])      # letter case does not matter
+        os.makedirs(os.path.join(self.dest, "resource", "sub"))              # a folder without any file is missing too
+        self.write("resource/.DS_Store", b"finder")
+        os.symlink("nowhere", os.path.join(self.dest, "resource", "gone.big"))  # nor does a dead link count as one
         with self.assertRaisesRegex(copy_disc.CopyError, "resource, cut"):
             copy_disc.check_installed(self.dest, ["default.xbe", "resource", "cut"])
 

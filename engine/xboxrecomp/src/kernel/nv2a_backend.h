@@ -198,4 +198,9 @@ int nv2a_backend_decode_texture(const Nv2aTexture *tex, uint32_t *argb_out);
  * the semaphore context DMA object through RAMIN. */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va);
 
+/* The last fence number released before the Swap of the flip being run (its FLIP_INCREMENT_WRITE): XDK D3D's Swap
+ * writes one just before it. Taken there and not at FLIP_STALL, which D3D may hold back until the next frame sets its
+ * render target. Executor thread, so also in the back end's flip(). */
+uint32_t nv2a_pb_swap_fence(void);
+
 #endif /* NV2A_BACKEND_H */

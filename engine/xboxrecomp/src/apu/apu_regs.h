@@ -126,6 +126,13 @@
 
 /* audio processor object / front-end messages */
 #define NV1BA0_PIO_FREE                                  0x00000010
+/* 0x104 and 0x10C are not in xemu; the names are ours, from how DirectSound uses them to halt the voice processor
+ * before it edits the voice lists itself: 0x10C(0), then the front end's notifier 0 (the first 16-byte entry at
+ * FENADDR) set IN_PROGRESS, 0x104(2), a poll until it reads DONE_SUCCESS (667 x 1 us at most), and later 0x10C(1).
+ * 0x104 writes that notifier once the methods before it are done; 0x10C's effect on the VP is not known (not
+ * modelled). */
+#define NV1BA0_PIO_SYNC_NOTIFY                           0x00000104
+#define NV1BA0_PIO_SET_SE_RUN                            0x0000010C
 #define NV1BA0_PIO_SET_ANTECEDENT_VOICE                  0x00000120
 #   define NV1BA0_PIO_SET_ANTECEDENT_VOICE_HANDLE           0x0000FFFF
 #   define NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST             0x00030000

@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Is a VA a safe seed? tools/seedcheck.py [--observed] <va> ...  (.venv: capstone)
+"""Is a VA a safe seed? tools/seedcheck.py [--observed] [--seeds <seed_functions.json>] <va>[@<ref>] ...  (.venv)
 Prints the byte before it, its first instructions, and the lifted function it falls inside, then a
 `PROBLEM <va>: <reason>` line for each VA that is no plausible entry, and exits 1 if there is any:
 outside executable code, no decode, padding or zero fill, inside an instruction of the lifted function it falls in
 (decoded linearly from that function's start, as the lifter does), splitting that function in mid-flow (a seed
 inside a function is fine only after a ret, jmp or padding), an alias entry into another body's shared tail, inside a
 string run of strings.json (XBE data sections can be flagged executable), or a free address with no plausible
-prologue (push reg, sub esp, mov reg, [esp+N], mov edi, edi) unless --observed (a run called it).
+prologue (push reg, sub esp, mov reg, [esp+N], mov edi, edi) unless --observed (a run called it) or a reference
+proves it.
+A reference is <ref>, the address of what holds the VA: a push or mov instruction with it as its immediate, or an
+aligned data word outside the lifted functions, and in no known string. It is checked in the XBE, and a false one is
+always a problem. A seed
+entry keeps it as "ref": "0x..."; --seeds checks every such entry of the file.
 The disasm output must have been made from GAME_XBE (summary.json binary_sha1), else it exits 2.
 Env: GAME_XBE (default game/extracted/default.xbe), FUNCTIONS_JSON (default the toolkit's
 tools/disasm/output/functions.json; summary.json and strings.json are read next to it)."""
 import bisect, hashlib, json, os, struct, sys
 from capstone import Cs, CS_ARCH_X86, CS_MODE_32
+from capstone.x86 import X86_OP_IMM
 
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 XBE_EXEC = 0x4                         # XBE section flag: executable
@@ -50,9 +56,47 @@ def _plausible_prologue(x):
             or (x.mnemonic == "mov" and ops == "edi,edi"))
 
 
-def check(secs, funcs, va, data_runs=(), observed=False, md=Cs(CS_ARCH_X86, CS_MODE_32)):
+def _string_at(data_runs, va):
+    return next(((s, n) for s, n in data_runs if s <= va < s + n), None)
+
+
+def reference(secs, funcs, va, ref):
+    """What at `ref` holds va (text for the report), or None when nothing there does."""
+    md = Cs(CS_ARCH_X86, CS_MODE_32)
+    md.detail = True
+    sec = _section(secs, ref)
+    if sec is None:
+        return None
+    body = max(((f[0], f[1]) for f in funcs
+                if f[0] <= ref < f[1] and not (len(f) > 2 and f[2] == "tail_jump_alias")), default=None)
+    if sec[4]:
+        on_boundary = body is None or any(x.address == ref for x in md.disasm(_read(secs, body[0], ref - body[0] + 16), body[0]))
+        x = next(md.disasm(_read(secs, ref, 16), ref), None) if on_boundary else None
+        if x and x.mnemonic in ("push", "mov") and any(o.type == X86_OP_IMM and o.imm & 0xFFFFFFFF == va
+                                                         for o in x.operands):
+            return f"{x.mnemonic} {x.op_str}"
+    if body is None and ref % 4 == 0 and _read(secs, ref, 4) == struct.pack("<I", va):
+        return f"the data word in {sec[0]}"
+    return None
+
+
+def check(secs, funcs, va, data_runs=(), observed=False, ref=None, md=Cs(CS_ARCH_X86, CS_MODE_32)):
     """(info line, [problems]) for one VA. funcs: sorted (start, end[, detection_method]) of the lifted functions;
-    data_runs: (start, length) of known data (strings.json); observed: a run reached it (seed_icalls)."""
+    data_runs: (start, length) of known data (strings.json); observed: a run reached it (seed_icalls);
+    ref: the address said to hold va."""
+    text = None if ref is None else _string_at(data_runs, ref)
+    by = None if ref is None or text else reference(secs, funcs, va, ref)
+    info, probs = _check_start(secs, funcs, va, data_runs, observed, by is not None, md)
+    if by is not None:
+        info += f" | referenced by {ref:#010x} ({by})"
+    elif text:
+        probs = probs + [f"0x{ref:08X} lies inside the string at 0x{text[0]:08X}"]
+    elif ref is not None:
+        probs = probs + [f"0x{ref:08X} does not reference 0x{va:08X}"]
+    return info, probs
+
+
+def _check_start(secs, funcs, va, data_runs, observed, proven, md):
     aliases = {f[0] for f in funcs if len(f) > 2 and f[2] == "tail_jump_alias"}
     bodies = sorted((f[0], f[1]) for f in funcs if f[0] not in aliases)
     starts = [f[0] for f in bodies]
@@ -68,16 +112,16 @@ def check(secs, funcs, va, data_runs=(), observed=False, md=Cs(CS_ARCH_X86, CS_M
     sec = _section(secs, va)
     if sec is None or not sec[4]:
         return info, ["outside executable code" + (f" ({sec[0]})" if sec else "")]
-    for d_start, d_len in data_runs:
-        if d_start <= va < d_start + d_len:
-            return info, [f"inside the string at 0x{d_start:08X} ({d_len} bytes)"]
+    run_at = _string_at(data_runs, va)
+    if run_at:
+        return info, [f"inside the string at 0x{run_at[0]:08X} ({run_at[1]} bytes)"]
     head = _read(secs, va, 2)
     if head[:1] == b"\xcc" or head == b"\0\0":
         return info, ["starts with padding or zero fill"]
     if not ins:
         return info, ["no instruction decodes here"]
     if not inside:
-        if va in aliases or observed or _plausible_prologue(decoded[0]):
+        if va in aliases or observed or proven or _plausible_prologue(decoded[0]):
             return info, []
         return info, [f"free code with no plausible prologue ({ins[0]}), not observed"]
     start, end = bodies[i]
@@ -101,11 +145,30 @@ def check(secs, funcs, va, data_runs=(), observed=False, md=Cs(CS_ARCH_X86, CS_M
     return info, []
 
 
+def parse_target(text):
+    """(va, ref or None) of `<va>` or `<va>@<ref>`, both hex; ValueError for anything else."""
+    va, at, ref = text.partition("@")
+    try:
+        pair = int(va, 16), int(ref, 16) if at else None
+    except ValueError:
+        raise ValueError(f"{text}: not <va> or <va>@<ref> in hex") from None
+    if not all(x is None or 0 <= x <= 0xFFFFFFFF for x in pair):
+        raise ValueError(f"{text}: an address has 32 bits at most")
+    return pair
+
+
+def seed_targets(path):
+    """(va, ref) of every seed entry that names the address that references it."""
+    with open(path) as fh:
+        return [parse_target(f"{e['start']}@{e['ref']}") for e in json.load(fh) if isinstance(e, dict) and "ref" in e]
+
+
 def run(secs, funcs, vas, out=print, data_runs=(), observed=False):
     bad = 0
     lines = []
-    for va in vas:
-        info, probs = check(secs, funcs, va, data_runs=data_runs, observed=observed)
+    for target in vas:                   # a VA, or (VA, the address said to reference it)
+        va, ref = target if isinstance(target, tuple) else (target, None)
+        info, probs = check(secs, funcs, va, data_runs=data_runs, observed=observed, ref=ref)
         out(info)
         for p in probs:
             lines.append(f"PROBLEM 0x{va:08X}: {p}")
@@ -134,6 +197,17 @@ def pairing_problem(xbe_path, functions_path):
 def main(argv):
     observed = "--observed" in argv
     argv = [a for a in argv if a != "--observed"]
+    try:
+        seeds = []
+        if "--seeds" in argv:
+            i = argv.index("--seeds")
+            if i + 1 == len(argv):
+                raise ValueError("--seeds needs a file")
+            seeds, argv = seed_targets(argv[i + 1]), argv[:i] + argv[i + 2:]
+        targets = seeds + [parse_target(x) for x in argv]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"seedcheck: {e}", file=sys.stderr)
+        return 2
     xbe = os.environ.get("GAME_XBE", os.path.join(R, "game/extracted/default.xbe"))
     fpath = os.environ.get("FUNCTIONS_JSON",
                            os.path.join(R, "engine/xboxrecomp/tools/disasm/output/functions.json"))
@@ -148,7 +222,7 @@ def main(argv):
             data_runs = [(int(e["address"], 16), int(e["length"])) for e in json.load(fh)]
     except OSError:
         data_runs = []
-    return run(load(xbe), funcs, [int(x, 16) for x in argv], data_runs=data_runs, observed=observed)
+    return run(load(xbe), funcs, targets, data_runs=data_runs, observed=observed)
 
 
 if __name__ == "__main__":

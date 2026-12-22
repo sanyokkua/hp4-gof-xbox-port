@@ -5,6 +5,7 @@
  * same here; what changed is that the addresses come from the game. */
 #define RECOMP_GENERATED_CODE 1   /* the register names (eax, esp, ...) as in a game's hooks.c */
 #include "xdk/xdk_hooks.h"
+#include "xdk/xapi_devices.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,8 @@ void nv2a_pb_flip_retired(unsigned n);
 void nv2a_pb_trap_lock(void);
 void nv2a_pb_trap_unlock(void);
 void nv2a_pb_trap_taken(void);
+void nv2a_mtl_shot(const char *stem);
+void nv2a_mtl_shot_after(const char *stem, uint32_t next_fence);
 
 #define NV2A            0xFD000000u
 #define PGRAPH_NSOURCE  (NV2A + 0x400108u)
@@ -45,6 +48,18 @@ void xdk_memmove_cdecl(void)
     esp += 4;
 }
 
+static uint32_t s_device_ptr;   /* XdkAddrs d3d_device_ptr, from the first fence wait on (guest threads) */
+
+/* D3D's fence numbers grow by 2 with each fence it writes; +0x2C holds the next one. */
+void xdk_d3d_shot(const char *stem)
+{
+    uint32_t dev = s_device_ptr ? MEM32(s_device_ptr) : 0;
+    if (dev)
+        nv2a_mtl_shot_after(stem, MEM32(dev + 0x2C));
+    else
+        nv2a_mtl_shot(stem);
+}
+
 /* stdcall (fence, flags). With the pushbuffer executor (RECOMP_PB_EXEC) the semaphore is handed over to it and the
  * lifted wait runs; without one the GPU is taken to be caught up. */
 void xdk_d3d_fence(const XdkAddrs *a, void (*gen)(void))
@@ -53,6 +68,7 @@ void xdk_d3d_fence(const XdkAddrs *a, void (*gen)(void))
     static uint32_t handed;
     uint32_t dev = MEM32(a->d3d_device_ptr), sem = dev ? MEM32(dev + 0x30) : 0;
 
+    s_device_ptr = a->d3d_device_ptr;
     if (executor < 0)
         executor = getenv("RECOMP_PB_EXEC") != NULL;
     if (executor) {
@@ -219,4 +235,11 @@ void xdk_d3d_dac_palette(void (*gen)(void))
                 rgb[0], rgb[128], rgb[255], rgb[256], rgb[384], rgb[511], rgb[512], rgb[640], rgb[767]);
     }
     gen();
+}
+
+void xdk_xapi_get_devices(void (*gen)(void))
+{
+    uint32_t type = MEM32(esp + 4);
+    gen();
+    xapi_devices_report_again((uint32_t *)XBOX_PTR(type), eax);
 }

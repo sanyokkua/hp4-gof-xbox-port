@@ -43,6 +43,7 @@
 #include "mtl_translate.h"
 #include "mtl_pace.h"
 #include "mtl_repeat.h"
+#include "mtl_shot.h"
 #include "mtl_util.h"
 #include "nv2a_frametime.h"
 #include "nv2a_post.h"
@@ -3309,14 +3310,13 @@ static uint8_t *read_texture(id<MTLTexture> tex, uint32_t *w, uint32_t *h)
     return out;
 }
 
-static void write_texture_bmp(id<MTLTexture> tex, const char *path)
+static int write_texture_bmp(id<MTLTexture> tex, const char *path)
 {
     uint32_t w, h;
     uint8_t *px = read_texture(tex, &w, &h);
-    if (px) {
-        mu_write_bmp(path, px, w, h, (size_t)w * 4);
-        free(px);
-    }
+    int ok = px && mu_write_bmp(path, px, w, h, (size_t)w * 4);
+    free(px);
+    return ok;
 }
 
 static id<MTLTexture> g_fxaa_target;
@@ -3364,38 +3364,66 @@ static void dump_listed_targets(const char *stem)
     }
 }
 
-/* A picture asked for by the title side (a proof tool: frames at fixed race steps): the
- * presented target, and the RECOMP_GL_DUMP_SURF targets, written at the next flip. */
+/* Pictures asked for by the title side (a proof tool: frames at fixed race steps) wait here for their flip
+ * (mtl_shot.h). At it: the presented target and the RECOMP_GL_DUMP_SURF targets, or with RECOMP_SHOT_PRESENTED the
+ * composed frame (compose_frame). A flip with no picture yet leaves them waiting. */
 static pthread_mutex_t g_shot_lock = PTHREAD_MUTEX_INITIALIZER;
-static char g_shot_stem[600];
-static char g_shot_presented[700];         /* render thread only: the path of a shot to take at the next present */
+static MtlShotQueue g_shots;
 
-void nv2a_mtl_shot(const char *stem)
+static void shot_add(const char *stem, int by_fence, uint32_t fence)
 {
+    MtlShot s = { .by_fence = by_fence, .fence = fence, .asked = __atomic_load_n(&R.frame, __ATOMIC_RELAXED) };
+    int ok;
+    snprintf(s.stem, sizeof s.stem, "%s", stem);
     pthread_mutex_lock(&g_shot_lock);
-    snprintf(g_shot_stem, sizeof g_shot_stem, "%s", stem);
+    ok = mtl_shot_add(&g_shots, &s);
     pthread_mutex_unlock(&g_shot_lock);
+    if (!ok)
+        fprintf(stderr, "[shot] no memory for the request: %s\n", stem);
 }
 
-static void write_shot(void)
+void nv2a_mtl_shot(const char *stem) { shot_add(stem, 0, 0); }
+void nv2a_mtl_shot_after(const char *stem, uint32_t next_fence) { shot_add(stem, 1, next_fence); }
+
+static int shot_take(int at_flip, MtlShot *out)
 {
-    char stem[600], path[700];
+    int got;
     pthread_mutex_lock(&g_shot_lock);
-    snprintf(stem, sizeof stem, "%s", g_shot_stem);
-    g_shot_stem[0] = 0;
+    got = mtl_shot_take(&g_shots, at_flip, nv2a_pb_swap_fence(), out);
     pthread_mutex_unlock(&g_shot_lock);
-    if (!stem[0])
-        return;
-    if (Opt.shot_presented) {               /* taken in present(), from the drawable */
-        snprintf(g_shot_presented, sizeof g_shot_presented, "%s.bmp", stem);
-        return;
-    }
-    snprintf(path, sizeof path, "%s.bmp", stem);
-    write_texture_bmp(g_targets[R.shown_target].tex, path);
-    if (Opt.dump_targets[0])
-        dump_listed_targets(stem);
+    return got;
+}
+
+/* Headless runs compose no frame: there a shot is always of the title's render target. */
+static int shots_composed(void) { return Opt.shot_presented && !R.headless; }
+
+/* A flip's shots are taken from its composed frame, and one is due. */
+static int composed_shot_waits(void)
+{
+    int waits;
+    if (!shots_composed() || !R.drawn || R.shown_target < 0)
+        return 0;
+    pthread_mutex_lock(&g_shot_lock);
+    waits = mtl_shot_waits(&g_shots, nv2a_pb_swap_fence());
+    pthread_mutex_unlock(&g_shot_lock);
+    return waits;
+}
+
+/* Two runs are compared by the frames between two shots: each is the flip of the step it was asked at, so the
+ * distance is the same whenever the game presented the same frames. */
+static void write_shot(const MtlShot *s, id<MTLTexture> tex, const char *what)
+{
+    char path[700], from[96] = "the next picture", late[64] = "";
+    snprintf(path, sizeof path, "%s.bmp", s->stem);
+    if (s->by_fence)
+        snprintf(from, sizeof from, "D3D fence %u, its flip's %u", s->fence, nv2a_pb_swap_fence());
+    if (s->late)
+        snprintf(late, sizeof late, "; LATE by %u flips without a game picture", s->late);
+    if (write_texture_bmp(tex, path))
+        fprintf(stderr, "[shot] frame %u%s: %s (%s; asked at frame %u%s)\n", R.frame, what, path, from, s->asked, late);
+    else
+        fprintf(stderr, "[shot] frame %u%s: could not write %s\n", R.frame, what, path);
     nv2a_ft_dump_written();
-    fprintf(stderr, "[shot] frame %u: %s\n", R.frame, path);
 }
 
 static void write_dumps(void)
@@ -3404,8 +3432,14 @@ static void write_dumps(void)
     int have = R.drawn && R.shown_target >= 0;
     if (!have)
         return;
-    if (g_shot_stem[0])
-        write_shot();
+    if (!shots_composed()) {
+        MtlShot s;
+        while (shot_take(1, &s)) {
+            write_shot(&s, g_targets[R.shown_target].tex, "");
+            if (Opt.dump_targets[0])
+                dump_listed_targets(s.stem);
+        }
+    }
     if (Opt.dump_at_count > 0 && R.first_flip_ms > 0 && (now_ms() - R.first_flip_ms) / 1000.0 >= Opt.dump_at_secs) {
         char path[700];
         snprintf(stem, sizeof stem, "%sat%05u", Opt.dump_stem[0] ? Opt.dump_stem : "f", R.frame);
@@ -3642,9 +3676,9 @@ void nv2a_mtl_movie_frame(void)
 }
 
 /* Compose the frame as the player sees it into dst (the drawable's texture, or the offscreen one): the shown picture
- * with the present pass's effects, the video overlay, the FPS counter (count_fps: this frame counts as presented), a
- * pending presented shot (take_shot), the host's overlay hook. 1, or 2 with the video overlay. */
-static int compose_frame(id<MTLTexture> dst, int count_fps, int take_shot)
+ * with the present pass's effects, the video overlay, the FPS counter (count_fps: this frame counts as presented),
+ * the presented shots due (take_shots), the host's overlay hook. 1, or 2 with the video overlay. */
+static int compose_frame(id<MTLTexture> dst, int count_fps, int take_shots)
 {
     int shown = 1;
     double win_w = (double)dst.width, win_h = (double)dst.height;
@@ -3670,10 +3704,10 @@ static int compose_frame(id<MTLTexture> dst, int count_fps, int take_shot)
         shown += overlay_draw(dst, area, 640, 480);
     }
     nv2a_post_fps_counter(R.cb, dst, count_fps);
-    if (take_shot && g_shot_presented[0]) {
-        write_texture_bmp(dst, g_shot_presented);
-        fprintf(stderr, "[shot] frame %u (presented): %s\n", R.frame, g_shot_presented);
-        g_shot_presented[0] = 0;
+    if (take_shots) {
+        MtlShot s;
+        while (shot_take(1, &s))
+            write_shot(&s, dst, " (presented)");
     }
     if (nv2a_mtl_overlay_hook)
         nv2a_mtl_overlay_hook((__bridge void *)R.cb, (__bridge void *)dst);
@@ -3700,11 +3734,11 @@ static id<MTLTexture> offscreen_frame(CGSize size)
 /* Present the shown picture (and the video overlay over it). 0: not shown on screen; 1: presented; 2: with the
  * overlay. With no drawable (or no drawable size) and the overlay shot on, the frame is composed offscreen and not
  * presented: it does not count for the FPS counter and returns 0, so the idle overlay path keeps a pending shot as
- * before. from_flip: called from the title's flip (else the idle video-overlay path). Headless runs
+ * before. The same for a flip a presented shot waits for: it is taken from its own frame, seen or not. from_flip: called from the title's flip (else the idle video-overlay path). Headless runs
  * (RECOMP_VK_HEADLESS: no layer) never get here (flip), as before. */
 static int present(int from_flip)
 {
-    int shown, plan, size_ok;
+    int shown, plan, size_ok, shots = from_flip && composed_shot_waits();
     id<CAMetalDrawable> drawable = nil;
     id<MTLTexture> dst;
     CGSize size;
@@ -3719,7 +3753,7 @@ static int present(int from_flip)
         if (drawable && (drawable.texture.width < 1 || drawable.texture.height < 1))
             drawable = nil;
     }
-    plan = mu_present_plan(size_ok, drawable != nil, Opt.overlay_shot);
+    plan = mu_present_plan(size_ok, drawable != nil, Opt.overlay_shot || shots);
     if (plan == MU_PRESENT_SKIP)
         return 0;                        /* nothing shown: the movie hold and its pending calls stay */
     dst = plan == MU_PRESENT_DRAWABLE ? drawable.texture : offscreen_frame(size);
@@ -3727,11 +3761,7 @@ static int present(int from_flip)
         return 0;
     if (mu_present_shows(plan))
         g_movie_hold = mu_movie_hold(g_movie_hold, atomic_exchange(&g_movie_frames, 0) != 0, Opt.movie43_hold);
-    /* A presented shot (RECOMP_SHOT_PRESENTED) is asked for in the title's flip (write_shot, just before this call), so
-     * an offscreen frame takes it only from the flip: the shot is of the frame it was asked for. The idle video-overlay
-     * path cannot tell whose request is pending (it may be left from a flip that showed nothing), so it keeps it
-     * pending for the next composed frame, as before Item C. On screen nothing changes. */
-    shown = compose_frame(dst, mu_present_counts_fps(plan), mu_present_takes_shot(plan, from_flip));
+    shown = compose_frame(dst, mu_present_counts_fps(plan), shots);
     if (plan != MU_PRESENT_DRAWABLE)
         return mu_present_result(plan, shown);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
@@ -3944,7 +3974,7 @@ static void flip(void)
     hold_frame_cap();
     release_held();
     repeat_switch_frame();
-    R.frame++;
+    __atomic_store_n(&R.frame, R.frame + 1, __ATOMIC_RELAXED);   /* shot_add reads it on other threads */
     now = now_ms();
     if (R.first_flip_ms <= 0)
         R.first_flip_ms = now;
@@ -3962,6 +3992,9 @@ static void flip(void)
     write_dumps();
     if (!R.headless)                     /* headless (RECOMP_VK_HEADLESS): no present, no offscreen frame */
         present(1);
+    pthread_mutex_lock(&g_shot_lock);
+    mtl_shot_missed(&g_shots, nv2a_pb_swap_fence());
+    pthread_mutex_unlock(&g_shot_lock);
     {
         NvPostSurf ps = { 0 };
         if (R.shown_target >= 0) {
@@ -3996,7 +4029,7 @@ static void overlay_tick(volatile uint32_t *regs)
 {
     double now;
     int showing, shown;
-    char stem[600] = "";
+    MtlShot shot;
 
     Ov.regs = regs;
     showing = pvideo_showing(regs);
@@ -4025,17 +4058,12 @@ static void overlay_tick(volatile uint32_t *regs)
             nv2a_ft_dump_written();
         }
         shown = present(0);
-        if (shown == 2) {                    /* a shot asked for now is the movie frame on screen */
-            pthread_mutex_lock(&g_shot_lock);
-            snprintf(stem, sizeof stem, "%s", g_shot_stem);
-            g_shot_stem[0] = 0;
-            pthread_mutex_unlock(&g_shot_lock);
-        }
-        if (stem[0] && Ov.rows) {
+        /* a shot of the next picture is the movie frame on screen; one of a step's flip waits for that flip */
+        while (shown == 2 && Ov.rows && shot_take(0, &shot)) {
             char path[700];
-            snprintf(path, sizeof path, "%s.bmp", stem);
-            mu_write_bmp(path, Ov.rows, Ov.w, Ov.h, (size_t)Ov.w * 4);
-            fprintf(stderr, "[shot] overlay: %s\n", path);
+            snprintf(path, sizeof path, "%s.bmp", shot.stem);
+            fprintf(stderr, "[shot] overlay: %s%s\n", path,
+                    mu_write_bmp(path, Ov.rows, Ov.w, Ov.h, (size_t)Ov.w * 4) ? "" : " could not be written");
         }
         if (R.upload) {
             close_upload_blit();
@@ -4147,5 +4175,9 @@ void nv2a_mtl_wait_gpu(int timeout_ms)
         struct timespec ts = { 0, 1000000 };
         nanosleep(&ts, NULL);
     }
+    pthread_mutex_lock(&g_shot_lock);
+    for (unsigned i = 0; i < g_shots.n; i++)
+        fprintf(stderr, "[shot] not taken, the game quit before its flip: %s\n", g_shots.item[i].stem);
+    pthread_mutex_unlock(&g_shot_lock);
     mp_finish();
 }

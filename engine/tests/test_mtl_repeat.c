@@ -147,7 +147,7 @@ static void test_stage0_writes_tex0(void)
 
 static void test_texture_state(void)
 {
-    static const int words[] = { 1, 2, 3, 4, 5, 7, 8, 9 };
+    static const int words[] = { 1, 2, 3, 5, 9 };
     Case c;
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; i++) {
         base_case(&c);
@@ -155,8 +155,32 @@ static void test_texture_state(void)
         CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
     }
     base_case(&c);                       /* another palette */
+    c.regs[0x1B04u / 4] = c.regs[0x1B44u / 4] = 0x00010B29u;   /* 8-bit indexed: the palette is read */
+    CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
     c.b.pal_va[1] = 0x00777000u;
     CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    /* A swizzled or DXT image reads no pitch, no image size and no palette: a leftover of the stage's former image
+     * there (HP3, the cut after the fight: stage 0 kept a 640-pitch surface's words) does not make it another
+     * texture. */
+    for (unsigned k = 0; k < 2; k++) {
+        static const uint32_t fmt[] = { 0x03510E29u, 0x00010629u };
+        base_case(&c);
+        c.regs[0x1B04u / 4] = c.regs[0x1B44u / 4] = fmt[k];
+        c.regs[0x1B10u / 4] = 0x0A000000u;
+        c.regs[0x1B1Cu / 4] = 0x028001E0u;
+        c.regs[0x1B20u / 4] = 0x0280F000u;
+        c.b.pal_va[0] = 0x0280F000u;
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
+    }
+    for (int w = 4; w <= 8; w++) {       /* a linear image reads pitch and size, an indexed one its palette word */
+        if (w == 5 || w == 6)
+            continue;
+        base_case(&c);
+        c.regs[0x1B04u / 4] = c.regs[0x1B44u / 4] = w == 8 ? 0x00010B29u : 0x00011229u;
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);
+        c.regs[(0x1B40u + 4u * (uint32_t)w) / 4] ^= 0x100u;
+        CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 0);
+    }
     base_case(&c);                       /* the bump words (unused by a 2D stage) do not matter */
     c.regs[(0x1B40u + 0x28u) / 4] = 0x3F800000u;
     CHECK(mr_repeat_layer_find(&c.cs, &c.b, 0) == 1);

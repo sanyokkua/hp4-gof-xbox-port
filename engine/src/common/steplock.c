@@ -188,7 +188,7 @@ unsigned game_steplock_flip(unsigned asked)
  * in the same iteration (the loop's own wait for 10 ms) gets the next interval, which on the Xbox is the next flip. */
 static int frame_site(uint32_t caller)
 {
-    return caller == A->gui_site || caller == A->race_site;
+    return caller && (caller == A->gui_site || caller == A->race_site);   /* 0: no such site */
 }
 
 /* The present interval in vblanks as D3D's Swap builds it from the present word; no word (0): one vblank. */
@@ -558,8 +558,6 @@ void sl_world_update(uint32_t dt_bits)
     s_frame++;
 }
 
-void nv2a_mtl_shot(const char *stem);
-
 void sl_race_batch(uint32_t world)
 {
     static FILE *log;
@@ -591,8 +589,8 @@ void sl_race_batch(uint32_t world)
             nanosleep(&d, NULL);
         }
     }
-    {   /* <P>_SHOT_STEPS=<b1,b2,...> with <P>_SHOT_DIR: a picture of the frame drawn after each listed race batch
-         * (<dir>/b<batch>.bmp), so two runs can be compared at the same race step */
+    {   /* <P>_SHOT_STEPS=<b1,b2,...> with <P>_SHOT_DIR: a picture of the first frame presented after each listed race
+         * batch (<dir>/b<batch>.bmp), so two runs can be compared at the same race step */
         const char *list = getenv(ENV("SHOT_STEPS")), *dir = getenv(ENV("SHOT_DIR"));
         if (list && dir) {
             const char *p = list;
@@ -604,7 +602,7 @@ void sl_race_batch(uint32_t world)
                 if (b == s_race_frame) {
                     char stem[600];
                     snprintf(stem, sizeof stem, "%s/b%05ld", dir, b);
-                    nv2a_mtl_shot(stem);
+                    xdk_d3d_shot(stem);
                 }
                 p = *end == ',' ? end + 1 : end;
             }

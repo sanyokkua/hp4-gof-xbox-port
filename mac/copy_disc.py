@@ -130,8 +130,12 @@ def game_copy_list(game_id):
 
 def check_installed(dest, names):
     """Everything the copy would bring (`names`: a game's `copy` list) must be in the game folder `dest`. For a build
-    from the installed files: default.xbe alone does not make a whole game."""
-    there = {n.lower() for n in os.listdir(dest)}
+    from the installed files: default.xbe alone does not make a whole game. An emptied folder counts as missing; single files in it are not checked."""
+    def holds_a_file(path):
+        return not os.path.isdir(path) or any(f != ".DS_Store" and os.path.isfile(os.path.join(folder, f))
+                                              for folder, _, files in os.walk(path) for f in files)
+
+    there = {n.lower() for n in os.listdir(dest) if holds_a_file(os.path.join(dest, n))}
     missing = [n for n in names if n.lower() not in there]
     if missing:
         raise CopyError("The game folder %s has no %s. Close this window and open the installer again, choose Remove (your "
@@ -181,6 +185,11 @@ def _inside(dest, rel):
     return parent == root or parent.startswith(root + os.sep)
 
 
+def _ours(path):
+    """merge()'s record is a plain file; a folder or a link of that name is somebody else's."""
+    return os.path.isfile(path) and not os.path.islink(path)
+
+
 def _damaged(dest):
     return CopyError("The record of an earlier copy that was cut short is damaged. Move %s.merge-log and %s.merge-old to "
                      "another folder, then try again." % (dest, dest))
@@ -210,11 +219,11 @@ def recover(dest):
     <dest>.merge-done: the merge was committed, only its replaced files were still being deleted: delete them.
     Else <dest>.merge-log (one JSON line a step, written before the step): undo the steps, newest first, so the game
     folder is as it was before that merge; when that folder is gone (Remove), its replaced files go too.
-    With neither there was no merge: a folder called <dest>.merge-old is not ours."""
+    With neither there was no merge: a folder called <dest>.merge-old is not ours (see _ours)."""
     old, log, done = dest + ".merge-old", dest + ".merge-log", dest + ".merge-done"
-    if not os.path.lexists(done) and not os.path.lexists(log):
+    if not _ours(done) and not _ours(log):
         return
-    if not os.path.lexists(done) and os.path.isdir(dest):
+    if not _ours(done) and os.path.isdir(dest):
         for kind, rel in reversed(_journal(dest)):
             to = os.path.join(dest, rel)
             if kind == "created" and os.path.lexists(to):
@@ -236,7 +245,8 @@ def recover(dest):
                 os.makedirs(os.path.dirname(os.path.join(dest, rel)), exist_ok=True)
                 os.replace(os.path.join(old, rel), os.path.join(dest, rel))
     for path in (old, log, done):
-        _remove(path)
+        if path == old or _ours(path):
+            _remove(path)
 
 
 def merge(part, dest):
@@ -247,8 +257,9 @@ def merge(part, dest):
     (<dest>.merge-done) and the replaced files are deleted with SIGTERM held back: a Stop then no longer undoes it."""
     recover(dest)
     old, log_path, done = dest + ".merge-old", dest + ".merge-log", dest + ".merge-done"
-    if os.path.lexists(old):
-        raise CopyError("%s is in the way. Move it to another folder, then try again." % old)
+    for path in (old, log_path, done):
+        if os.path.lexists(path):
+            raise CopyError("%s is in the way. Move it to another folder, then try again." % path)
     log = open(log_path, "w", encoding="utf-8", buffering=1)     # line-buffered: each step is written before it runs
 
     def step(kind, path):

@@ -29,7 +29,8 @@ from .lifter import call_flag_import, _call_flag_export, _operand_width
 from .lifter import INEXACT_FLAG_WRITERS, unsure_flag_writer
 from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
                      _RESULT_SNAPSHOT_SETTERS, _as_addr_set,
-                     detect_setjmp_helpers, _func_ident, _operand_width)
+                     detect_setjmp_helpers, _func_ident, _operand_width,
+                     table_slots)
 
 
 # Join states that answer only some conditions (see _merge_flag_states).
@@ -1377,6 +1378,18 @@ class FunctionTranslator:
                 jumps.append(insn)
         return jumps
 
+    def _switch_bounds(self, instructions):
+        """{table VA: slots its range check allows} for this body's indexed
+        jumps (the largest, when several dispatch through one table)."""
+        by_end = {insn.end_address: insn for insn in instructions}
+        bounds = {}
+        for jump in self._indexed_jumps(instructions):
+            count = self._switch_bound(by_end, jump)
+            if count:
+                table = jump.operands[0].mem_disp
+                bounds[table] = max(count, bounds.get(table, 0))
+        return bounds
+
     def _switch_bound(self, by_end, jump):
         """Entries the dispatch's own range check allows, or None.
 
@@ -1415,6 +1428,8 @@ class FunctionTranslator:
                 if offset is None or offset + count > len(self.xbe_data):
                     return None
                 return max(self.xbe_data[offset:offset + count]) + 1
+            elif branch is not None and not _keeps_flags(insn.mnemonic):
+                return None     # the branch reads these flags, not a cmp's
             elif insn.regs_written and index in insn.regs_written:
                 return None
             insn = by_end.get(insn.address)
@@ -1539,9 +1554,10 @@ class FunctionTranslator:
         """
         full = {}
         saved = (self.lifter.func_start, self.lifter.func_end,
-                 self.lifter.jump_table_targets)
+                 self.lifter.jump_table_targets, self.lifter.switch_bounds)
         self.lifter.func_start, self.lifter.func_end = start, end
         self.lifter.jump_table_targets = {}
+        self.lifter.switch_bounds = self._switch_bounds(instructions)
         try:
             for insn in instructions:
                 if (insn.mnemonic != "jmp" or insn.jump_target is not None
@@ -1556,7 +1572,8 @@ class FunctionTranslator:
                         insn.operands)
         finally:
             (self.lifter.func_start, self.lifter.func_end,
-             self.lifter.jump_table_targets) = saved
+             self.lifter.jump_table_targets,
+             self.lifter.switch_bounds) = saved
         return full
 
     def _decode_switch_tail(self, start, end, upper, body, census):
@@ -1685,6 +1702,7 @@ class FunctionTranslator:
                 instructions = (
                     self.disasm.disassemble_function(raw_bytes, start, end)
                     if raw_bytes else [])
+            bounds = self._switch_bounds(instructions)
             for insn in instructions:
                 if (insn.mnemonic != "jmp" or insn.jump_target
                         or not insn.operands
@@ -1692,14 +1710,15 @@ class FunctionTranslator:
                     continue
                 operand = insn.operands[0]
                 if operand.mem_index and not operand.mem_base:
-                    sites.append((start, end, operand.mem_disp))
+                    table = operand.mem_disp
+                    sites.append((start, end, table, table_slots(bounds, table)))
 
         # A table ends where the next indexed jump's table begins.
-        tables = sorted({table for _, _, table in sites})
+        tables = sorted({table for _, _, table, _ in sites})
         arms = {}
-        for start, end, table in sites:
+        for start, end, table, slots in sites:
             following = bisect.bisect_right(tables, table)
-            limit = table + 4 * 256
+            limit = table + 4 * slots
             if following < len(tables):
                 limit = min(limit, tables[following])
             # MSVC places a switch table after the code it indexes.
@@ -1839,6 +1858,7 @@ class FunctionTranslator:
                 if slide_continuations - entry_points:
                     entry_points.update(slide_continuations)
                     changed = True
+            bounds = self._switch_bounds(instructions)
             for insn in instructions:
                 if not insn.is_jump or insn.jump_target is not None:
                     continue
@@ -1884,6 +1904,7 @@ class FunctionTranslator:
                            if embedded else table_va)
                 targets = self._read_local_jump_table(
                     table_va, start, upper,
+                    max_entries=table_slots(bounds, table_va),
                     min_entry_va=minimum if coalescing else None)
                 if not targets:
                     continue
@@ -1941,10 +1962,11 @@ class FunctionTranslator:
 
     def _read_local_jump_table(self, table_va, lower, upper,
                                max_entries=256, min_entry_va=None):
-        """Read the contiguous pointer cluster around an indexed-jump base."""
-        def scan(step, first):
+        """Read the contiguous pointer cluster around an indexed-jump base:
+        up to max_entries from the base on, up to 256 before it."""
+        def scan(step, first, count):
             targets = []
-            for index in range(first, max_entries + first):
+            for index in range(first, count + first):
                 entry_va = table_va + step * index * 4
                 if min_entry_va is not None and entry_va < min_entry_va:
                     break
@@ -1959,8 +1981,8 @@ class FunctionTranslator:
                 targets.append(target)
             return targets
 
-        backward = scan(-1, 1)
-        forward = scan(1, 0)
+        backward = scan(-1, 1, 256)
+        forward = scan(1, 0, max_entries)
         if len(backward) + len(forward) < 2:
             return []
         backward.reverse()
@@ -2930,6 +2952,7 @@ class FunctionTranslator:
                         self.disasm.disassemble_function(raw_bytes, start, end))
         if not instructions:
             return [], []
+        self.lifter.switch_bounds = self._switch_bounds(instructions)
         authoritative_jump_tables = self._authoritative_jump_tables(
             instructions, validated_jump_tables)
         self.lifter.jump_table_targets = (
@@ -2958,6 +2981,7 @@ class FunctionTranslator:
                     raw_bytes, start, end, resync=resync)
                 if not instructions:
                     return [], []
+                self.lifter.switch_bounds = self._switch_bounds(instructions)
                 (imm_refs, computed_jump_edges, debug_slide_int3s,
                  debug_slide_bypasses,
                  switch_leaders) = self._control_flow_census(

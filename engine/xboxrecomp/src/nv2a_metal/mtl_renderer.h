@@ -7,6 +7,8 @@
 #ifndef MTL_RENDERER_H
 #define MTL_RENDERER_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -52,8 +54,11 @@ void nv2a_mtl_set_repeat_layer_fix(int on);
  * instead of widening it; with the flag off nothing changes. Call once per movie frame. */
 void nv2a_mtl_movie_frame(void);
 /* Proof tool: write the next presented picture (and the RECOMP_GL_DUMP_SURF targets) as
- * <stem>.bmp at the next flip. Any thread. */
+ * <stem>.bmp at the next flip the renderer reaches. Any thread. */
 void nv2a_mtl_shot(const char *stem);
+/* The same, of the first flip the title issues after this call, however far behind the renderer is. next_fence: the
+ * number D3D gives its next fence (mtl_shot.h). Requests queue; each gives one file. */
+void nv2a_mtl_shot_after(const char *stem, uint32_t next_fence);
 
 #ifdef __cplusplus
 }

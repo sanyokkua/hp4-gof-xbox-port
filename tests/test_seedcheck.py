@@ -7,9 +7,12 @@ hold data), or is a free address with no plausible prologue that no run observed
 the XBE (summary.json binary_sha1).
 Run: python3 -IB -m unittest discover -s tests -p 'test_seedcheck.py'   (needs capstone)
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -109,6 +112,75 @@ class Pairing(unittest.TestCase):
             self.assertIn("re-run tools.disasm", seedcheck.pairing_problem(xbe, fjson))
             os.remove(os.path.join(d, "summary.json"))
             self.assertIn("re-run tools.disasm", seedcheck.pairing_problem(xbe, fjson))
+
+
+class Reference(unittest.TestCase):
+    """A free start with no plausible prologue that no run called, proven by the instruction or data word that holds
+    its address (HP4 GoF 0x1CBB0, stored by a mov; 0x2B7385, in a driver table)."""
+    CODE = bytes.fromhex(
+        "c7442404" "20100000" "c3"               # 0x1000 f: mov dword [esp+4], 0x1020; ret
+        "b8ba201000" "c3"                        # 0x1009 g: mov eax, 0x0010_20BA (BA 20 10 00 00 = mov edx, 0x1020)
+        "cc" "68" "20100000" "c3"                # 0x100F free: padding, push 0x1020; ret
+        "cccccccccccccccccccc"                   # 0x1016
+        "8bc1" "c3")                             # 0x1020 free: mov eax, ecx; ret
+    TABLE = struct.pack("<3I", 0x1020, 0x1234, 0x1020)
+    SECS = [("TEXT", 0x1000, len(CODE), CODE, True), ("DATA", 0x2000, len(TABLE), TABLE, False)]
+    FUNCS = [(0x1000, 0x1009), (0x1009, 0x100F)]
+
+    def probs(self, ref, va=0x1020):
+        return seedcheck.check(self.SECS, self.FUNCS, va, ref=ref)[1]
+
+    def test_an_instruction_or_a_data_word_proves_it(self):
+        for ref in (0x1000, 0x1010, 0x2000, 0x2008):
+            self.assertEqual(self.probs(ref), [], hex(ref))
+        self.assertIn("referenced by 0x00001000 (mov dword ptr [esp + 4], 0x1020)",
+                      seedcheck.check(self.SECS, self.FUNCS, 0x1020, ref=0x1000)[0])
+
+    def test_a_reference_that_does_not_hold_the_address_is_a_problem(self):
+        for ref in (0x2004, 0x2002, 0x1008, 0x1004, 0x9000, 0x100A):
+            self.assertEqual(self.probs(ref)[-1], "0x%08X does not reference 0x00001020" % ref, hex(ref))
+        self.assertEqual(len(self.probs(0x2004)), 2)              # and the start stays unproven
+
+    def test_a_false_mark_is_a_problem_even_on_a_good_start(self):
+        self.assertEqual(self.probs(0x2004, va=0x1000), ["0x00002004 does not reference 0x00001000"])
+
+    def test_the_other_checks_still_hold(self):
+        self.assertEqual(self.probs(0x2000, va=0x1016), ["starts with padding or zero fill",
+                                                        "0x00002000 does not reference 0x00001016"])
+
+    def test_arguments_and_seed_entries(self):
+        self.assertEqual(seedcheck.parse_target("0x1020@0x2000"), (0x1020, 0x2000))
+        self.assertEqual(seedcheck.parse_target("1020"), (0x1020, None))
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "seed_functions.json")
+            with open(path, "w") as f:
+                json.dump([{"start": "0x00001020", "ref": "0x00002000"}, {"start": "0x00001000"}, 4096], f)
+            self.assertEqual(seedcheck.seed_targets(path), [(0x1020, 0x2000)])
+
+    def test_a_reference_inside_a_string_is_refused(self):
+        for runs in ([(0x2000, 12)], [(0x1FFE, 4)]):
+            info, probs = seedcheck.check(self.SECS, self.FUNCS, 0x1020, ref=0x2000, data_runs=runs)
+            self.assertNotIn("referenced by", info)
+            self.assertIn("0x00002000 lies inside the string at 0x%08X" % runs[0][0], probs)
+            self.assertEqual(len(probs), 2)                       # and the start stays unproven
+
+    def test_a_malformed_argument_is_an_error(self):
+        for text in ("10100@", "@10100", "100000000", "10100@100000000", "-1", "zz"):
+            with self.assertRaises(ValueError, msg=text):
+                seedcheck.parse_target(text)
+
+    def test_bad_arguments_print_a_message_and_exit_2(self):
+        for argv, word in ((["10100@"], "10100@"), (["100000000"], "32 bits"), (["--seeds"], "--seeds needs a file"),
+                           (["--seeds", "/no/such/seeds.json"], "/no/such/seeds.json")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(seedcheck.main(argv), 2, argv)
+            self.assertIn(word, err.getvalue())
+
+    def test_run_takes_va_ref_pairs(self):
+        out = []
+        self.assertEqual(seedcheck.run(self.SECS, self.FUNCS, [(0x1020, 0x2000), 0x1000], out.append), 0)
+        self.assertEqual(len(out), 2)
 
 
 if __name__ == "__main__":

@@ -231,6 +231,15 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         d->regs[NV_PAPU_FEAV] = argument;
         break;
 
+    case NV1BA0_PIO_SYNC_NOTIFY:
+        /* Methods run at once here, so every method before this one is done: notifier 0 reads done. Memory only, no
+         * interrupt (DirectSound polls it). */
+        stb_phys(address_space_memory, d->regs[NV_PAPU_FENADDR] + 15, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
+        break;
+
+    case NV1BA0_PIO_SET_SE_RUN:
+        break;   /* not modelled (apu_regs.h) */
+
     case NV1BA0_PIO_VOICE_ON: {
         selected_handle = argument & NV1BA0_PIO_VOICE_ON_HANDLE;
         VLOG("v%03X on fmt %08X\n", (unsigned long)GetTickCount(), (unsigned)selected_handle,
@@ -547,6 +556,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FEMETHMODE_TRAPPED;
             d->regs[NV_PAPU_FECTL] &= ~NV_PAPU_FECTL_FETRAPREASON;
             d->regs[NV_PAPU_FECTL] |= NV_PAPU_FECTL_FETRAPREASON_REQUESTED;
+            qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);   /* once per trap (update_irq) */
             d->set_irq = true;
         }
         break;
@@ -1559,7 +1569,12 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
 
             if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
-                fe_method(d, SE2FE_IDLE_VOICE, v);
+                /* The front end stops while trapped: a second idle voice in
+                 * this frame must not overwrite the pending trap's FEDECPARAM.
+                 * It is still in the list and traps on a later frame. */
+                if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+                    != NV_PAPU_FECTL_FEMETHMODE_TRAPPED)
+                    fe_method(d, SE2FE_IDLE_VOICE, v);
             } else {
                 /* Process voice directly (single-threaded) */
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);

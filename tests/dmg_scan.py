@@ -13,6 +13,7 @@ import json
 import os
 import re
 import struct
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "mac"))
@@ -121,16 +122,35 @@ def code_windows(code):
     return [w for w in wins if len(set(w)) >= MIN_DISTINCT and not counting_table(w)]
 
 
-def check_names(files, discs, layout=((), ())):
+KIT_TOOLS, REPO_TOOLS = "/Contents/Resources/kit/lift/tools/", "engine/xboxrecomp/tools/"     # staged from here
+
+
+def own_tool_file(path, rel, repo):
+    """True when a kit file is, byte for byte, the file of the lifter's tools that the source tree `repo` has committed
+    (not the one lying there now: that may be overwritten). Such a folder may be named like one on a disc (recomp/data)."""
+    app, found, inside = rel.replace(os.sep, "/").partition(KIT_TOOLS)
+    if not repo or not found or "/" in app:
+        return False
+    try:
+        kept = subprocess.run(["git", "-C", repo, "cat-file", "blob", "HEAD:./" + REPO_TOOLS + inside],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        with open(path, "rb") as f:
+            return kept.returncode == 0 and f.read() == kept.stdout
+    except OSError:
+        return False
+
+
+def check_names(files, discs, layout=((), ()), repo=None):
     """layout: a game's disc layout (game_patterns.load): its top entries are refused as a file name or as any folder
-    on the file's path (a copied disc folder), its data patterns as file names."""
+    on the file's path (a copied disc folder; not for the lifter's own files, own_tool_file), its data patterns as file
+    names."""
     disc_names = {os.path.basename(p).lower() for disc in discs for p, size in disc.files if size >= MIN_FILE}
     top = {t.lower() for t in layout[0]}
     patterns = BAD_NAMES + tuple(layout[1])
-    for _, rel in files:
+    for path, rel in files:
         name = os.path.basename(rel)
         parts = [p.lower() for p in rel.replace(os.sep, "/").split("/")]
-        if top.intersection(parts):
+        if parts[-1] in top or (top.intersection(parts) and not own_tool_file(path, rel, repo)):
             bad("a file of a game's disc (games/<id>/game.json): " + rel)
         elif any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in patterns):
             bad("a game or generated file by name: " + rel)
@@ -248,9 +268,10 @@ def main(argv):
     except game_patterns.PatternError as e:
         print("FAIL: " + str(e))
         return 1
-    check_names(files, discs, layout)
+    repo = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
+    check_names(files, discs, layout, repo)
     try:
-        check_kit_layout(files, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+        check_kit_layout(files, repo)
         check_discs(files, discs)
         check_content(files, discs)
     except OSError as e:

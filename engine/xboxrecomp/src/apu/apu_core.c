@@ -80,11 +80,15 @@ extern void xbox_set_irq_line(uint32_t vector, int level);
 #define pci_irq_assert(dev)   xbox_set_irq_line(5, 1)
 #define pci_irq_deassert(dev) xbox_set_irq_line(5, 0)
 
+/* FETINTSTS is raised once, when the front end traps (fe_method in apu_vp.c),
+ * not derived here from FECTL. DirectSound's ISR acknowledges ISTS first, then
+ * handles the trap from FEDECMETH/FEDECPARAM and sets the front end running;
+ * it never clears the trap reason. Raising it again on that acknowledge (FECTL
+ * still trapped) kept the line up, and the ISR ran a second time on the stale
+ * voice index after its handler had freed the voice. The old mask test also
+ * took a halted front end (0x80) for a trapped one (0xE0). */
 static void update_irq(MCPXAPUState *d)
 {
-    if (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
-        qatomic_or(&d->regs[NV_PAPU_ISTS], NV_PAPU_ISTS_FETINTSTS);
-    }
     if ((d->regs[NV_PAPU_IEN] & NV_PAPU_ISTS_GINTSTS) &&
         ((d->regs[NV_PAPU_ISTS] & ~NV_PAPU_ISTS_GINTSTS) &
          d->regs[NV_PAPU_IEN])) {

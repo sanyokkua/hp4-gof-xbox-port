@@ -480,6 +480,8 @@ static void reg_store(uint32_t method, uint32_t param)
 static float reg_f(uint32_t method) { float f; memcpy(&f, &s_reg[method / 4], 4); return f; }
 
 static uint32_t s_sem_va;
+static uint32_t s_fence_done, s_swap_fence;   /* nv2a_pb_swap_fence; executor thread only */
+uint32_t nv2a_pb_swap_fence(void) { return s_swap_fence; }
 /* Set by the game thread (the D3D fence hook), read by the executor thread: an atomic word. */
 void nv2a_pb_set_semaphore_target(uint32_t guest_va) { __atomic_store_n(&s_sem_va, guest_va, __ATOMIC_RELEASE); }
 /* Slot + 1 of each method in s_unhandled, so counting one is not a search. */
@@ -3267,6 +3269,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
      * not added: titles leave odd values in it). */
     if (method == 0x1D70) {
         s_vmem_epoch++;
+        s_fence_done = param;
         uint32_t sem = __atomic_load_n(&s_sem_va, __ATOMIC_ACQUIRE);
         if (sem && xbox_GuestSpanMapped(sem, 4)) {   /* the word the title named, only where memory is mapped now */
             uint32_t v = param;   /* memcpy: the title may name a word that is not 4-byte aligned */
@@ -3453,6 +3456,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                          ? (s_gpu.flip_write + 1) % s_gpu.flip_modulo
                          : s_gpu.flip_write + 1;
         s_gpu.flips++;
+        s_swap_fence = s_fence_done;
         /* Now and then, so a killed run still leaves a report. */
         if (sw_verbose() && s_gpu.flips % 600 == 0)
             nv2a_pb_exec_report();

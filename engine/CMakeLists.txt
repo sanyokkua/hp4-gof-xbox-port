@@ -163,6 +163,10 @@ add_executable(test_usb_pad tests/test_usb_pad.c ${XBOXRECOMP_DIR}/src/usb/usb_p
                ${XBOXRECOMP_DIR}/src/usb/ohci_core.c)
 target_include_directories(test_usb_pad PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME usb_pad COMMAND test_usb_pad)
+# XAPI's device list for a title that ignores XGetDevices's result (src/xdk/xapi_devices.h).
+add_executable(test_xapi_devices tests/test_xapi_devices.c)
+target_include_directories(test_xapi_devices PRIVATE src)
+add_test(NAME xapi_devices COMMAND test_xapi_devices)
 # win32_compat: waitable timers, handle registry, PulseEvent and waiter count, delete on close, InterlockedOr/And, GetThreadId.
 add_executable(test_win32_compat tests/test_win32_compat.c)
 target_link_libraries(test_win32_compat PRIVATE platform)
@@ -196,8 +200,17 @@ add_test(NAME mtl_cachefile COMMAND test_mtl_cachefile)
 add_executable(test_mtl_util tests/test_mtl_util.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_util.c)
 target_include_directories(test_mtl_util PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME mtl_util COMMAND test_mtl_util)
+# Which flip a proof picture is taken from (mtl_shot.c), and the fence the executor gives each flip.
+add_executable(test_mtl_shot tests/test_mtl_shot.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_shot.c)
+target_include_directories(test_mtl_shot PRIVATE ${XBOXRECOMP_DIR}/src)
+add_test(NAME mtl_shot COMMAND test_mtl_shot)
+add_executable(test_nv2a_flip_fence tests/test_nv2a_flip_fence.c)
+target_include_directories(test_nv2a_flip_fence PRIVATE ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_nv2a_flip_fence PRIVATE xboxrecomp)
+add_test(NAME nv2a_flip_fence COMMAND test_nv2a_flip_fence)
 # The repeated-layer matcher (mtl_repeat.c) on hand-built register states.
 add_executable(test_mtl_repeat tests/test_mtl_repeat.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_repeat.c
+               ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_util.c
                ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
 target_include_directories(test_mtl_repeat PRIVATE ${XBOXRECOMP_DIR}/src)
 add_test(NAME mtl_repeat COMMAND test_mtl_repeat)
@@ -225,10 +238,23 @@ target_include_directories(test_apu_mixmath PRIVATE ${XBOXRECOMP_DIR}/src/apu)
 target_link_libraries(test_apu_mixmath PRIVATE m)
 add_test(NAME apu_mixmath COMMAND test_apu_mixmath)
 
+# The front end's idle-voice trap as DirectSound's ISR sees it: one FETINTSTS per trap, and a second idle voice in a
+# frame waits for the trap to end (apu_core.c, apu_vp.c).
+add_executable(test_apu_fe_trap tests/test_apu_fe_trap.c)
+target_include_directories(test_apu_fe_trap PRIVATE ${XBOXRECOMP_DIR}/src/apu ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_apu_fe_trap PRIVATE xbox_apu m)
+add_test(NAME apu_fe_trap COMMAND test_apu_fe_trap)
+
 # The step lock's pure arithmetic (engine/src/common/steplock_logic.h).
 add_executable(test_steplock_logic tests/test_steplock_logic.c)
 target_include_directories(test_steplock_logic PRIVATE src/common)
 add_test(NAME steplock_logic COMMAND test_steplock_logic)
+
+# The step lock itself (steplock.c) on a table with a frame site of 0: none.
+add_executable(test_steplock_site tests/test_steplock_site.c)
+target_include_directories(test_steplock_site PRIVATE src src/common tests/lifted_stub ${XBOXRECOMP_DIR}/src
+                           ${XBOXRECOMP_DIR}/templates/runtime)
+add_test(NAME steplock_site COMMAND test_steplock_site)
 
 # Which 2D elements are one piece in the wide view (engine/src/common/wideview_logic.h).
 add_executable(test_wideview_logic tests/test_wideview_logic.c)

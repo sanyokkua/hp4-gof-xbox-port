@@ -12,6 +12,7 @@
  *   DirectSound: post a command to the DSP    xdk_dsound_dsp_post(sub_X_gen)
  *   AC'97 channel reset (thiscall)            xdk_ac97_reset(&addrs)
  *   D3D: load the video DAC's palette        xdk_d3d_dac_palette(sub_X_gen)
+ *   XAPI: XGetDevices (stdcall), only where the title ignores its result   xdk_xapi_get_devices(sub_X_gen)
  */
 #ifndef XDK_HOOKS_H
 #define XDK_HOOKS_H
@@ -19,7 +20,7 @@
 #include <stdint.h>
 
 typedef struct {
-    uint32_t d3d_device_ptr;    /* the global holding the D3D device: +0x2C fence written, +0x30 GPU semaphore */
+    uint32_t d3d_device_ptr;    /* the global holding the D3D device: +0x2C next fence, +0x30 GPU semaphore */
     uint32_t ac97_nabm_table;   /* a channel's NABM block offset by its index */
     void (*ds_lock)(void);      /* DirectSound lock / unlock (thiscall on a frame word) */
     void (*ds_unlock)(void);
@@ -38,6 +39,15 @@ void xdk_ac97_reset(const XdkAddrs *a);
  * or from the vblank handler: it writes the video DAC's palette (PRMDIO 0x6813C8/C9), which the Xbox applies to every
  * pixel at scan-out. The ramp goes to the renderer (kernel/video_gamma.h), which applies it at present. */
 void xdk_d3d_dac_palette(void (*gen)(void));
+
+/* XGetDevices for a title that ignores the result (xapi_devices.h says why): the devices it returns are reported by the
+ * next XGetDeviceChanges too. Not for a title that opens the pads from the result: it would open them twice. */
+void xdk_xapi_get_devices(void (*gen)(void));
+
+/* Proof tool: the picture of the first flip the title issues after this call (nv2a_mtl_shot_after), as <stem>.bmp. On a
+ * guest thread. Swap waits for a fence from the third one on; before that the device is not known here and the picture
+ * is the next one the renderer shows. */
+void xdk_d3d_shot(const char *stem);
 
 /* Step-lock seam (game_api.h's game_steplock_on() decides): called by xdk_d3d_vblank and on each Present. */
 void game_steplock_vblank(void);

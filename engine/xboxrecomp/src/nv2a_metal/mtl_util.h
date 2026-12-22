@@ -92,16 +92,13 @@ unsigned mu_movie_hold(unsigned hold, int seen, unsigned n);
 
 /* ---- one present ----
  * size_ok: the layer's drawable size is at least 1 x 1; got_drawable: nextDrawable gave one (asked only when size_ok);
- * overlay_shot: RECOMP_OVERLAY_SHOT. A frame goes to the drawable, offscreen (no drawable or no size, overlay shot on:
+ * overlay_shot: RECOMP_OVERLAY_SHOT, or a presented shot waits for this flip. A frame goes to the drawable, offscreen (no drawable or no size, overlay shot on:
  * composed for the shots, not presented) or nowhere. Headless runs never present and are not planned here. */
 enum { MU_PRESENT_SKIP, MU_PRESENT_DRAWABLE, MU_PRESENT_OFFSCREEN };
 int mu_present_plan(int size_ok, int got_drawable, int overlay_shot);
 int mu_present_shows(int plan);         /* a frame was composed: the movie hold moves */
 int mu_present_counts_fps(int plan);    /* the FPS counter counts it: on screen only */
 int mu_present_result(int plan, int shown);   /* present()'s result: shown on screen, else 0 */
-/* A pending presented shot (RECOMP_SHOT_PRESENTED) is written into this frame: always on screen (as before); offscreen
- * only from the title's flip (from_flip), where it was asked for. The idle video-overlay path keeps it pending. */
-int mu_present_takes_shot(int plan, int from_flip);
 /* RECOMP_FPS_COUNTER: "1" turns the FPS counter on at start. */
 int mu_fps_counter_env(const char *value);
 /* The offscreen frame's size: the drawable's when at least 1 x 1, else the picture's when known, else 640 x 480. */

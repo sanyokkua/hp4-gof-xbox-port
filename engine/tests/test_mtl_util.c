@@ -263,11 +263,6 @@ static void test_present_plan(void)
     /* the caller sees 0 for an offscreen frame (the idle overlay path keeps a pending shot, as before) */
     CHECK(mu_present_result(MU_PRESENT_DRAWABLE, 2) == 2 && mu_present_result(MU_PRESENT_OFFSCREEN, 2) == 0 &&
           mu_present_result(MU_PRESENT_SKIP, 1) == 0);
-    /* a pending presented shot: on screen as before; offscreen only in the title's own flip (the frame it was asked
-     * for), never on the idle video-overlay path (it stays pending for the next composed frame) */
-    CHECK(mu_present_takes_shot(MU_PRESENT_DRAWABLE, 1) && mu_present_takes_shot(MU_PRESENT_DRAWABLE, 0));
-    CHECK(mu_present_takes_shot(MU_PRESENT_OFFSCREEN, 1) && !mu_present_takes_shot(MU_PRESENT_OFFSCREEN, 0));
-    CHECK(!mu_present_takes_shot(MU_PRESENT_SKIP, 1));
     /* RECOMP_FPS_COUNTER, read at renderer start */
     CHECK(mu_fps_counter_env("1") && !mu_fps_counter_env("0") && !mu_fps_counter_env("") && !mu_fps_counter_env(NULL));
     /* offscreen size: the drawable's, else the picture's, else 640 x 480 */
