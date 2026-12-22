@@ -40,17 +40,31 @@ int usb_pad_button(const char *name, size_t n, int allow_thumbs, UsbPadButtons *
  * Unknown names are skipped. */
 void usb_pad_buttons(const char *s, const char *end, int allow_thumbs, UsbPadButtons *b);
 
-/* One step of a script: the buttons are held while t <= now < t + hold. */
+/* One step of a script: the buttons (and sticks) are held while t <= now < t + hold. */
 typedef struct {
     uint32_t      t, hold;         /* milliseconds                              */
     UsbPadButtons buttons;
+    int16_t       stick[4];        /* LX LY RX RY, where stick_mask has the bit */
+    uint8_t       stick_mask;      /* bit i: the step sets stick[i]             */
 } UsbPadStep;
 
-/* "<t>:<buttons>:<hold>,..." -> steps; at most `max` are stored. Parsing stops
- * at the first step without both colons; the steps before it are kept. Returns
- * the number of steps the script holds: more than `max` means it does not fit,
- * and the caller must refuse it (a cut script would run a different route). */
+#define USB_PAD_SCRIPT_BAD_STICK (-1)   /* usb_pad_script_parse: a malformed stick value */
+
+/* "<t>:<buttons>:<hold>,..." -> steps; at most `max` are stored. <buttons> are
+ * names joined by '+' (unknown names are skipped) and stick values: lx=<v>,
+ * ly=<v>, rx=<v>, ry=<v>, v a signed decimal -32768..32767 (no '+' sign: '+'
+ * joins names; ly=32767 is full up, as the pad reports it), e.g.
+ * "1000:ly=32767+lx=-16000+a:2000". A stick is held for the step's hold like a
+ * button and then left to the pad (centre without one). Parsing stops at the
+ * first step without both colons; the steps before it are kept. Returns the
+ * number of steps the script holds: more than `max` means it does not fit,
+ * and the caller must refuse it (a cut script would run a different route).
+ * Returns USB_PAD_SCRIPT_BAD_STICK when a stick token (one with '=') is not
+ * one of the four names with a value in range: the script must not run. */
 int usb_pad_script_parse(const char *text, UsbPadStep *steps, int max);
+
+/* Apply a held step to an input report: its buttons ORed in, its sticks set. */
+void usb_pad_step_press(const UsbPadStep *s, uint8_t report[USB_PAD_REPORT_LEN]);
 
 /* 1 while the step is held at `now` (ms). */
 int usb_pad_step_active(const UsbPadStep *s, uint32_t now);

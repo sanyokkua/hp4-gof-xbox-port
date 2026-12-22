@@ -87,6 +87,7 @@ static void test_script(void)
     check(s[0].t == 3000 && s[0].hold == 150 && s[0].buttons.digital == 0x10, "step 0");
     check(s[1].buttons.analog[0] == 0xFF && s[1].buttons.digital == 0x01, "unknown name skipped");
     check(s[2].t == 80000, "step 2");
+    check(s[0].stick_mask == 0 && s[1].stick_mask == 0 && s[2].stick_mask == 0, "button steps set no stick");
 
     check(!usb_pad_step_active(&s[0], 2999), "before t");
     check(usb_pad_step_active(&s[0], 3000), "at t");
@@ -103,6 +104,46 @@ static void test_script(void)
     n = usb_pad_script_parse("1:a:1,2:a:1,3:a:1", s, 2);
     check(n == 3, "a script longer than max: every step counted, so the caller can refuse it");
     check(s[1].t == 2 && s[2].t == 77, "only max steps stored");
+}
+
+static int16_t stick_at(const uint8_t *r, int i) { return (int16_t)(r[12 + 2 * i] | (r[13 + 2 * i] << 8)); }
+
+/* Stick steps: lx= ly= rx= ry= with a signed value, among the button names, held like them. */
+static void test_script_sticks(void)
+{
+    UsbPadStep s[4];
+    uint8_t r[USB_PAD_REPORT_LEN];
+    static const uint8_t no_analog[8];
+    static const int16_t centre[4];
+    int n;
+
+    n = usb_pad_script_parse("100:lx=-32768+ly=32767+a:50,200:ry=-1:10,300:start:5", s, 4);
+    check(n == 3, "stick steps parse");
+    check(s[0].stick_mask == 0x3 && s[0].stick[0] == -32768 && s[0].stick[1] == 32767, "lx and ly values");
+    check(s[0].buttons.analog[0] == 0xFF, "a button beside the sticks");
+    check(s[1].stick_mask == 0x8 && s[1].stick[3] == -1, "ry value");
+    check(s[2].stick_mask == 0 && s[2].buttons.digital == 0x10, "a step without sticks leaves them alone");
+
+    /* apply: the step's sticks replace the report's, its buttons are ORed in */
+    usb_pad_build_report(r, 0, no_analog, centre);
+    check(usb_pad_step_active(&s[0], 100), "held at t");
+    usb_pad_step_press(&s[0], r);
+    check(stick_at(r, 0) == -32768 && stick_at(r, 1) == 32767, "lx ly in the report");
+    check(stick_at(r, 2) == 0 && stick_at(r, 3) == 0, "rx ry untouched");
+    check(r[4] == 0xFF, "a pressed");
+
+    /* release: after t + hold the step is not applied, the report keeps the centred sticks */
+    check(!usb_pad_step_active(&s[0], 150), "released at t + hold");
+    usb_pad_build_report(r, 0, no_analog, centre);
+    check(stick_at(r, 0) == 0 && stick_at(r, 1) == 0, "centre after the hold");
+
+    /* malformed axis: the whole script is refused */
+    check(usb_pad_script_parse("100:a:5,200:lx=abc:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "lx=abc refused");
+    check(usb_pad_script_parse("100:lx=40000:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "out of range refused");
+    check(usb_pad_script_parse("100:lx=-32769:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "below range refused");
+    check(usb_pad_script_parse("100:lz=5:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "unknown axis refused");
+    check(usb_pad_script_parse("100:lx=:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "empty value refused");
+    check(usb_pad_script_parse("100:lx=5x:50", s, 4) == USB_PAD_SCRIPT_BAD_STICK, "trailing junk refused");
 }
 
 /* A long scripted route (a menu walk, a play test) fits: 1024 steps. */
@@ -238,6 +279,7 @@ int main(void)
     test_names();
     test_script();
     test_script_limit();
+    test_script_sticks();
     test_cmd();
     test_bus();
     test_done_queue();

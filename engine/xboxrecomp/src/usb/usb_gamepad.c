@@ -302,7 +302,9 @@ static uint8_t synthetic_buttons(void)
  * RECOMP_PAD_SCRIPT="<t>:<buttons>:<hold>,..." presses buttons on pad 1 for
  * `hold` ms from `t` ms, the clock starting at the first report pad 1 serves
  * (so a slow boot does not shift it). Names: up down left right start back
- * lthumb rthumb a b x y black white lt rt, joined by '+'. Used by the docs'
+ * lthumb rthumb a b x y black white lt rt, joined by '+', and the sticks as
+ * lx=<v> ly=<v> rx=<v> ry=<v> (signed, -32768..32767; ly=32767 is up) among
+ * them, held like a button (usb_pad_core.h). Used by the docs'
  * menu route and the release checks. At most USB_PAD_SCRIPT_MAX (1024) steps:
  * a longer script is an error on stderr and does not run at all. RECOMP_PAD2_SCRIPT is the same for pad 2,
  * on pad 1's clock, and puts pad 2 on the bus. RECOMP_PAD_CMD=<file> drives
@@ -329,7 +331,12 @@ static PadScript *script_of(int pad)
         const char *spec = getenv(vars[pad]);
         ps->loaded = 1;
         ps->count = usb_pad_script_parse(spec, ps->steps, USB_PAD_SCRIPT_MAX);
-        if (ps->count > USB_PAD_SCRIPT_MAX) {
+        if (ps->count == USB_PAD_SCRIPT_BAD_STICK) {
+            fprintf(stderr, "  PAD%d: ERROR: %s has a malformed stick value (lx= ly= rx= ry=, -32768..32767): "
+                    "the script is not run\n", pad + 1, vars[pad]);
+            fflush(stderr);
+            ps->count = 0;
+        } else if (ps->count > USB_PAD_SCRIPT_MAX) {
             fprintf(stderr, "  PAD%d: ERROR: %s has %d steps, the limit is %d: the script is not run\n",
                     pad + 1, vars[pad], ps->count, USB_PAD_SCRIPT_MAX);
             fflush(stderr);
@@ -354,7 +361,7 @@ static void pad_script_apply(int pad, unsigned long now_ticks, uint8_t *report)
     for (i = 0; i < ps->count; i++) {
         if (!usb_pad_step_active(&ps->steps[i], now))
             continue;
-        usb_pad_press(&ps->steps[i].buttons, report);
+        usb_pad_step_press(&ps->steps[i], report);
         if (!ps->announced[i]) {
             ps->announced[i] = 1;
             fprintf(stderr, "  PAD%d: step %d at %u ms\n", pad + 1, i, now);
