@@ -32,5 +32,6 @@
     "music.big",
     "speech.big"
   ],
+  "data_files": ["*.big"],
   "space_needed_mb": 1600
 }
