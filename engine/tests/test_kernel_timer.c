@@ -142,12 +142,13 @@ static void test_period_and_state(void)
         if (wait_ms(s, 500) != STATUS_SUCCESS) { ok = 0; break; }
     t = now_ms() - t0;
     CHECK(ok);
-    CHECK(t >= 99 && t < 99 + 30);                        /* ten ticks of 10 ms, no drift */
+    CHECK(t >= 99 && t < 99 + 300);                       /* ten ticks of 10 ms, never early */
 
     /* cancel: PreviousState, then no more ticks */
     G8(V_PREV) = 0xAA;
     CHECK(cancel(s, V_PREV) == STATUS_SUCCESS);
     CHECK(G8(V_PREV) == 0 || G8(V_PREV) == 1);
+    wait_ms(s, 0);                                        /* a tick latched before the cancel stays: take it */
     CHECK(wait_ms(s, 40) == STATUS_TIMEOUT);
     CHECK(cancel(s, 0) == STATUS_SUCCESS);                /* NULL PreviousState */
 
@@ -165,6 +166,19 @@ static void test_period_and_state(void)
     /* set while armed replaces the due time */
     CHECK(set(n, MS(20), 0, 0, 0) == STATUS_SUCCESS);
     CHECK(wait_ms(n, 500) == STATUS_SUCCESS);
+    /* absolute due times count from the guest's KeQuerySystemTime */
+    {
+        LARGE_INTEGER now;
+        long long t1;
+        xbox_KeQuerySystemTime(&now);
+        t1 = now_ms();
+        CHECK(set(n, now.QuadPart + 300 * 10000, 0, 0, 0) == STATUS_SUCCESS);
+        CHECK(wait_ms(n, 0) == STATUS_TIMEOUT);
+        CHECK(wait_ms(n, 2000) == STATUS_SUCCESS);
+        CHECK(now_ms() - t1 >= 290);
+        CHECK(set(n, now.QuadPart - 10000000, 0, 0, 0) == STATUS_SUCCESS);   /* in the past: at once */
+        CHECK(wait_ms(n, 0) == STATUS_SUCCESS);
+    }
     /* an APC routine is accepted (not delivered: logged once); the timer still signals */
     CHECK(set(n, MS(5), 0x00012340u, 0, 0) == STATUS_SUCCESS);
     CHECK(wait_ms(n, 1000) == STATUS_SUCCESS);

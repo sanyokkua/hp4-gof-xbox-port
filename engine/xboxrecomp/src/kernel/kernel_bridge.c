@@ -8470,7 +8470,7 @@ static void bridge_NtSetIoCompletion(void)
  *                       PTIMER_APC_ROUTINE TimerApcRoutine, KPROCESSOR_MODE ApcMode,
  *                       PVOID TimerContext, BOOLEAN WakeTimer, LONG Period,
  *                       PBOOLEAN PreviousState OPTIONAL);
- * DueTime in 100 ns units, negative relative, positive absolute (system time);
+ * DueTime in 100 ns units, negative relative, positive absolute (KeQuerySystemTime);
  * Period in ms, 0 for one-shot. Replaces any pending due time and resets the
  * signal; PreviousState gets the signal state before the call. WakeTimer has
  * nothing to wake on this host. */
@@ -8490,6 +8490,14 @@ static void bridge_NtSetTimerEx(void)
         return;
     }
     due.QuadPart = (LONGLONG)((uint64_t)BRIDGE_MEM32(due_va) | ((uint64_t)BRIDGE_MEM32(due_va + 4) << 32));
+    if (due.QuadPart > 0) {
+        /* Absolute: against the guest's own system time (KeQuerySystemTime
+         * runs on the performance counter from a wall-clock anchor and drifts
+         * from the host wall clock), so made relative to it here. */
+        LARGE_INTEGER now;
+        xbox_KeQuerySystemTime(&now);
+        due.QuadPart = due.QuadPart > now.QuadPart ? now.QuadPart - due.QuadPart : 0;
+    }
     if (!w32_waitable_timer_set(h, &due, period, &prev)) {
         g_eax = STATUS_INVALID_HANDLE;
         return;

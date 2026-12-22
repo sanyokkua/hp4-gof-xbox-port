@@ -1374,11 +1374,21 @@ HANDLE CreateWaitableTimerW(LPSECURITY_ATTRIBUTES sa, BOOL manualReset, LPCWSTR 
 /* Due times are kept in ns since 1970: 100 ns values are clamped to about 146 years so the ns stay in range. */
 #define WAITABLE_MAX_100NS (INT64_MAX / 200)
 
+/* A held reference to a waitable timer (a close on another thread must not free it under us), or NULL. */
+static w32_object *timer_get(HANDLE h)
+{
+    w32_object *o = obj_get(h);
+    if (o && o->kind != K_WAITABLE_TIMER) { obj_release(o); o = NULL; }
+    if (!o) SetLastError(ERROR_INVALID_HANDLE);
+    return o;
+}
+
 BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period, int *prevSignaled)
 {
-    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    w32_object *o = timer_get(h);
     LONGLONG due;
-    if (!o || !dueTime) return FALSE;
+    if (!o) return FALSE;
+    if (!dueTime) { obj_release(o); return FALSE; }
     pthread_mutex_lock(&o->lock);
     if (prevSignaled) *prevSignaled = waitable_due(o);
     if (dueTime->QuadPart <= 0) {
@@ -1398,6 +1408,7 @@ BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
     o->waitable_triggered = 0;
     pthread_mutex_unlock(&o->lock);
     pthread_cond_broadcast(&o->cond);   /* waiters re-read the due time */
+    obj_release(o);
     return TRUE;
 }
 
@@ -1405,7 +1416,7 @@ BOOL w32_waitable_timer_set(HANDLE h, const LARGE_INTEGER *dueTime, LONG period,
  * given) gets it. */
 BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled)
 {
-    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    w32_object *o = timer_get(h);
     int s;
     if (!o) return FALSE;
     pthread_mutex_lock(&o->lock);
@@ -1413,6 +1424,7 @@ BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled)
     if (prevSignaled) *prevSignaled = s;
     o->waitable_armed = 0;
     pthread_mutex_unlock(&o->lock);
+    obj_release(o);
     return TRUE;
 }
 
@@ -1420,7 +1432,7 @@ BOOL w32_waitable_timer_cancel(HANDLE h, int *prevSignaled)
  * signal (NtQueryTimer's TimerBasicInformation). */
 BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns)
 {
-    w32_object *o = lookup_kind(h, K_WAITABLE_TIMER);
+    w32_object *o = timer_get(h);
     struct timespec now;
     LONGLONG rem = 0;
     int s;
@@ -1433,6 +1445,7 @@ BOOL w32_waitable_timer_query(HANDLE h, int *signaled, LONGLONG *remaining100ns)
         if (rem < 0) rem = 0;
     }
     pthread_mutex_unlock(&o->lock);
+    obj_release(o);
     if (signaled) *signaled = s;
     if (remaining100ns) *remaining100ns = rem;
     return TRUE;
