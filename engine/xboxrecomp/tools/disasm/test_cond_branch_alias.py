@@ -42,8 +42,12 @@ class _Image:
 
 
 class _Engine:
-    def __init__(self, insns):
+    def __init__(self, insns, covered=()):
         self.instructions = {i.address: i for i in insns}
+        self._covered = set(covered)
+
+    def instruction_covering(self, addr):
+        return object() if addr in self._covered else None
 
     def probes_as_returning_body(self, addr, max_insns=256):
         return False
@@ -59,9 +63,9 @@ def _code(lo, hi, jccs):
     return [_Insn(a, jcc=jccs.get(a)) for a in range(lo, hi, 4)]
 
 
-def _aliases(insns, bodies):
+def _aliases(insns, bodies, covered=()):
     det = FunctionDetector.__new__(FunctionDetector)
-    det.engine = _Engine(insns)
+    det.engine = _Engine(insns, covered)
     det.image = _Image()
     bodies = sorted(bodies)
     det.functions = {b[0]: b for b in bodies}     # stands in for Function objects: only membership is read
@@ -88,6 +92,12 @@ class CondBranchAliasTest(unittest.TestCase):
     def test_jcc_to_another_function_start_is_not_an_alias(self):
         insns = _code(0x1000, 0x1060, jccs={0x1008: 0x1020})
         self.assertEqual(_aliases(insns, [(0x1000, 0x1020), (0x1020, 0x1060)]), {})
+
+    def test_jcc_decoded_inside_another_instruction_is_not_an_alias(self):
+        # HP1 0x2EC01: `loop 0x2EC6E`, an out-of-phase decode one byte into `mov al, [0x356BE2]` at 0x2EC00,
+        # made a dead alias sub_0002EC6E.
+        insns = _code(0x1000, 0x1060, jccs={0x1008: 0x1040})
+        self.assertEqual(_aliases(insns, [(0x1000, 0x1020), (0x1020, 0x1060)], covered={0x1008}), {})
 
 
 if __name__ == "__main__":

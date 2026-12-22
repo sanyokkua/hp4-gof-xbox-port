@@ -974,8 +974,11 @@ class FunctionDetector:
                 # then skipped the epilogue's four pops, so its caller's caller
                 # got esi = 1. An alias cannot clamp a body, so this is as safe
                 # as for jmp; the jcc is a branch, so _build_alias_entries keeps
-                # it even where the target reads flags first.
-                if target in self.engine.instructions:
+                # it even where the target reads flags first. Not from a jcc
+                # the sweep decoded inside another instruction (out of phase):
+                # HP1's `loop` at 0x2EC01, one byte into a mov.
+                if (target in self.engine.instructions
+                        and self.engine.instruction_covering(insn.address) is None):
                     self._alias_entries[target] = bodies[j][1]
                     added = True
                 continue
