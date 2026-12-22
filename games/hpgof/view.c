@@ -14,52 +14,117 @@
  *   view's frustum aspect from it (0xCF260). That constant has no other reader; it is set to 4/3 x the widening.
  * - Game side: the camera manager [0x338A50]+0x3C0 (4/3 from 0x2CEAB8, read by world-to-screen 0x104020 and the bounds
  *   test 0x1045B0 that pick entities and events) is not touched, nor the director's FOV.
- * - 2D: all 2D is drawn in a 640x480 space through the matrix at 0x37C9F0 (four vec4), uploaded as vertex shader
- *   constants c8..c11 by 0xA2EC0 (call 0x29C370 at 0xA30C5, return 0xA30CA), which the frame end 0xA3100 calls only
- *   while [0x37DB18] is set. Not adapted yet (see below). */
+ * - 2D (research R3-2D): every menu, HUD, text and movie draw is a mesh whose vertices the CPU writes as final screen
+ *   positions (640x480 target pixels, x at +0 and y at +4) into a vertex ring, between the mesh begin 0xA8D30 and one of
+ *   the three screen-space submits 0xA9820 / 0xA9950 / 0xA9A90; the GPU draws it later in the frame. At the submit the
+ *   mesh's vertices run from the ring cursor kept at its begin to the cursor now (cursor [[0x3F5348]], stride byte
+ *   mesh+0x24, index count word mesh+0x22, ring overflow byte [0x3F5355]). The return address of the submit (for text:
+ *   of the print 0xC7C50 that made it) names the drawer: HUD meters go to the picture's edges, menus, the pause screen,
+ *   popups and text boxes to the 4:3 middle; everything else (bloom and light quads, smaller targets) is left alone.
+ *   Only the ring's copy moves: the game's own layout values stay stock. While a movie plays the renderer shows the
+ *   picture 4:3 already (nv2a_mtl_movie_frame), so nothing moves then.
+ *   The full-target composites at the frame end (0xA2EC0's matrix c8..c11, 0xA6980) are not touched. */
 #define RECOMP_GENERATED_CODE 1
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "recomp_funcs.h"
 #include "view.h"
-
-double xbox_video_aspect(void);
+#include "common/wideview.h"
 
 #define RET_RENDER_PROJ  0x000B7780u
 #define CULL_ASPECT      0x002C6D5Cu
-#define RET_2D_UPLOAD    0x000A30CAu
-#define MATRIX_2D        0x0037C9F0u
-
-float hpgof_view_wide(void)
-{
-    double a = xbox_video_aspect();
-    return a > 1.34 ? (float)(a * 0.75) : 1.0f;
-}
+#define RING_CURSOR      0x003F5348u
+#define RING_FULL        0x003F5355u
+#define TARGET_W         0x003B3078u   /* + 0x88 * current view */
+#define CUR_VIEW         0x00382004u
+#define GAME_MGR         0x00338A60u
+#define MOVIE_MGR        0x0037AD14u
+#define RET_TEXT_PLAIN   0x000C7C37u   /* the print's submits */
+#define RET_TEXT_MATRIX  0x000C7C08u
 
 void hpgof_view_projection(uint32_t ret)
 {
     if (ret == RET_RENDER_PROJ)
-        MEMF(esp + 0x10) *= hpgof_view_wide();
+        MEMF(esp + 0x10) *= wv_wide();
 }
 
 void hpgof_view_cull(void)
 {
-    MEMF(CULL_ASPECT) = (4.0f / 3.0f) * hpgof_view_wide();
+    MEMF(CULL_ASPECT) = (4.0f / 3.0f) * wv_wide();
 }
 
-/* 2D: not yet adapted (the menus and the HUD are stretched with the picture, as on a 16:9 Xbox); the upload is logged
- * with HPGOF_VIEW_PROBE while the 2D path is traced. */
-int hpgof_view_2d_begin(uint32_t ret)
+/* ---- 2D ---- */
+static const uint32_t k_hud[] = {      /* HUD meters, the boost and super magic bars: submits and their text */
+    0x1BF356, 0x1C03CB, 0x1C0418, 0x1C0CC1, 0x1C0F1A, 0x1C2048, 0x1C2966, 0x1C30FA, 0x1C3868, 0x15727A, 0x157EA1,
+    0x1BF4E4, 0x1BF52A, 0x1C04B1, 0x1C0512, 0x1C1368, 0x1C13AA, 0x1C156F, 0x1C15C6, 0x1C18BA, 0x1C18FF, 0x1C1B72,
+    0x1C1BD5, 0x1C2A02, 0x1C2A6B, 0x1C3198, 0x1C3201, 0 };
+static const uint32_t k_apt[] = { 0x651AD, 0x65381, 0x656AA, 0x65857, 0 };   /* Apt shapes: one triangle at a time */
+static const uint32_t k_middle[] = {   /* Apt text, pause screen, popups, text box, subtitles, cards, Render2D */
+    0x65AC7, 0x15874B, 0x1589A4, 0x158AAB, 0x158B1B, 0x158BFB, 0x15A680, 0x159D69, 0x159DC3, 0x15A7A8, 0x15A804,
+    0x48C7A, 0xDA26A, 0x13D6DB, 0x1978FE, 0 };
+
+static int in_list(const uint32_t *l, uint32_t k)
 {
-    static int probed;
-    if (ret != RET_2D_UPLOAD || probed || !getenv("HPGOF_VIEW_PROBE"))
-        return 0;
-    probed = 1;
-    for (int r = 0; r < 4; r++)
-        fprintf(stderr, "[view] 2D c%d = %g %g %g %g\n", 8 + r, MEMF(MATRIX_2D + 16 * r), MEMF(MATRIX_2D + 16 * r + 4),
-                MEMF(MATRIX_2D + 16 * r + 8), MEMF(MATRIX_2D + 16 * r + 12));
+    for (; *l; l++)
+        if (*l == k)
+            return 1;
     return 0;
 }
 
-void hpgof_view_2d_end(void) {}
+static int movie_playing(void)
+{
+    uint32_t mgr = MEM32(MOVIE_MGR), player = mgr ? MEM32(mgr + 4) : 0;
+    return player && MEM8(player + 0x49);
+}
+
+/* 1 in play and in the pause over it; steady within a frame (a change starts new groups) */
+static int hud_edges(void)
+{
+    uint32_t mgr = MEM32(GAME_MGR), st = mgr ? MEM32(mgr + 8) : 0;
+    return st == 6 || st == 4;
+}
+
+static const uint32_t k_no_frustum[] = { 0 };
+const WideViewAddrs game_wideview_addrs = { k_no_frustum, 0, 0, 640.0f, hud_edges, 0.0f };
+
+static uint32_t s_mesh, s_first, s_text_owner;
+
+void hpgof_view_mesh_begun(uint32_t ctx)
+{
+    s_mesh = MEM32(ctx);
+    s_first = MEM32(MEM32(RING_CURSOR));
+}
+
+void hpgof_view_text(uint32_t owner) { s_text_owner = owner; }
+
+void hpgof_view_submit(uint32_t ret, uint32_t mesh)
+{
+    static int logged;
+    uint32_t key, stride, n, first = s_first;
+    if (mesh != s_mesh || !mesh)
+        return;
+    s_mesh = 0;                                     /* a second submit of the mesh is not moved again */
+    if (wv_wide() == 1.0f || MEM16(mesh + 0x22) == 0 || MEM8(RING_FULL) || movie_playing()
+        || MEM32(TARGET_W + 0x88u * MEM32(CUR_VIEW)) != 640u)
+        return;
+    key = ret == RET_TEXT_PLAIN || ret == RET_TEXT_MATRIX ? s_text_owner : ret;
+    if (ret == RET_TEXT_MATRIX)                     /* local vertices: left as drawn */
+        return;
+    stride = MEM8(mesh + 0x24);
+    if (stride < 8)
+        return;
+    n = (MEM32(MEM32(RING_CURSOR)) - first) / stride;
+    if (!logged && getenv("HPGOF_VIEW_PROBE")) {
+        logged = 1;
+        fprintf(stderr, "[view] first 2D mesh: from %08X, %u vertices of %u bytes, %u indices\n", key, n, stride,
+                MEM16(mesh + 0x22));
+    }
+    if (in_list(k_hud, key)) {
+        wv_flush_verts(first, n, stride, 4);
+    } else if (in_list(k_apt, key) || in_list(k_middle, key)) {
+        wv_middle(1);
+        wv_flush_verts(first, n, stride, in_list(k_apt, key) ? 3 : 4);
+        wv_middle(0);
+    }
+}

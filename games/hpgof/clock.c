@@ -317,12 +317,16 @@ static void hpgof_step_fields(FILE *log)
 {
     uint32_t a = MEM32(RNG_A);
     fprintf(log, "T%u rngA%08x,%08x rngD%08x c100 %u,%u", MEM32(TICKS), a ? MEM32(a) : 0, a ? MEM32(a + 4) : 0,
-            MEM32(RNG_D), MEM32(0x00438BA8u), MEM32(0x00438BACu));
+            MEM32(RNG_D), MEM32(HZ100_A), MEM32(HZ100_B));
     havok_fields(log);
 }
 
 /* <P>_SEED at a level load: RNG A's two words (the seed and its complement; Park-Miller needs non-zero) and the audio
- * LCG. The Apt MT19937 (front-end animation) is left alone. */
+ * LCG. The Apt MT19937 (front-end animation) is left alone. The 100 Hz counters [0x438BA8]/[0x438BAC] count 5 a world
+ * step under the lock, but start each level from wherever the front end left them (the lock's time at the load: 1-3 apart between runs), and the
+ * fire and particle animation follows them (campsite shots 2026-12-22: runs with equal counters differ by under 1% of
+ * pixels, runs 1-3 apart by about 30%). They go forward to the next multiple of 1000 (at most 10 s, during the load),
+ * so every seeded run starts the level from the same count. */
 static void hpgof_seed(uint32_t seed)
 {
     uint32_t a = MEM32(RNG_A);
@@ -331,6 +335,11 @@ static void hpgof_seed(uint32_t seed)
         MEM32(a + 4) = ~seed ? ~seed : 1;
     }
     MEM32(RNG_D) = seed;
+    if (s_hz_based) {                 /* the counters follow the lock: move their bases */
+        s_a0 += (MEM32(HZ100_A) / 1000u + 1u) * 1000u - MEM32(HZ100_A);
+        s_b0 += (MEM32(HZ100_B) / 1000u + 1u) * 1000u - MEM32(HZ100_B);
+        hpgof_sync_100hz();
+    }
 }
 
 const StepLockAddrs game_steplock_addrs = {

@@ -190,11 +190,25 @@ void sub_000B7B80(void)
     sub_000B7B80_gen();
 }
 
-extern void sub_0029C370_gen(void);   /* vertex shader constant upload */
-void sub_0029C370(void)
+extern void sub_000A8D30_gen(void);   /* 2D mesh begin */
+void sub_000A8D30(void)
 {
-    int restore = hpgof_view_2d_begin(MEM32(esp));
-    sub_0029C370_gen();
-    if (restore)
-        hpgof_view_2d_end();
+    uint32_t ctx = ecx;
+    sub_000A8D30_gen();
+    hpgof_view_mesh_begun(ctx);
 }
+
+extern void sub_000C7C50_gen(void);   /* text print */
+void sub_000C7C50(void)
+{
+    hpgof_view_text(MEM32(esp));
+    sub_000C7C50_gen();
+    hpgof_view_text(0);
+}
+
+extern void sub_000A9820_gen(void);   /* screen-space submits */
+extern void sub_000A9950_gen(void);
+extern void sub_000A9A90_gen(void);
+void sub_000A9820(void) { hpgof_view_submit(MEM32(esp), MEM32(esp + 8)); sub_000A9820_gen(); }
+void sub_000A9950(void) { hpgof_view_submit(MEM32(esp), MEM32(esp + 8)); sub_000A9950_gen(); }
+void sub_000A9A90(void) { hpgof_view_submit(MEM32(esp), MEM32(esp + 8)); sub_000A9A90_gen(); }
