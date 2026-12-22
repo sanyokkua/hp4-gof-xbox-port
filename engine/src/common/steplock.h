@@ -49,6 +49,13 @@ int sl_lock_on(void);
 void sl_lock_swap(void);   /* D3D Swap, on the game thread */
 void sl_lock_swap_untimed(void);  /* a Swap that is no frame of the game (a loading screen's thread): no vblank */
 void sl_lock_add_vblanks(uint64_t n); /* move the counter n vblanks at once (a proof tool's recorded time) */
+/* The counter reads `tsc` from now on, its vblank arithmetic restarted here (a proof run's fixed level origin, so the
+ * game's absolute times are the same in every run from that point). On the game thread; not 0 (no origin yet). */
+void sl_lock_set_tsc(uint64_t tsc);
+/* 0: the counter moves with the presents only, even 2 s or more without one (a proof run from its origin: a load
+ * that the host's load makes long moves no game time); 1 (the default): such a wait follows real time. Turned on again
+ * in such a wait, the lock makes up all of it at once. */
+void sl_lock_follow_real(int on);
 unsigned sl_swap_count(void);   /* how many times sl_lock_swap ran: the title's frames */
 uint64_t sl_lock_vblanks(void); /* the virtual vblanks the lock's counter has moved so far (its time) */
 /* The counter for a QueryPerformanceCounter call returning to `ret` (inside the timer, called from timer_caller):

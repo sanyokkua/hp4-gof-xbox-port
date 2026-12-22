@@ -9,7 +9,8 @@
  * physics steps each frame runs. With the lock their counter is driven by the title's frames: each read of the
  * frame clock at the GUI loop's or the race loop's own site adds the title's present interval in NTSC vblanks, as on
  * an Xbox that never misses a vblank. Every other counter reader keeps the real counter. 2 s without a frame follows
- * real time (logged), so no other wait can hang.
+ * real time (logged), so no other wait can hang; a proof run turns that off from its origin (sl_lock_follow_real), so
+ * a load that the host's load makes long moves no game time.
  *
  * <P>_PROBE_FLIP=1 logs the present intervals the title asks for (a histogram every 150 presents), and how many flips
  * came later than their interval (vblanks between two flips' traps beyond what the earlier one asked for).
@@ -321,6 +322,19 @@ void sl_lock_wait_read(void)
     lock_event(now_ns());
 }
 
+static _Atomic int s_follow_real = 1;   /* the 2 s rule below; a proof run turns it off (sl_lock_follow_real) */
+
+void sl_lock_follow_real(int on)
+{
+    int was;
+    pthread_mutex_lock(&s_tmu);              /* a reader that already saw the old value has added its vblanks */
+    was = atomic_exchange(&s_follow_real, !!on);
+    pthread_mutex_unlock(&s_tmu);
+    if (was != !!on)
+        fprintf(stderr, "[lock] %s\n", on ? "2 s without a present: the timers follow real time"
+                                         : "the timers follow the presents only, also through long loads (proof run)");
+}
+
 static void atomic_max(_Atomic uint64_t *a, uint64_t v)
 {
     uint64_t old = atomic_load(a);
@@ -330,19 +344,31 @@ static void atomic_max(_Atomic uint64_t *a, uint64_t v)
 
 /* 2 s without a lock event (a present, a wait, an advance's deadline): the lock's time follows real time, so no
  * wait can hang (a load's stall on the game thread, as always). While an advance sleeps its anchor is ahead of the
- * host, so nothing is added on top of the jump. */
+ * host, so nothing is added on top of the jump. With the rule off the lock's time stays; one line a stall says so. */
 static void follow_real(uint64_t t_ns)
 {
     static _Atomic uint32_t follows;
-    uint64_t last, n;
+    static uint32_t held;       /* these two under s_tmu */
+    static uint64_t held_for;   /* the lock event the last "stay" line was for */
+    uint64_t last, n = 0;
+    int stays = 0;
     pthread_mutex_lock(&s_tmu);
     last = s_clk.event_ns;
-    n = sl_clock_follow(&s_clk, t_ns);
+    if (atomic_load(&s_follow_real))
+        n = sl_clock_follow(&s_clk, t_ns);
+    else if (sl_follows_real(t_ns / 1000u, last / 1000u, 1) && held_for != last && held < 20) {
+        held_for = last;
+        held++;
+        stays = 1;
+    }
     if (n) {
         atomic_max(&s_floor_u, sl_follow_floor(atomic_load(&s_vblanks), atomic_load(&s_floor_u), n));
         atomic_fetch_add(&s_vblanks, n);
     }
     pthread_mutex_unlock(&s_tmu);
+    if (stays)
+        fprintf(stderr, "[lock] no present for %.1f s: the timers stay on the presents (proof run)\n",
+                (t_ns / 1000u - last / 1000u) / 1e6);
     if (n && atomic_fetch_add(&follows, 1) < 20)
         fprintf(stderr, "[lock] no present for %.1f s: the timers follow real time (+%llu vblanks)\n",
                 (t_ns / 1000u - last / 1000u) / 1e6, (unsigned long long)n);
@@ -369,6 +395,15 @@ int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out)
     follow_real(t);
     *out = virtual_tsc();
     return 1;
+}
+
+void sl_lock_set_tsc(uint64_t tsc)
+{
+    if (!sl_lock_on())
+        return;
+    s_base_tsc = tsc;
+    s_v0 = atomic_load(&s_vblanks);
+    s_u0 = units_now();     /* the counter counts on from tsc */
 }
 
 /* ---- the ms clock, N Hz counts, the advance and the virtual TSC (steplock.h) ------------------------------------ */

@@ -145,13 +145,21 @@ static inline uint64_t sl_us_vblanks(uint64_t us, uint64_t *rest_us)
     return n;
 }
 
+/* The lock's escape from a wait that never presents: a timer read more than 2 s after the last present follows real
+ * time. `allowed` 0 (a proof run, sl_lock_follow_real) keeps the counter on the presents: a long load or a host stall
+ * then moves no game time, as on the console, whose loads take as long in every run. */
+static inline int sl_follows_real(uint64_t now_us, uint64_t last_present_us, int allowed)
+{
+    return allowed && now_us > last_present_us && now_us - last_present_us > 2000000u;
+}
+
 /* The 2 s rule: 2 s of host time past the last lock event (`event_us`) and the lock's time follows real time, in whole
  * vblanks counted from the later of the event and the last follow (*follow_us), as the step lock always did. Returns
  * the vblanks to add. An event ahead of the host (an advance asleep) never fires it. */
 static inline uint64_t sl_follow(uint64_t event_us, uint64_t *follow_us, uint64_t t)
 {
     uint64_t from, n, rest;
-    if (t <= event_us || t - event_us <= 2000000u)
+    if (!sl_follows_real(t, event_us, 1))
         return 0;
     from = *follow_us > event_us ? *follow_us : event_us;
     n = from < t ? sl_us_vblanks(t - from, &rest) : 0;

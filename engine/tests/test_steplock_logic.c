@@ -49,6 +49,13 @@ int main(void)
     CHECK(sl_us_vblanks(16684, &rest) == 1 && rest == 0);
     CHECK(sl_us_vblanks(16683, &rest) == 0 && rest == 16683);
 
+    /* 2 s without a present: the counter follows real time, unless a proof run turned that off (a long load or
+     * a host stall then moves no game time) */
+    CHECK(!sl_follows_real(1000000u + 2000000u, 1000000u, 1));        /* exactly 2 s: not yet */
+    CHECK(sl_follows_real(1000000u + 2000001u, 1000000u, 1));
+    CHECK(!sl_follows_real(1000000u + 9000000u, 1000000u, 0));        /* turned off */
+    CHECK(!sl_follows_real(500000u, 1000000u, 1));                    /* a present after the reading began */
+
     /* NTSC pacing over a 60.00 Hz host vblank: flips asking for 1 vblank, one host vblank apart (16,667 us). Over
      * 60,000 host vblanks (1000 s) the flips use 59,940 NTSC vblanks' worth of time: one flip in about 1000 is held
      * a second vblank, and none is held twice in a row. */
