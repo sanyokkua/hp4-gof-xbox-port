@@ -58,6 +58,7 @@
 #define HZ100_B      0x00438BACu   /* 100 Hz counter B (service table due times) */
 #define RNG_A        0x00338A54u   /* gameplay generator object (Park-Miller 0xFD530) */
 #define RNG_D        0x0043BB24u   /* audio LCG */
+#define HAVOK_MGR    0x0033E634u   /* the physics manager; its Havok world at +8 */
 
 #define RET_PUMP_MS  0x0004887Du   /* 0x486F0 from the pump */
 #define RET_APT_ATT  0x0006AABDu   /* 0x486C0 from AptExtSCUBI Attach */
@@ -199,6 +200,24 @@ static void clock_probe(uint32_t host_ms)
 /* ---- the pump ----------------------------------------------------------------------------------------------------- */
 static uint64_t s_d, s_r;
 
+/* A level load begins when the game state goes from anything else into a loading state (7..10, 12): the race start of
+ * the step lock's proof tools (step log, pad record and replay by pad reads) and the seed point (<P>_SEED). */
+static int is_loading(uint32_t st) { return (st >= 7 && st <= 10) || st == 12; }
+
+static void level_watch(void)
+{
+    static uint32_t last = 0xFFFFFFFFu;
+    uint32_t mgr = MEM32(GAME_MGR), st = mgr ? MEM32(mgr + 8) : 0xFFFFFFFFu;
+    if (st == last)
+        return;
+    if (is_loading(st) && !is_loading(last)) {
+        fprintf(stderr, "[lock] level load (state %u -> %u): a race start\n", last, st);
+        sl_race_start();
+        sl_race_load();
+    }
+    last = st;
+}
+
 void hpgof_pump_enter(void)
 {
     if (!s_game_set) {
@@ -206,6 +225,7 @@ void hpgof_pump_enter(void)
         s_game_set = 1;
     }
     s_pumps++;
+    level_watch();
     hpgof_sync_100hz();
     load_stats();
     s_d = mem64(PUMP_D);
@@ -250,15 +270,71 @@ void hpgof_frame_end_leave(void)
 }
 
 /* ---- step log ----------------------------------------------------------------------------------------------------- */
-/* Tick, RNG A's two stream words (object +0, +4: phase 0 probe), the audio LCG. Havok bodies (world [[0x33E634]+8], islands, entities) come in phase 4. */
+/* One line per gameplay tick (after the Havok world step): the tick, RNG A's two words (object +0, +4), the audio LCG,
+ * then the Havok world: active and inactive island counts, the bodies seen and an FNV-1a hash of every body's motion
+ * position (+0x40), linear (+0xD0) and angular (+0xE0) velocity, 12 bytes each; then the first three bodies' address and
+ * position. Layout (disassembly): world [[0x33E634]+8]; islands at world +0x38/+0x3C (active: data, size) and
+ * +0x44/+0x48 (inactive); an island's entities at +0x34/+0x38; an entity's motion pointer at +0x50. The first bodies are logged by motion address. */
+static uint32_t fnv_bytes(uint32_t h, uint32_t va, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        h = (h ^ MEM8(va + i)) * 16777619u;
+    return h;
+}
+
+static void havok_fields(FILE *log)
+{
+    uint32_t mgr = MEM32(HAVOK_MGR), world = mgr ? MEM32(mgr + 8) : 0;
+    uint32_t h = 2166136261u, bodies = 0, first[3] = {0}, counts[2] = {0};
+    if (!world) {
+        fprintf(log, " hk-");
+        return;
+    }
+    for (int list = 0; list < 2; list++) {
+        uint32_t data = MEM32(world + (list ? 0x44 : 0x38)), n = MEM32(world + (list ? 0x48 : 0x3C));
+        counts[list] = n;
+        for (uint32_t i = 0; data && i < n && i < 4096; i++) {
+            uint32_t isl = MEM32(data + 4 * i), ents = isl ? MEM32(isl + 0x34) : 0, ne = isl ? MEM32(isl + 0x38) : 0;
+            for (uint32_t k = 0; ents && k < ne && k < 4096; k++) {
+                uint32_t ent = MEM32(ents + 4 * k), mo = ent ? MEM32(ent + 0x50) : 0;
+                if (!mo)
+                    continue;
+                h = fnv_bytes(h, mo + 0x40, 12);
+                h = fnv_bytes(h, mo + 0xD0, 12);
+                h = fnv_bytes(h, mo + 0xE0, 12);
+                if (bodies < 3)
+                    first[bodies] = mo;
+                bodies++;
+            }
+        }
+    }
+    fprintf(log, " hk%u/%u n%u %08x", counts[0], counts[1], bodies, h);
+    for (unsigned i = 0; i < 3 && i < bodies; i++)
+        fprintf(log, " %08x:%08x,%08x,%08x", first[i], MEM32(first[i] + 0x40), MEM32(first[i] + 0x44), MEM32(first[i] + 0x48));
+}
+
 static void hpgof_step_fields(FILE *log)
 {
     uint32_t a = MEM32(RNG_A);
     fprintf(log, "T%u rngA%08x,%08x rngD%08x", MEM32(TICKS), a ? MEM32(a) : 0, a ? MEM32(a + 4) : 0, MEM32(RNG_D));
+    havok_fields(log);
+}
+
+/* <P>_SEED at a level load: RNG A's two words (the seed and its complement; Park-Miller needs non-zero) and the audio
+ * LCG. The Apt MT19937 (front-end animation) is left alone. */
+static void hpgof_seed(uint32_t seed)
+{
+    uint32_t a = MEM32(RNG_A);
+    if (a) {
+        MEM32(a) = seed ? seed : 1;
+        MEM32(a + 4) = ~seed ? ~seed : 1;
+    }
+    MEM32(RNG_D) = seed;
 }
 
 const StepLockAddrs game_steplock_addrs = {
     .present_word = 0,   /* one vblank per present: the title presents at interval 1 */
     .locked_rate = 61, .swap_frames = 1, .pace_ntsc = 1, .pad_by_poll = 1,
     .step_fields = hpgof_step_fields,
+    .seed = hpgof_seed,
 };

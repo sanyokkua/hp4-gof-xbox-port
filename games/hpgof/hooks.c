@@ -164,3 +164,12 @@ void sub_0006BEF0(void)
     sub_0006BEF0_gen();
     hpgof_movie_updated(player);
 }
+
+/* The Havok world step (only from the physics manager 0x31F80 on its pre-tick message, dt 0.05 s): one per gameplay
+ * tick in play, so the step lock's race batch (step log line, stall, shots) comes after it. */
+extern void sub_00217D90_gen(void);
+void sub_00217D90(void)
+{
+    sub_00217D90_gen();
+    sl_race_batch(0);
+}
