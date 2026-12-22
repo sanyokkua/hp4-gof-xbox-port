@@ -80,6 +80,29 @@ class Scan(unittest.TestCase):
             self.assertIn(name, out)
             os.remove(os.path.join(self.top, APP, "extra", name))
 
+    def test_each_games_own_disc_names_come_from_its_game_json(self):
+        repo = os.path.join(self._tmp.name, "repo")
+        os.makedirs(os.path.join(repo, "games", "gx"))
+        with open(os.path.join(repo, "games", "gx", "game.json"), "w") as f:
+            json.dump({"id": "gx", "copy": ["default.xbe", "notes.txt", "art"], "data_files": ["*.pak"]}, f)
+        self.assertEqual(scan.game_names(repo), ["art", "default.xbe", "notes.txt", "*.pak"])
+        self.assertEqual(scan.game_names(os.path.join(self._tmp.name, "none")), [])
+        self.kit()
+        for name in ("level1.PAK", "notes.txt"):
+            scan.failed = False
+            self.put("extra/" + name)
+            failed, out = self.run_check(scan.check_names, [self.empty_disc], scan.game_names(repo))
+            self.assertTrue(failed, name)
+            self.assertIn(name, out)
+            os.remove(os.path.join(self.top, APP, "extra", name))
+
+    def test_hp1s_data_files_are_refused_through_its_game_json(self):
+        self.kit()
+        self.put("extra/level.hog")
+        failed, out = self.run_check(scan.check_names, [self.empty_disc], scan.game_names(os.path.join(HERE, "..")))
+        self.assertTrue(failed)
+        self.assertIn("level.hog", out)
+
     def test_a_clean_kit_has_no_bad_names(self):
         self.kit()
         self.assertEqual(self.run_check(scan.check_names, [self.empty_disc]), (False, ""))

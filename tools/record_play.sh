@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Record a play session with a gamepad, for a bit-identical replay (from tools/record_race.sh).
 #   tools/record_play.sh <game id> <folder> [binary] [VAR=value ...]
-#       VAR=value pairs (e.g. HP1_START_LEVEL=9) are kept in the folder (env.txt) and applied to every replay of it.
+#       VAR=value pairs (e.g. <P>_SCALE=400, <P> the prefix in games/<id>/game.json) are kept in the folder (env.txt)
+#       and applied to every replay of it.
 #       Every run keeps the saves it ended with (saves-end/ after a recording, replay-saves-end/ after a replay).
 #       SAVES_FROM=<folder of an earlier recording> starts the game with that recording's saves (saves-end/, else
 #       replay-saves-end/): load them in the game's menu. They are kept as saves-start/ and every replay starts with them.
@@ -17,7 +18,7 @@
 #   tools/record_play.sh --replay <game id> <folder> [binary] [VAR=value ...]
 #       Replays it with the same build (or another binary): the front end is driven by Start presses until the first
 #       level starts (the recording's menu path does not matter: New Game leads to the same first level), then pad 1
-#       plays back read by read. VAR=value pairs run the replay at other settings (HP1_SCALE=400: Resolution Scale 4x;
+#       plays back read by read. VAR=value pairs run the replay at other settings (<P>_SCALE=400: Resolution Scale 4x;
 #       RECOMP_SCREEN=4:3: Picture 4:3). The game is stopped once it played as many ticks as the recording, or after
 #       REPLAY_IDLE seconds (default 60) without a new tick. Writes replay.steps.log and replay.log.txt, and prints
 #       IDENTICAL or the first tick that differs (the state fields before '|' of each step line).
@@ -27,7 +28,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE=record
 [ "${1:-}" = --replay ] && { MODE=replay; shift; }
-[ $# -ge 2 ] || { sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 ID="$1"; OUT="$2"; shift 2
 BIN="$ROOT/build/release/$ID/${ID}_recomp"
 if [ $# -gt 0 ] && [[ "$1" != *=* ]]; then [ -n "$1" ] && BIN="$1"; shift; fi   # "" keeps the default build

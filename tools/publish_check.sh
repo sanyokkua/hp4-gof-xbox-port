@@ -11,6 +11,18 @@ n=0
 # extensions match whatever their case.
 shopt -s nocasematch
 list=$(mktemp); trap 'rm -f "$list"' EXIT
+# Each game's own disc layout, from games/<id>/game.json: its "copy" entries (the disc's top files and folders, refused
+# at the top of the repo, where a copied disc would land) and its "data_files" patterns (refused anywhere).
+GAME_PATTERNS=()
+while IFS= read -r p; do [ -n "$p" ] && GAME_PATTERNS+=("$p"); done < <(/usr/bin/python3 -IB -c '
+import glob, json, sys
+for path in sorted(glob.glob("games/*/game.json")):
+    info = json.load(open(path))
+    for name in info.get("copy", ()):
+        print(name); print(name + "/*")
+    for pat in info.get("data_files", ()):
+        print(pat)
+') || { echo "publish_check: FAILED (games/*/game.json)"; exit 1; }
 git ls-files -z --cached --others --exclude-standard > "$list" || { echo "publish_check: FAILED (git ls-files)"; exit 1; }
 while IFS= read -r -d '' f; do
   [ -n "$f" ] || continue
@@ -19,10 +31,13 @@ while IFS= read -r -d '' f; do
     engine/xboxrecomp/tools/conformance/test.xbe) ;;   # xboxrecomp's 4 KB synthetic test image (its mkxbe.py), no game code
     upstream/*|engine/gen/*|gen/*|*/gen/*|mirror/*|game/*|build/*|logs/*|private/*|.venv/*) bad "not ours to publish: $f" ;;
     *.iso|*.xiso|*.xbe|*.bin|*.xmv|*.bundle|*.dmg) bad "a game or binary file: $f" ;;
-    *.bfs|*.fsb|*.xwb|*.bed|*.hog|*.thp) bad "a game data file: $f" ;;
-    cut/*|movies/*|resource/*|disk.txt) bad "HP1's disc folders and files are not ours to publish: $f" ;;
+    *.bfs|*.fsb|*.xwb|*.bed|*.thp) bad "a game data file: $f" ;;
     *recomp_[0-9][0-9][0-9][0-9].c|*recomp_dispatch.c|*recomp_stubs*.c) bad "generated code: $f" ;;
   esac
+  for p in ${GAME_PATTERNS[@]+"${GAME_PATTERNS[@]}"}; do
+    # shellcheck disable=SC2053  # a glob from the game's config
+    [[ "$f" == $p ]] && { bad "a file of a game's disc (games/*/game.json): $f"; break; }
+  done
   [ -f "$f" ] || continue
   size=$(stat -f %z "$f")
   [ "$size" -le 2000000 ] || bad "larger than 2 MB: $f ($size bytes)"

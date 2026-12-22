@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 sanyokkua and contributors
+"""Tests of tools/publish_check.sh: a game's disc folders, files and data files (games/<id>/game.json "copy" and
+"data_files") are refused, from the game's own config; the shared script names none. Runs the script in a temporary
+git repo. Run: /usr/bin/python3 -IB -m unittest discover -s tests -p 'test_*.py'
+"""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+
+
+class PublishCheck(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        os.makedirs(os.path.join(self.root, "tools"))
+        shutil.copy2(os.path.join(REPO, "tools", "publish_check.sh"), os.path.join(self.root, "tools"))
+        self.write("LICENSE", "MIT")
+
+    def write(self, rel, text="x"):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def check(self):
+        r = subprocess.run(["/bin/bash", os.path.join(self.root, "tools", "publish_check.sh")], capture_output=True,
+                           text=True)
+        return r.returncode, [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
+
+    def test_a_clean_tree_passes(self):
+        self.write("games/gx/game.json", json.dumps({"copy": ["default.xbe", "art"], "data_files": ["*.pak"]}))
+        self.write("games/gx/art.c")                 # a name like a disc folder, not at the top: ours
+        self.assertEqual(self.check(), (0, []))
+
+    def test_a_games_disc_entries_and_data_files_are_refused(self):
+        self.write("games/gx/game.json", json.dumps({"copy": ["default.xbe", "notes.txt", "art"], "data_files": ["*.pak"]}))
+        for rel in ("art/a.tex", "notes.txt", "docs/level1.PAK"):
+            self.write(rel)
+        code, fails = self.check()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fails), 3, fails)
+        for rel in ("art/a.tex", "notes.txt", "docs/level1.PAK"):
+            self.assertTrue(any(l.endswith(": " + rel) for l in fails), (rel, fails))
+
+    def test_hp1s_disc_layout_is_still_caught(self):
+        shutil.copytree(os.path.join(REPO, "games", "hp1"), os.path.join(self.root, "games", "hp1"),
+                        ignore=shutil.ignore_patterns("*.c", "*.cpp", "*.h", "tests"))
+        rels = ("cut/intro.bik", "movies/m.xmv", "resource/r.dat", "disk.txt", "x/level.hog")
+        for rel in rels:
+            self.write(rel)
+        code, fails = self.check()
+        self.assertEqual(code, 1)
+        for rel in rels:
+            self.assertTrue(any(l.endswith(rel) for l in fails), (rel, fails))
+
+    def test_the_shared_script_names_no_game_folder(self):
+        with open(os.path.join(REPO, "tools", "publish_check.sh")) as f:
+            text = f.read()
+        for word in ("HP1", "cut/", "movies/", "resource/", "disk.txt", "*.hog"):
+            self.assertNotIn(word, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

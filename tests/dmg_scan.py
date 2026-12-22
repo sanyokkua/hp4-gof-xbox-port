@@ -29,7 +29,8 @@ KIT_MUST_HAVE = ("kit/bin/probe", "kit/bin/install_steps.sh", "kit/mac/xdvdfs.py
                  "kit/lift/templates", "kit/py/capstone", "kit/libs/libSDL2-2.0.0.dylib", "kit/libs/libSDL3.0.dylib",
                  "kit/VERSION")
 READY_GAME_MUST_HAVE = ("lift/seed_functions.json", "lift/hooks.c", "lift/lift.env", "lib/link.txt", "lib/cflags.txt")
-BAD_NAMES = ("*.xbe", "default.xbe", "*.bin", "*.bfs", "*.fsb", "*.xmv", "*.hog", "*.thp", "*.awd", "*.bum", "*.btv", "*.bgv", "*.rws",
+# Names of game code and data that no port ships; each game adds its own disc's names (game_names).
+BAD_NAMES = ("*.xbe", "default.xbe", "*.bin", "*.bfs", "*.fsb", "*.xmv", "*.thp", "*.awd", "*.bum", "*.btv", "*.bgv", "*.rws",
              "*.lwd", "*.hwd", "*.m2v", "*.xwb", "*.iso", "*.xiso", "*.icns", "*.pyc", "recomp_dispatch*", "recomp_*.o")
 LIFTED_C = "recomp_*.c"
 
@@ -109,11 +110,30 @@ def code_windows(code):
     return [w for w in wins if len(set(w)) >= MIN_DISTINCT and not counting_table(w)]
 
 
-def check_names(files, discs):
+def game_names(repo):
+    """Each game's own disc names, from games/<id>/game.json: its "copy" entries (the disc's top files and folders) and
+    its "data_files" patterns (e.g. "*.hog"); sorted per kind, the copy entries first."""
+    copy, data = set(), set()
+    try:
+        ids = sorted(os.listdir(os.path.join(repo, "games")))
+    except OSError:
+        return []
+    for gid in ids:
+        path = os.path.join(repo, "games", gid, "game.json")
+        if os.path.isfile(path):
+            with open(path) as f:
+                info = json.load(f)
+            copy.update(info.get("copy", ()))
+            data.update(info.get("data_files", ()))
+    return sorted(copy) + sorted(data)
+
+
+def check_names(files, discs, game_patterns=()):
     disc_names = {os.path.basename(p).lower() for disc in discs for p, size in disc.files if size >= MIN_FILE}
+    patterns = BAD_NAMES + tuple(game_patterns)
     for _, rel in files:
         name = os.path.basename(rel)
-        if any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in BAD_NAMES):
+        if any(fnmatch.fnmatchcase(name.lower(), pat.lower()) for pat in patterns):
             bad("a game or generated file by name: " + rel)
         elif fnmatch.fnmatchcase(name, LIFTED_C):
             bad("lifted game code by name: " + rel)
@@ -213,7 +233,7 @@ def main(argv):
         sys.exit(__doc__)
     top, discs = argv[1], [Disc(d) for d in argv[2:]]
     files = list(dmg_files(top))
-    check_names(files, discs)
+    check_names(files, discs, game_names(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")))
     check_kit_layout(files)
     check_discs(files, discs)
     check_content(files, discs)
