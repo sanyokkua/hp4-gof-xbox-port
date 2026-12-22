@@ -17,8 +17,8 @@
  * Titles that present once per loop pass on every vblank (StepLockAddrs: locked_rate, swap_frames, pace_ntsc) count
  * each Swap as the frame instead (no frame-clock sites), and pace their flips to the console's 59.94 Hz: on a 60.00 Hz
  * host vblank about one flip in a thousand is shown a vblank longer (steplock_logic.h sl_pace_ntsc). A busy wait on
- * the clock with no frame (sl_lock_wait_read) gets one vblank per read while the host sleeps one: as long as on the
- * console, the same in every run.
+ * the clock with no frame (sl_lock_wait_read) gets the present interval per read while the host sleeps as long
+ * (steplock_logic.h sl_wait_read_ns): as long as on the console, the same in every run.
  *
  * Other clocks on the same time (steplock.h sl_lock_ms, sl_lock_ticks, sl_lock_tsc): the lock's time in lock units
  * (steplock_logic.h, 1/60000 s) is max(vblanks x 1001, floor); a title whose scheduler busy-spins with nothing due
@@ -298,15 +298,22 @@ void xbox_gil_resume(int depth);
 void sl_lock_wait_read(void)
 {
     static int said;
-    struct timespec d = { 0, 16683333L };   /* one NTSC vblank */
+    struct timespec d, rem;
+    uint32_t n;
+    uint64_t ns;
     int depth;
     if (!sl_lock_on())
         return;
     if (!said++)
-        fprintf(stderr, "[lock] the game waits on the clock: a vblank a read, the host sleeping as long\n");
-    atomic_fetch_add(&s_vblanks, present_vblanks());
+        fprintf(stderr, "[lock] the game waits on the clock: a present interval a read, the host sleeping as long\n");
+    n = present_vblanks();
+    ns = sl_wait_read_ns(n);                /* as long as the lock moves (steplock_logic.h) */
+    d.tv_sec = (time_t)(ns / 1000000000u);
+    d.tv_nsec = (long)(ns % 1000000000u);
+    atomic_fetch_add(&s_vblanks, n);
     depth = xbox_gil_suspend();             /* the other guest threads run meanwhile, as beside a busy loop */
-    nanosleep(&d, NULL);
+    while (nanosleep(&d, &rem) != 0 && errno == EINTR)
+        d = rem;
     xbox_gil_resume(depth);
     lock_event(now_ns());
 }

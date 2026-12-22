@@ -358,4 +358,11 @@ static inline int sl_pad_row_due(int menu, unsigned long long row_first, long ro
     return row_first <= key;
 }
 
+/* A busy wait's read (steplock.c sl_lock_wait_read) moves the lock by the present interval, `vblanks` NTSC vblanks;
+ * the host sleeps as long, in ns (rounded down), so the wait lasts as on the console. */
+static inline uint64_t sl_wait_read_ns(uint32_t vblanks)
+{
+    return sl_units_ns((uint64_t)vblanks * SL_VBLANK_UNITS);
+}
+
 #endif

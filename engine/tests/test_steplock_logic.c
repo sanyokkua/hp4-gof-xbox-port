@@ -426,6 +426,11 @@ int main(void)
     CHECK(!sl_pad_row_due(SL_MENU_BY_MS, 0, -1, -1, 0, 1));            /* not a second one in the same read */
     CHECK(sl_pad_row_due(SL_MENU_BY_MS, 0, 2, 2, 0, 1));               /* race rows catch up as before */
     CHECK(sl_pad_row_due(SL_MENU_BY_READ, 5, -1, -1, 9, 1));           /* by reads every due row in one read */
+
+    /* A busy wait's read (sl_lock_wait_read) moves the lock by the present interval; the host sleeps as long */
+    CHECK(sl_wait_read_ns(1) == 16683333u);                            /* one NTSC vblank, 1001/60 ms */
+    CHECK(sl_wait_read_ns(2) == 33366666u);                            /* the default 30 fps interval */
+    CHECK(sl_wait_read_ns(4) == 66733333u);
     if (fails)
         return 1;
     printf("steplock_logic ok\n");

@@ -54,8 +54,9 @@ uint64_t sl_lock_vblanks(void); /* the virtual vblanks the lock's counter has mo
 /* The counter for a QueryPerformanceCounter call returning to `ret` (inside the timer, called from timer_caller):
  * 1 and *out when the lock owns that reader. */
 int sl_lock_qpc(uint32_t ret, uint32_t timer_caller, uint64_t *out);
-/* A read of a busy wait on the clock with no frame (a minimum time for a message, drawn once): one vblank passes and
- * the host sleeps one (the guest lock released), so the wait lasts as on the console and the same in every run. */
+/* A read of a busy wait on the clock with no frame (a minimum time for a message, drawn once): the present interval
+ * passes and the host sleeps as long (the guest lock released), so the wait lasts as on the console and the same in
+ * every run. */
 void sl_lock_wait_read(void);
 /* The lock's time line for other clocks (steplock_logic.h: lock units of 1/60000 s, now = max(vblanks x 1001, floor)).
  * One time with the counter above: a title routes each of its clock reads (by return address, in its hooks) to these
