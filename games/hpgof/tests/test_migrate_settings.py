@@ -85,8 +85,8 @@ class Convert(unittest.TestCase):
         self.assertEqual(ms.dropped(ms.read_ini(OLD_DEFAULTS)), [])      # untouched: nothing to say
 
     def test_scale_steps(self):
-        self.assertEqual([ms.scale(v) for v in ("100", "150", "200", "300", "400", "1000", "0", "x")],
-                         ["100", "200", "200", "300", "400", "800", None, None])
+        self.assertEqual([ms.scale(v) for v in ("100", "150", "200", "300", "400", "1000", "0", "x", "inf", "nan")],
+                         ["100", "200", "200", "300", "400", "800", None, None, None, None])
 
     def test_unknown_keys_and_values_are_left_out(self):
         new, left = ms.convert(ms.read_ini("gamma=purple\nframe_rate=60\npicture=wide\nscale=400\n"))
@@ -134,7 +134,9 @@ class Migrate(unittest.TestCase):
         self.assertEqual(subprocess.run(snap).returncode, 0)                  # an earlier copy is kept
         self.assertEqual(read(copy), OLD_CHANGED)
         self.run_tool()
-        self.assertNotIn("HPGOF_SCALE=800", read(self.ini))
+        self.assertIn("HPGOF_SCALE=800\n", read(self.ini))                    # chosen in 0.2 since: it stays
+        self.assertNotIn("HPGOF_SCALE=400", read(self.ini))
+        self.assertIn("RECOMP_GAMMA=warm\n", read(self.ini))                  # the rest comes from the copy
         self.assertEqual(read(self.backup), OLD_CHANGED)
         self.assertFalse(os.path.exists(copy))
         self.assertEqual(subprocess.run(snap).returncode, 0)                  # a later install: copy of the 0.2 file

@@ -45,9 +45,10 @@ def read_ini(text):
 
 def number(value):
     try:
-        return float(value)
+        n = float(value)
     except ValueError:
         return None
+    return n if n - n == 0 else None                  # not nan or inf
 
 
 def switch(value):
@@ -221,6 +222,19 @@ def migrate(player):
     return lines
 
 
+def newer(path, source):
+    """The lines of a 0.2 file written since the copy at `source` was taken (an earlier run failed and the game was played
+    since): the player's newer choices, without the old keys. [] when there is none."""
+    if source == path or not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    if not any(k.startswith(NEW_PREFIXES) for k in read_ini(text)):
+        return []
+    old = set(MAP) | set(DROPPED) | {"widescreen"}
+    return [s for s in text.splitlines() if s.strip() and s.strip()[0] not in ";#" and s.split("=", 1)[0].strip() not in old]
+
+
 def _migrate(player):
     path, backup = os.path.join(player, OLD_FILE), os.path.join(player, BACKUP)
     source = os.path.join(player, SNAPSHOT)
@@ -241,11 +255,16 @@ def _migrate(player):
     # and the file is still in 0.1 form, so this run tries again.
     if not os.path.lexists(backup):
         _write_new(backup, text)                      # fails if a backup appeared meanwhile: never over one
+    keep = newer(path, source)
+    have = read_ini("\n".join(keep))
     tmp = path + ".migrate.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("; %s\n" % TITLE)
         for k, v in new:
-            f.write("%s=%s\n" % (k, v))
+            if k not in have:
+                f.write("%s=%s\n" % (k, v))
+        for line in keep:
+            f.write(line + "\n")
     os.replace(tmp, path)
     lines = ["LOG Settings of the earlier version moved to the new settings menu: %d kept%s%s. The old file is %s." %
              (len(new), ", left out: " + ", ".join(left) if left else "",
