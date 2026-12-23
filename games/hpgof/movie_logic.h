@@ -73,13 +73,18 @@ static int mv_omit(MvKind kind, int logos_on, int cutscenes)
 }
 
 /* One movie's press history: the buttons seen at the last look, and whether a Start+Back chord is still held. */
-typedef struct { uint16_t prev; int chord; } MvPress;
+typedef struct { uint16_t prev; int chord, looks; } MvPress;
+
+/* The settings menu's chord guard (xbox_pad.h) gives Start or Back to the game 120 ms late: one held since before the
+ * movie would look fresh. So the first looks (one per pass, 60 a second at most) only note what is held. */
+enum { MV_FIRST_LOOKS = 10 };
 
 /* A movie starts: whatever is held now is not a fresh press. */
 static void mv_press_reset(MvPress *p, uint16_t buttons)
 {
     p->prev = (uint16_t)(buttons & MV_BTN_SKIP);
     p->chord = 0;
+    p->looks = 0;
 }
 
 /* One look at pad 1 during the movie. Returns 1 for a fresh Start or Back press. Not a press: one held at the start
@@ -92,6 +97,10 @@ static int mv_press_step(MvPress *p, uint16_t buttons, int menu_open)
     else if (now == 0)
         p->chord = 0;
     p->prev = now;
+    if (p->looks < MV_FIRST_LOOKS) {
+        p->looks++;
+        return 0;
+    }
     return fresh && !p->chord && !menu_open;
 }
 

@@ -55,38 +55,55 @@ static void omission(void)
     CHECK(!mv_omit(MV_LOGO, 0, 2));
 }
 
+/* a movie starts with `held` down; its first looks pass */
+static void movie_on(MvPress *p, uint16_t held)
+{
+    mv_press_reset(p, held);
+    for (int i = 0; i < MV_FIRST_LOOKS; i++)
+        CHECK(!mv_press_step(p, held, 0));
+}
+
 static void presses(void)
 {
     MvPress p;
     /* a fresh Start press skips */
+    /* Back held since before the movie reaches the game only now (the chord guard's 120 ms): not a press */
     mv_press_reset(&p, 0);
+    for (int i = 0; i < 9; i++)
+        CHECK(!mv_press_step(&p, i < 8 ? 0 : MV_BTN_BACK, 0));
+    for (int i = 0; i < 20; i++)
+        CHECK(!mv_press_step(&p, MV_BTN_BACK, 0));
+    CHECK(!mv_press_step(&p, 0, 0));
+    CHECK(mv_press_step(&p, MV_BTN_BACK, 0));
+
+    movie_on(&p, 0);
     CHECK(!mv_press_step(&p, 0, 0));
     CHECK(mv_press_step(&p, MV_BTN_START, 0));
     /* a fresh Back press skips */
-    mv_press_reset(&p, 0);
+    movie_on(&p, 0);
     CHECK(mv_press_step(&p, MV_BTN_BACK, 0));
     /* other buttons never skip */
-    mv_press_reset(&p, 0);
+    movie_on(&p, 0);
     CHECK(!mv_press_step(&p, 0x1000, 0));
     /* held from before the movie: no skip while held; a new press after a release does */
-    mv_press_reset(&p, MV_BTN_START);
+    movie_on(&p, MV_BTN_START);
     CHECK(!mv_press_step(&p, MV_BTN_START, 0));
     CHECK(!mv_press_step(&p, MV_BTN_START, 0));
     CHECK(!mv_press_step(&p, 0, 0));
     CHECK(mv_press_step(&p, MV_BTN_START, 0));
     /* history resets per movie: the held state of the previous movie is gone */
-    mv_press_reset(&p, 0);
+    movie_on(&p, 0);
     CHECK(mv_press_step(&p, MV_BTN_START, 0));
-    mv_press_reset(&p, 0);
+    movie_on(&p, 0);
     CHECK(mv_press_step(&p, MV_BTN_START, 0));
     /* the chord (both at once) never skips, nor the press that is still held after it */
-    mv_press_reset(&p, 0);
+    movie_on(&p, 0);
     CHECK(!mv_press_step(&p, MV_BTN_START | MV_BTN_BACK, 0));
     CHECK(!mv_press_step(&p, MV_BTN_START, 0));
     CHECK(!mv_press_step(&p, 0, 0));
     CHECK(mv_press_step(&p, MV_BTN_BACK, 0));
     /* the menu open: no skip, and a press held while it closes is not fresh */
-    mv_press_reset(&p, 0);
+    movie_on(&p, 0);
     CHECK(!mv_press_step(&p, MV_BTN_START, 1));
     CHECK(!mv_press_step(&p, MV_BTN_START, 0));
     CHECK(!mv_press_step(&p, 0, 1));
