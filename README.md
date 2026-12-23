@@ -165,7 +165,7 @@ If something breaks, the log (Other > Logs) says where; please attach it to an i
   <img src="docs/screenshots/dada-lesson.webp" width="49%" alt="Defence Against the Dark Arts, 4:3">
   <img src="docs/screenshots/dada-lesson-wide.webp" width="49%" alt="The same class in the Screen shape: more of the room at the sides">
   <img src="docs/screenshots/campsite-movie.webp" width="49%" alt="The campsite movie">
-  <img src="docs/screenshots/settings-tweaks.webp" width="49%" alt="The settings menu, Tweaks page">
+  <img src="docs/screenshots/settings-graphics.webp" width="49%" alt="The settings menu, Graphics page">
 </p>
 
 ## How it works

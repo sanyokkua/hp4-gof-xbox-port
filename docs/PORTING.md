@@ -318,6 +318,9 @@ the alignment, shift, signed overflow and function checks, which the translated 
 `offsetof` written as a member of a null pointer in the shared file layer, which is harmless. No unresolved indirect call. The game state was the same but for one
 tick, where two draws of a second random stream came just before the log line instead of after it; the next tick is the same again.
 
+**Leaks:** `leaks` on a debuggable copy of the release build found none, one and two minutes into a scripted run up to the campsite; memory
+stayed at 318 MB.
+
 **Graphics commands** the executor does not act on (243 kinds in that run): state the renderer reads later, further
 entries of arrays, and switches. Only the last value of each was looked at; those of the switches were idle ones (fill, smooth, off). No missing drawing was seen
 in the levels played; the later levels may use others.
