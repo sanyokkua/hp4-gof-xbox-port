@@ -203,13 +203,27 @@ def _write_new(path, text):
         os.unlink(tmp)
 
 
+def old_form(text):
+    """A 0.1 file: it has 0.1 keys and none of 0.2 (the new menu never writes the old ones)."""
+    keys = read_ini(text)
+    return any(k in MAP for k in keys) and not any(k.startswith(NEW_PREFIXES) for k in keys)
+
+
 def snapshot(player):
-    """settings.ini to settings.ini.v01, unless a copy is there (an earlier run's, taken before the app was swapped)."""
+    """settings.ini to settings.ini.v01. An earlier run's copy stays when settings.ini is the new app's already; while it
+    is still in 0.1 form (that run never swapped the app, and 0.1 was played since) the file is the newer one."""
     path, copy = os.path.join(player, OLD_FILE), os.path.join(player, SNAPSHOT)
-    if not os.path.isfile(path) or os.path.lexists(copy):
+    if not os.path.isfile(path):
         return
     with open(path, encoding="utf-8", errors="replace") as f:
-        _write_new(copy, f.read())
+        text = f.read()
+    if not os.path.lexists(copy):
+        _write_new(copy, text)
+    elif old_form(text):
+        tmp = copy + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, copy)
 
 
 def migrate(player):
@@ -245,7 +259,7 @@ def _migrate(player):
     with open(source, encoding="utf-8", errors="replace") as f:
         text = f.read()
     old = read_ini(text)
-    if any(k.startswith(NEW_PREFIXES) for k in old) or not any(k in MAP for k in old):
+    if not old_form(text):
         return []
     new, left = convert(old)
     gone = dropped(old)

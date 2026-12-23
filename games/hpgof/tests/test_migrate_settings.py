@@ -143,6 +143,19 @@ class Migrate(unittest.TestCase):
         self.assertEqual(self.run_tool(), [])                                 # nothing to move; the copy goes
         self.assertFalse(os.path.exists(copy))
 
+    def test_a_copy_from_an_install_that_never_swapped_the_app_does_not_win_over_newer_0_1_settings(self):
+        snap = ["/usr/bin/python3", "-IB", TOOL, "--snapshot", self.player]
+        self.write(OLD_CHANGED)
+        self.assertEqual(subprocess.run(snap).returncode, 0)
+        newer = OLD_CHANGED.replace("scale=400", "scale=200").replace("gamma=warm", "gamma=modern")
+        self.assertNotEqual(newer, OLD_CHANGED)
+        self.write(newer)                                                     # still 0.1: the player went on with it
+        self.assertEqual(subprocess.run(snap).returncode, 0)
+        self.run_tool()
+        self.assertIn("HPGOF_SCALE=200\n", read(self.ini))
+        self.assertIn("RECOMP_GAMMA=modern\n", read(self.ini))
+        self.assertEqual(read(self.backup), newer)
+
     def test_moves_once_and_keeps_a_backup(self):
         self.write(OLD_CHANGED.replace("fps=60", "fps=30") + "frame_rate=60\n")
         out = self.run_tool()
