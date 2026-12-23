@@ -2,9 +2,9 @@
 // Copyright (c) 2026 sanyokkua and contributors
 //
 // options.cpp: Harry Potter and the Goblet of Fire's table for the settings overlay (overlay/overlay_options.h; spec:
-// porting-kit docs/settings-overlay.md). Migration state (2026-12-22): only the rows that act on the shared renderer,
-// host and audio (games/common/engine_rows.inc). The game's own rows (Picture, the movie tweaks), its Controls text
-// and the measured Resolution Scale base come in later phases, each proven in docs/settings-audit.md.
+// porting-kit docs/settings-overlay.md). The rows that act on the shared renderer, host and audio come from
+// games/common/engine_rows.inc; the game's own (Picture, Resolution Scale, the movie tweaks) and its Controls text are here.
+// Each row is proven in docs/settings-audit.md.
 #include <cstdlib>
 #include <string>
 #include "overlay.h"

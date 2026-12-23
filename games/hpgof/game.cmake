@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Harry Potter and the Goblet of Fire (Xbox, USA): what engine/CMakeLists.txt builds for -DGAME=hpgof.
-# Migration state (2026-12-22): identity, XDK hooks, the shared rows and the step lock (clock.c on the shared
-# steplock.c), Hor+ (wideview.c, addresses in view.c), the movie tweaks and the pause.
+# hooks.c: XDK hooks; clock.c: the step lock (on the shared steplock.c); view.c: the wide picture (on wideview.c); tweaks.c:
+# movies; pause.c: the settings menu's pause.
 set(GAME_TARGET hpgof_recomp)
 set(GAME_PREFIX HPGOF)
 set(GAME_HOOKS_SRC ${GAME_DIR}/hooks.c)
