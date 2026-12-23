@@ -3,10 +3,9 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state:** 0.1.0 released 2026-11-26 (github.com/sanyokkua/hp4-gof-xbox-port). The owner's three play tests reached
-the Pensieve and DADA with saving and loading; the fixes they asked for are in section 5 (60/30 fps, 16:9, movie skips, the
-movie freeze, the skip hang). Open: two-player co-op and the later levels unchecked; in-engine cutscene skip; the stubcheck
-backlog.
+**Current state (2026-12-23):** 0.2.0 on the porting kit's shared tree, not released: the last play test is open. Sections 0-6 are the log of
+0.1.0 (its engine, hooks, menu and file names; that tree is gone), sections 7-11 are 0.2.0's. Open: two players with real
+controllers, the later levels, in-engine cutscene skip (not offered).
 
 ## 0. The import (from hppoa-xbox-port 8da71b2)
 
@@ -75,6 +74,8 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
 
 ## 3. First boots
 
+> 0.1.0. Names, files and rows here are of that version; 0.2.0 replaced them (section 10).
+
 - XAPI init, `TDATA`/`UDATA` `45410077`, threads, D3D device (GPU semaphore at `0x83250000`), APU, then `\Device\CdRom0\data.big`,
   `speech.big`, `movies.big`, `music.big`, `audio\patch\map.txt`, `DEBUG.ON` (absent on the disc too). The RWS message system
   registers its string-hashed events (`iMsgStartSystem`, `SimManager_Unload`, `AudioGUIEvent`, ... map `0x37BFAC`, FNV in
@@ -115,6 +116,8 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
 
 ## 4. Verification and the first DMG (2026-11-25)
 
+> 0.1.0. Names, files and rows here are of that version; 0.2.0 replaced them (section 10).
+
 - **Scripted play-through** (frozen binary, 9 runs, ~1 h 45 min, shots in `build/t/verify_shots/`): EA/WB/GoF logos and the
   attract movie (VP6 512x512, 25 fps as authored), title, profile and character select (3D models), main menu, Load Game,
   the campsite level for several minutes (fire, smoke, embers, the explosion, blob shadows, HUD, spell effects; no flicker,
@@ -134,6 +137,8 @@ the Azkaban port's engine, renderer and runtime fixes come along. The next commi
   and the stick range with a real pad.
 
 ## 5. Play test 1 and the tweaks (2026-11-26)
+
+> 0.1.0. Names, files and rows here are of that version; 0.2.0 replaced them (section 10).
 
 The owner played from the title through the campsite level, saved, and reached the Pensieve and the DADA lesson: "in
 general everything is ok". Reported: always 30 fps, slow pad, floating beans not smooth, the first intro frames wrong.
@@ -194,6 +199,8 @@ screen at the end.
 
 ## 6. Overlay audit (2026-11-28)
 
+> 0.1.0. Names, files and rows here are of that version; 0.2.0 replaced them (section 10).
+
 Every row of the settings overlay, proven in the running game (dev build, M1 Pro, 2560x1440 window), in a throwaway HOME
 and game copy, the method of hp1-xbox-port's PORTING 3g: rows changed live with `NFSU2_OVERLAY_SCRIPT` or set at launch
 (`settings.ini` written before the run), shots of the presented frame (`NFSU2_OVERLAY_SHOT`), sound from
@@ -236,7 +243,12 @@ missing in HP1, CoS and PoA (their Picture Fit stretched 4:3 to 16:9) and is in 
 - **Enter** was on A and Start: in play it cast a jinx and opened the pause menu at once. It is A only now, P is Start.
   The title screen takes Start only (four A presses left it standing), so the keyboard help names P for it
   (`games/hpgof/tests/test_controls.py`).
-- Still to be seen in a played scene: the broom's R and L, Magicus Extremos, and that White and Black do nothing.
+- **White and Black** (2026-12-23): held six times for 1.5 s in the campsite, alone and together: the game state of 1,381 world steps is
+  the same as without them. The left stick in the same place changes it within a few steps, so the test sees input.
+- **Right stick:** held sideways from world step 500 the camera moves to the side, held up it comes nearer; the game state stays the same.
+- **Magicus Extremos** (2026-12-23, two players by script in the second class): jinxes fill the meter, the game shows "All players press
+  button together", B held by both turns on the green light round the three and the meter runs down. No error in the log.
+- Still to be seen in a played scene: the broom's R and L (its level is locked in the saves at hand).
 
 ## 8. Wide pictures: squeezed, and objects missing at the edges (2026-12-22)
 
@@ -267,3 +279,50 @@ missing in HP1, CoS and PoA (their Picture Fit stretched 4:3 to 16:9) and is in 
 - **The save cards' text** stood beside the tilted cards in a wide picture ("Select a slot", "Select a save game profile"). That text is drawn with a
   rotation matrix (`0xA9A90`, third argument), its vertices are local to it, and the port had left them alone. They are now moved so that
   the matrix puts them in the 4:3 middle with the card.
+
+## 10. 0.2.0: the move to the kit's shared tree (2026-12-22 and 23)
+
+- **What changed.** The 0.1.0 tree (other projects' host, renderer, XInput glue and menu, by way of the Azkaban port) was removed and the
+  shared tree of the Sorcerer's Stone port put in its place: engine, menu, installer, tools, tests. This game's own part is
+  `games/hpgof/`, written from facts about the game. The XInput calls go through the shared USB pad now, not through hooks.
+- **The clock.** The main loop (`0x9AB30`) pumps `0x48870`, which reads GetTickCount through `0x486F0`: at most one 50 ms tick of the
+  world per pass, any backlog dropped, pictures at 59.94 Hz between them. So the world moves 20 times a second whatever the
+  picture rate, and 30 fps in 0.1.0 only showed fewer pictures: the row is gone. The step lock (`clock.c`) gives the pump, the 100 Hz
+  counters and the menu script's rdtsc reads one time line.
+- **Havok** steps the world in `0x217D90` with a constant 0.05 s; it sets MXCSR.FZ, which the lifter keeps for this game (`SSE_FZ=1`).
+- **The indirect call `0x1D4DDB`**, whose caller pops the arguments later, is on a verified list (`icall_caller_pop.json`), not guessed.
+- **Movies.** Start or Back ends a movie the way its last frame does (section 5). The logo movie of Warner Bros. follows the sound
+  position, so the host's timing decides how many pictures fall between two ticks; scripted proof runs leave the logos out.
+- **App Nap.** The installed game fell to about 40 fps half a minute after its start with nobody at the window: macOS slowed it. The
+  host now asks for full speed while the game runs.
+- **Long run** (2026-12-23): 104 minutes, 77 level loads, about 64 minutes of them in active play: no table full, no unresolved
+  indirect call, 54 open files and 25-26 threads throughout, memory 403 MB at 5 minutes, 457 MB at 40, then flat.
+
+## 11. The audit before the play test (2026-12-23)
+
+The whole difference to 0.1.0 was read by two independent reviewers; each finding was checked in the code.
+
+| Finding | Result |
+|---|---|
+| A picked-up bean jumped sideways on its way to the counter in a wide picture (its quads were moved by the third of the screen they were in) | fixed: it flies from the place of the character to the counter (`bean_x`, tested) |
+| The settings menu's pause could come after the menu was closed again, and none came when the menu was opened during a load or a movie | fixed: closing cancels it, and a menu still open when play starts pauses then |
+| A Start or Back held since before a movie could end it (the menu's chord guard passes it on 120 ms late) | fixed: the first ten looks only note what is held (tested) |
+| A settings upgrade run a second time overwrote what the player had chosen since; `inf` as a scale ended the upgrade | fixed (tested) |
+| The disk image carried the Sorcerer's Stone port's read-me | fixed |
+| Pictures drawn into a texture of their own (view flag 8, set at `0x1A5B30` and `0x15F6A0`) would get the wide aspect and look narrow | not seen: no menu, card shop included, draws such a view; the card shop is flat art and has the same shape at 4:3 and 16:9. No change |
+| A bean picked up by someone behind the camera starts its flight at a nonsense place | the game's own: `0x1C1D60` does not look at the "behind the camera" answer of `0x104020`. No change |
+| After a host stall of more than 2 s the step lock adds real time | by design (the shared rule); the game's pump drops a backlog, as on the console |
+
+**Sanitizers:** the whole recording of the owner (11,235 ticks) ran in a build with AddressSanitizer and UndefinedBehaviorSanitizer (without
+the alignment, shift, signed overflow and function checks, which the translated code cannot pass): no memory error; one report, an
+`offsetof` written as a member of a null pointer in the shared file layer, which is harmless. No unresolved indirect call. The game state was the same but for one
+tick, where two draws of a second random stream came just before the log line instead of after it; the next tick is the same again.
+
+**Graphics commands** the executor does not act on (243 kinds in that run): state the renderer reads later, further
+entries of arrays, and switches. Only the last value of each was looked at; those of the switches were idle ones (fill, smooth, off). No missing drawing was seen
+in the levels played; the later levels may use others.
+
+**The fixes against the recording:** the release build with them replays the owner's recording with the same state on all 11,235 ticks (Screen, 1x),
+and the scripted campsite run has the same state at 4:3, 16:9 and Screen. One more run, at 3x with a picture saved every five seconds and other games on the
+Mac, stood still for 3.6 s in the class; the lock then follows real time, and the state left the recording four seconds later. Without such a
+stall it does not.

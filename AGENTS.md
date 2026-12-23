@@ -23,7 +23,7 @@ every port that has it and is proven in each. This repository takes shared chang
 | Tweaks | Skip Logo Movies, Skip Cutscenes (both off by default) |
 | Two players | join, walk and cast by script only |
 | Installer, DMG | kit SwiftUI installer; upgrade from 0.1.0 (Rebuild) moves saves and changed settings |
-| Not tested | the later levels (broom, maze, graveyard), Magicus Extremos, two real controllers |
+| Not tested | the later levels (broom, maze, graveyard), two real controllers (two players and Magicus Extremos by script only) |
 
 ## Layout
 

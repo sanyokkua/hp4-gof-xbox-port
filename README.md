@@ -32,7 +32,7 @@ has the things that make it play well on a Mac:
 **Status (2026-12-23):** 0.2.0 is not released; its last play test is open. The owner played 0.1.0 from the start through the
 campsite and into Hogwarts (the Pensieve, Defence Against the Dark Arts, Moody's lessons), and builds of 0.2.0 in the campsite, a
 class and the forest, with saving and loading. Two players were tried by script only. The game has **not been played from start to
-finish**: the later levels (the Triwizard tasks with the broom, the maze, the graveyard) and Magicus Extremos are untested.
+finish**: the later levels (the Triwizard tasks with the broom, the maze, the graveyard) are untested.
 
 - Apple Silicon and **macOS 15 or newer** only, and only the **Xbox USA disc**; the installer refuses others.
 
@@ -144,8 +144,8 @@ To remove the game, open the installer and choose **Remove**.
 
 ## Known issues and limits
 
-- **The later levels are untested**: the Triwizard tasks, the broom, the maze, the graveyard, Magicus Extremos. The game has not
-  been played from start to finish, and two players were tried by script only.
+- **The later levels are untested**: the Triwizard tasks, the broom, the maze, the graveyard. The game has not
+  been played from start to finish, and two players (Magicus Extremos too) were tried by script only.
 - **Wide pictures (16:9, Screen) show places the 4:3 game never did:** in a few spots the ground ends inside the picture or a light effect
   stops before the edge. 4:3 shows the original view.
 - **The title, the autosave question and the movies stay 4:3** with black sides in a wide picture. In the menus the gold
@@ -163,7 +163,7 @@ If something breaks, the log (Other > Logs) says where; please attach it to an i
   <img src="docs/screenshots/pensieve.webp" width="49%" alt="The Pensieve: choosing a lesson">
   <img src="docs/screenshots/character-select.webp" width="49%" alt="Character select">
   <img src="docs/screenshots/dada-lesson.webp" width="49%" alt="Defence Against the Dark Arts, 4:3">
-  <img src="docs/screenshots/dada-lesson-16x9.webp" width="49%" alt="The same lesson in the game's 16:9 mode">
+  <img src="docs/screenshots/dada-lesson-wide.webp" width="49%" alt="The same class in the Screen shape: more of the room at the sides">
   <img src="docs/screenshots/campsite-movie.webp" width="49%" alt="The campsite movie">
   <img src="docs/screenshots/settings-tweaks.webp" width="49%" alt="The settings menu, Tweaks page">
 </p>

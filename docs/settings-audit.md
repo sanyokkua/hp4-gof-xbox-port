@@ -4,7 +4,7 @@ One line per row of the settings menu (`games/hpgof/options.cpp`; the kit's core
 folders, About and Reset). The rule: a setting may only make the game better, never worse; what cannot be proven is
 off by default, hidden or not offered; the original stays; choices rise from left to right, the original or off first
 (checked for every row by `game_table_test`). Status words: `proven`, `partly` (what is missing is named), `hidden`.
-Audit of 2026-12-22 on an Apple M1-series MacBook Pro, macOS 27, branch `migrate/kit-0.2`.
+Audit of 2026-12-22 and 23 on an M1 Pro MacBook Pro, macOS 27.
 
 ## 1. Method
 
@@ -64,8 +64,8 @@ tick of play on. The campsite depends on the tick it starts at; one-player runs 
 | Effects | Off | hidden | bloom needs 40 depth-tested draws (21 warm) to find GoF's scene. Logic identical. Character select: a soft glow on the goblet and windows, the 2D frame crisp; pause: the panel unchanged; loading picture and movies unchanged. Hidden for 0.2.0 because during the campsite's opening explosion (world steps 1-120, HUD on screen) the renderer reports it ran in 554 of 600 frames while every shot is identical to Off (mean difference 0.00): the scene detector picks a surface that is not shown, and a later switch to the real scene (visible at step 300: 9% of pixels) can pop in at full strength. A detector limit of the shared post code (choosing the scene by votes alone), filed as a later shared item; the setter call stays in |
 | Master Volume | 100% | proven (shared) | logic identical at 0% |
 | Vibration | On | proven (shared) | logic identical Off |
-| Skip Logo Movies | Off | proven | phase 3 (P1 movies) |
-| Skip Cutscenes | Off | proven | phase 3 (P1 movies) |
+| Skip Logo Movies | Off | proven | 2026-12-23: the logo movies are left out and the title comes at once, in every scripted run |
+| Skip Cutscenes | Off | proven | 2026-12-23, the campsite's movie: a press of Back 1.4 s and 5 s into it or of Start ends it and the level loads; Back held from before it for 20 s does not; No level movies leaves it out |
 | Keyboard | On | proven (shared) | the kit's map |
 
 ## 4. Other checks
@@ -74,5 +74,5 @@ tick of play on. The campsite depends on the tick it starts at; one-player runs 
   the level load (102 untimed passes, 1 timed at the first frame of play) and never in 65 s of walking, turning and
   taking fire damage in the campsite. Stick up (`ly=32767`) walks Harry forward.
 - **Run-to-run noise:** 2 of about 14 seeded runs took another branch at campsite step 2 (two Havok bodies), a
-  host-timed race at the level load; the load sync of phase 6 is for it. All variant comparisons above are within
+  host-timed race at the level load. All variant comparisons above are within
   the common branch.
