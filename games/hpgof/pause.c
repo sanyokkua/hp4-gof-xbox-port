@@ -10,9 +10,10 @@
  * plugs pad 1 first and a second pad only after it, and root port 1 is XInput port 2, seen in a run). A movie plays
  * while the manager [0x37AD14] has a player at +4 whose byte +0x49 is 1.
  *
- * The overlay (its own thread) counts requests; the game thread presses. Start is held on pad 1's port until the state is 4
+ * The overlay (its own thread) says that it is open; the game thread presses. Start is held on pad 1's port until the state is 4
  * or 12 polls went by (a 20 Hz tick must see it; a poll comes every frame), then released for one poll, so the pause
- * menu does not close again. Not in play (another state, or a movie): nothing is pressed and the log says why. */
+ * menu does not close again. Not in play (another state, or a movie): nothing is pressed, the log says why,
+ * and the game is paused when play starts, if the menu is still open then. */
 #define RECOMP_GENERATED_CODE 1
 #include <stdatomic.h>
 #include <stdint.h>
@@ -27,12 +28,11 @@
 #define BTN_START     0x0010u
 #define MAX_HELD      12
 
-static _Atomic uint32_t s_requests;
+static _Atomic int s_wanted;   /* the settings menu is open and the game is not paused for it yet */
 
 void overlay_host_pause(int paused)
 {
-    if (paused)
-        atomic_fetch_add(&s_requests, 1);
+    atomic_store(&s_wanted, paused != 0);   /* closed again before the game could pause: nothing is pressed any more */
 }
 
 static uint32_t game_state(void)
@@ -56,10 +56,10 @@ static void set_start(uint32_t state, int down, uint32_t *packet)
 
 int hpgof_pause_pad(uint32_t port, uint32_t state)
 {
-    static uint32_t handled, packet = 0x30000000u, pad1_port = 0xFFFFFFFFu;
+    static uint32_t packet = 0x30000000u, pad1_port = 0xFFFFFFFFu;
     static enum { IDLE, HOLD, RELEASE } step;
-    static int held;
-    uint32_t want = atomic_load(&s_requests);
+    static int held, told;
+    int play = game_state() == ST_RUNNING && !movie_playing();
 
     if (pad1_port == 0xFFFFFFFFu) {
         pad1_port = port;
@@ -67,18 +67,22 @@ int hpgof_pause_pad(uint32_t port, uint32_t state)
     }
     if (port != pad1_port)
         return 0;
-    if (step == IDLE && want != handled) {
-        handled = want;
-        if (game_state() == ST_RUNNING && !movie_playing()) {
+    if (step == IDLE && !atomic_load(&s_wanted))
+        told = 0;
+    else if (step == IDLE) {
+        if (play) {
+            atomic_store(&s_wanted, 0);
             step = HOLD;
             held = 0;
             fprintf(stderr, "[pause] settings menu: pausing the game (Start on port %u)\n", port);
-        } else
-            fprintf(stderr, "[pause] settings menu: not in play (state %u, movie %d), no pause\n", game_state(),
+        } else if (!told) {
+            told = 1;
+            fprintf(stderr, "[pause] settings menu: not in play (state %u, movie %d), the pause waits for play\n", game_state(),
                     movie_playing());
+        }
     }
     if (step == HOLD) {
-        if (game_state() != ST_PAUSED && held < MAX_HELD) {
+        if (play && held < MAX_HELD) {
             held++;
             set_start(state, 1, &packet);
             return 1;
