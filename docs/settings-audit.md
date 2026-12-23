@@ -73,6 +73,7 @@ tick of play on. The campsite depends on the tick it starts at; one-player runs 
 - **Streaming while walking** (2026-12-22, run `wk`, S2c stick steps): the load queue `[0x422634]` was busy only during
   the level load (102 untimed passes, 1 timed at the first frame of play) and never in 65 s of walking, turning and
   taking fire damage in the campsite. Stick up (`ly=32767`) walks Harry forward.
-- **Run-to-run noise:** 2 of about 14 seeded runs took another branch at campsite step 2 (two Havok bodies), a
-  host-timed race at the level load. All variant comparisons above are within
-  the common branch.
+- **Run-to-run differences:** 2 of about 14 seeded runs took another branch at campsite step 2 (two Havok bodies). It goes
+  with the length of the front end: in 23 step logs the 20 runs that start the campsite at the same game tick are identical,
+  the 3 that start it earlier branch. The tick number itself is not the cause (shifting it alone gives no branch); what
+  the front end leaves behind, and why its length varies, is not known. All comparisons above are within the common branch.
