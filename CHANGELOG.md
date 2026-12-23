@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (not released yet)
+## 0.2.0 (2026-12-23)
 
 - **A new engine tree and installer**, shared with the other ports of this series and written for them. The code of other projects that
   0.1.0 carried in the game's hooks, the Mac host, the renderer and the menu is gone.
@@ -15,10 +15,12 @@
   the sides; the HUD goes to the screen's edges, the menus keep their shape in the middle and their gold frame spans the width. In
   0.1.0 the menus and the HUD were stretched. The default is the Xbox's own 4:3.
 - **Resolution Scale** starts at the best step for your display, at most 4x; the menu names each step's size and what it is.
-- **The settings menu pauses the game** in play, with the game's own pause menu. New pages, a pad diagram with a test, larger choice of
+- **The settings menu pauses the game** in play, with the game's own pause menu; opened during a load or a movie, it pauses when play
+  starts. New pages, a pad diagram with a test, larger choice of
   frame counter places and sizes, a row to reset everything.
 - **Controls:** Enter is A only (it was also Start, so a jinx opened the pause menu); P is Start. The menu names what each button does.
 - **Two players:** a second controller joins at character select. Tried by script only.
+- **Exit Game** waits for a save that is still being written (up to 15 s).
 - Removed: the Frame Rate row (the game draws 60 pictures a second and moves its world 20 times a second, as on the Xbox; 30 fps only
   showed fewer pictures) and the Effects row (bloom and ambient occlusion could not be proven to look right in every scene).
 - The game runs on a clock of its own at the Xbox's 59.94 pictures a second: the same recorded play gives the same game at every

@@ -3,7 +3,7 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state (2026-12-23):** 0.2.0 on the porting kit's shared tree, not released: the last play test is open. Sections 0-6 are the log of
+**Current state (2026-12-23):** 0.2.0 on the porting kit's shared tree; the owner's last play test found no fault. Sections 0-6 are the log of
 0.1.0 (its engine, hooks, menu and file names; that tree is gone), sections 7-11 are 0.2.0's. Open: two players with real
 controllers, the later levels, in-engine cutscene skip (not offered).
 
@@ -329,3 +329,28 @@ in the levels played; the later levels may use others.
 and the scripted campsite run has the same state at 4:3, 16:9 and Screen. One more run, at 3x with a picture saved every five seconds and other games on the
 Mac, stood still for 3.6 s in the class; the lock then follows real time, and the state left the recording four seconds later. Without such a
 stall it does not.
+
+**A second review** (2026-12-23) read the fixes above, again by two independent reviewers. Nothing in them reaches the simulation. Fixed:
+
+| Finding | Result |
+|---|---|
+| Closing the settings menu while Start was held for the pause did not let it go: the pause could still come, up to 12 polls later (in play about 20 polls a second) | fixed: each opening has a number, and Start is held only for the opening that asked (`pause_logic.h`, tested) |
+| A pause cut short by a movie or a load was not tried again, though the menu was still open | fixed, same place; a game that takes no pause in 12 polls is left alone until the menu is opened again |
+| An install that stopped before the app swap left a copy of the 0.1 settings, which won over what the player changed in 0.1.0 later | fixed: while `settings.ini` is still in 0.1 form it is the newer one (tested) |
+
+Known and left: a settings upgrade that failed and is run again cannot tell a setting put back to its default from one never touched
+(the menu does not store defaults), so the 0.1 value comes back; a press in the first ten looks of a movie does not end it.
+
+**The recording again:** the build with these fixes replays all 11,235 ticks with the same state (Screen, 4x), no unresolved call. The pause was
+tried by script: in play, during a movie (paused when play starts), closed again before play, opened and closed at once.
+
+**The owner's last play test** (10.6 minutes, the installed app, Screen): 59.3 fps on average, no unresolved call, no sound underrun. All 101
+frames of 50 ms and more, and all 22 seconds under 55 fps, are at the start, at a level load or in a 25 fps movie; the longest (165 ms) came
+at the title, two seconds after the start. None is in play.
+
+**Threads.** The wide view writes guest memory in two places: the aspect constant (one aligned float, whose only reader is the same function that is
+called next) and the vertices the title has just written for its own 2D mesh, before that mesh is submitted. The runtime runs one guest
+thread at a time, but may switch threads at a function's start, so this was measured: in a replay of the owner's recording (Screen, 4x) with a
+probe, all 4.6 million calls came on one thread, and all 1.16 million meshes looked at lay inside the title's own vertex ring (at most 1,024
+vertices each). Nothing else in the port draws 2D from another thread, and the renderer reads a mesh only after it is submitted.
+

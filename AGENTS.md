@@ -13,11 +13,11 @@ other engines. Only the platform stack is shared: a fix in `engine/`, `overlay/`
 every port that has it and is proven in each. This repository takes shared changes from
 [hp1-xbox-port](https://github.com/sanyokkua/hp1-xbox-port); do not edit them here alone.
 
-## Status (2026-12-23: 0.2.0 in preparation, not released)
+## Status (2026-12-23, 0.2.0)
 
 | Area | State |
 |---|---|
-| Boot, movies, menus, saves | work; owner play tests of 0.2.0 builds: the campsite, a class, the forest |
+| Boot, movies, menus, saves | work; owner play tests of 0.2.0 builds: the campsite, a class, the forest; the last one (installed app) found no fault |
 | Game speed | step lock on by default (`games/hpgof/clock.c`): 20 world steps a second, 59.94 pictures; the owner's recording of 11,235 ticks replays with the same game state |
 | Settings rows, Picture 4:3 / 16:9 / Screen | replay-proven (`docs/settings-audit.md`); Resolution Scale starts at the display's best step, at most 4x (`game.cmake`); Effects hidden |
 | Tweaks | Skip Logo Movies, Skip Cutscenes (both off by default) |
