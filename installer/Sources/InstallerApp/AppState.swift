@@ -245,8 +245,15 @@ final class AppState: ObservableObject {
         let deleteSaves = model.removeSaves
         model.confirmRemove()
         DispatchQueue.global().async { [session] in
-            let left = session.remove(m, deleteSaves: deleteSaves)
-            DispatchQueue.main.async { self.model.removeFinished(leftovers: left) }
+            let result = Result { try session.remove(m, deleteSaves: deleteSaves) }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let left): self.model.removeFinished(leftovers: left)
+                case .failure(let why):
+                    self.quitWhenStopped = false         // Cmd+Q during the check: stay open and show the reason
+                    self.model.removeRefused(why.localizedDescription)
+                }
+            }
         }
     }
 

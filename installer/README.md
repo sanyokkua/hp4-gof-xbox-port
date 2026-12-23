@@ -80,6 +80,8 @@ work). The app shows the screens, keeps the manifest, and rolls back exactly wha
 - Remove (any install) deletes what the record lists, and the player folder's `cache/`. With "delete saves" ticked it
   also deletes the saves folder and `player/` (settings). Both are written by the game after the install, so they are
   never in the record; their names are fixed. Logs and any other file in the player folder stay.
+- Remove refuses, with nothing changed, while a program from inside the installed app runs (headless: `failed:` and exit
+  code 3). The game writes its saves and settings on quit.
 5. Put a `CHANGELOG.md` with `## <version> (<date>)` sections and `- ` items in the app, for the "what changed" list.
 
 Notes on what the app does:

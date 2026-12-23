@@ -5,7 +5,8 @@ import Foundation
 
 /// `<PREFIX>_NO_UI=1`: the same model and session without a window (docs/release-and-installer.md section 2.6).
 /// It prints `state:`, `step:`, `done:`, `error:`, `failed:`, `progress:` and `log:` lines, one per event.
-/// Exit codes: 0 done, 2 the probe said no, 3 failed and rolled back, 4 stopped and rolled back.
+/// Exit codes: 0 done, 2 the probe said no, 3 failed and rolled back (a Remove that is refused changes nothing),
+/// 4 stopped and rolled back.
 /// With several games, `<PREFIX>_GAME=<id>` names the game. An install takes the game from the probe (a `<PREFIX>_GAME`
 /// that names another game is exit 2); Rebuild and Remove need it unless exactly one game is installed.
 public enum HeadlessRunner {
@@ -85,7 +86,12 @@ public enum HeadlessRunner {
         if action == "remove" {
             guard let m = model.existing else { out("error: nothing is installed"); return 3 }
             model.askRemove(); model.removeSaves = v("DELETE_SAVES") == "1"; model.confirmRemove(); report()
-            let left = session.remove(m, deleteSaves: model.removeSaves)
+            let left: [String]
+            do { left = try session.remove(m, deleteSaves: model.removeSaves) } catch {
+                out("failed: \(error.localizedDescription)")
+                model.removeRefused(error.localizedDescription); report()
+                return 3
+            }
             model.removeFinished(leftovers: left); report()
             for l in left { out("kept: \(l)") }
             return 0

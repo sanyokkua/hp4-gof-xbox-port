@@ -97,9 +97,9 @@ struct LegacyTests {
             let save = r.d.write("home/Library/Application Support/Sample Racer (PS2)/\(saves)/saves/s.sav", "s")
             let m = Manifest(title: "Sample Racer (PS2)", portVersion: "0.4.0", installerVersion: "0.4.0", installedAt: "",
                              source: .init(path: "", hash: "", region: ""), targets: t, created: [])
-            _ = s.remove(m, deleteSaves: false)
+            _ = try s.remove(m, deleteSaves: false)
             #expect(FileManager.default.fileExists(atPath: save), "\(app) \(saves)")
-            _ = s.remove(m, deleteSaves: true)
+            _ = try s.remove(m, deleteSaves: true)
             #expect(!FileManager.default.fileExists(atPath: save))
         }
     }
@@ -113,7 +113,7 @@ struct LegacyTests {
         let save = r.d.write(base + keep + "/s.sav", "s")
         let m = Manifest(title: "Sample Racer (PS2)", portVersion: "0.4.0", installerVersion: "0.4.0", installedAt: "",
                          source: .init(path: "", hash: "", region: ""), targets: t, created: [t.data])
-        _ = s.remove(m, deleteSaves: false)
+        _ = try s.remove(m, deleteSaves: false)
         #expect(FileManager.default.fileExists(atPath: save))
     }
 

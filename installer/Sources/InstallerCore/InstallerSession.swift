@@ -297,7 +297,9 @@ public final class InstallerSession {
 
     /// Removes everything in the manifest. Saves go only when asked. install.json goes last.
     /// Returns what was left (for example a saves folder that is not empty).
-    public func remove(_ m: Manifest, deleteSaves: Bool) -> [String] {
+    /// Throws GameRunning, with nothing changed, while the game runs: it writes its saves and settings on quit.
+    public func remove(_ m: Manifest, deleteSaves: Bool) throws -> [String] {
+        if RunningPrograms.any(inApp: m.targets.app) { throw GameRunning(title: game.title) }
         // The game writes its saves after the install, so they are never in the record: with the tick the saves
         // folder is added here (legacy or not). Logs and other files of the player stay.
         let list = m.created + (deleteSaves ? [m.targets.saves] : [])
