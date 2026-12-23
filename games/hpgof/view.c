@@ -54,13 +54,25 @@ void hpgof_view_aspect(void)
 
 /* ---- 2D ---- */
 static const uint32_t k_hud[] = {      /* HUD meters, the boost and super magic bars: submits and their text */
-    0x1BF356, 0x1C03CB, 0x1C0418, 0x1C0CC1, 0x1C0F1A, 0x1C2048, 0x1C2966, 0x1C30FA, 0x1C3868, 0x15727A, 0x157EA1,
+    0x1BF356, 0x1C03CB, 0x1C0418, 0x1C0CC1, 0x1C0F1A, 0x1C2966, 0x1C30FA, 0x1C3868, 0x15727A, 0x157EA1,
     0x1BF4E4, 0x1BF52A, 0x1C04B1, 0x1C0512, 0x1C1368, 0x1C13AA, 0x1C156F, 0x1C15C6, 0x1C18BA, 0x1C18FF, 0x1C1B72,
     0x1C1BD5, 0x1C2A02, 0x1C2A6B, 0x1C3198, 0x1C3201, 0 };
 static const uint32_t k_apt[] = { 0x651AD, 0x65381, 0x656AA, 0x65857, 0 };   /* Apt shapes: one triangle at a time */
 static const uint32_t k_middle[] = {   /* Apt text, pause screen, popups, text box, subtitles, cards, Render2D */
     0x65AC7, 0x15874B, 0x1589A4, 0x158AAB, 0x158B1B, 0x158BFB, 0x15A680, 0x159D69, 0x159DC3, 0x15A7A8, 0x15A804,
     0x48C7A, 0xDA26A, 0x13D6DB, 0x1978FE, 0 };
+
+/* The bean pick-up 0x1C1D60 submits a quad per bean on its way: esi = the HUD object, edi = the bean's state (2: flying, more:
+ * at the counter) in the table at +0xA8, its timer (1 -> 0) at +0xE4 + 8 * index, the counter's place at +0x2A0. */
+#define RET_BEAN         0x001C2048u
+
+static void bean_flight(uint32_t first, uint32_t n, uint32_t stride)
+{
+    uint32_t i, index = (edi - esi - 0xA8u) / 4;
+    float t = index < 10 && MEM32(edi) == 2 ? 1.0f - MEMF(esi + 0xE4 + 8 * index) : 1.0f;
+    for (i = 0; i < n; i++)
+        MEMF(first + stride * i) = bean_x(MEMF(first + stride * i), MEMF(esi + 0x2A0), t, wv_wide());
+}
 
 static int in_list(const uint32_t *l, uint32_t k)
 {
@@ -161,6 +173,8 @@ void hpgof_view_submit(uint32_t ret, uint32_t mesh)
             MEMF(first + stride * i) = x;
             MEMF(first + stride * i + 4) = y;
         }
+    } else if (key == RET_BEAN) {
+        bean_flight(first, n, stride);
     } else if (in_list(k_hud, key)) {
         wv_flush_verts(first, n, stride, 4);
     } else if (in_list(k_apt, key) && frame_piece(first, n, stride)) {

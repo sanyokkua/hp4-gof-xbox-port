@@ -56,6 +56,22 @@ int main(void)
         assert(fabsf(x * m[0] + y * m[4] + m[12] - frame_x(xs, 0, 4.0f / 3)) < 1e-3f);
         assert(fabsf(x * m[1] + y * m[5] + m[13] - ys) < 1e-3f);
     }
+    {   /* a bean picked up at x = 320 flies to a counter at the left and at the right: no jump on the way */
+        static const float counter[2] = { 90, 560 };
+        float w = 4.0f / 3;
+        for (int k = 0; k < 2; k++) {
+            float last = bean_x(320, counter[k], 0, w);
+            assert(fabsf(last - 320) < 1e-3f);
+            for (int i = 1; i <= 100; i++) {
+                float x = bean_x(320 + (counter[k] - 320) * i / 100, counter[k], i / 100.0f, w);
+                assert(fabsf(x - last) < 8 && (x < last) == (k == 0));
+                last = x;
+            }
+            assert(fabsf(last - frame_x(counter[k], k ? 1 : -1, w)) < 1e-3f);
+        }
+        assert(fabsf(bean_x(100, 90, 0, w) - frame_x(100, 0, w)) < 1e-3f);   /* starts on a character at the side */
+        assert(bean_x(100, 90, 0.5f, 1) == 100 && bean_x(50, 90, 7, w) == frame_x(50, -1, w));
+    }
     puts("frame: ok");
     return 0;
 }

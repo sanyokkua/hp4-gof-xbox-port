@@ -57,6 +57,17 @@ static inline float frame_x(float x, int side, float wide)
     return side < 0 ? x / wide : side > 0 ? 640.0f - (640.0f - x) / wide : 320.0f + (x - 320.0f) / wide;
 }
 
+/* A picked-up bean (0x1C1D60) flies from the character, in the 3D picture, to its counter in the HUD: x of a vertex at `t`
+ * of the way (0..1; 1 at the counter) to a counter at counter_x. It starts where the wide picture shows the character and
+ * ends where wv_flush_verts puts the counter (its third of the screen), without a jump between. */
+static inline float bean_x(float x, float counter_x, float t, float wide)
+{
+    int side = counter_x < 640.0f / 3 ? -1 : counter_x > 1280.0f / 3 ? 1 : 0;
+    float from = frame_x(x, 0, wide), to = frame_x(x, side, wide);
+    t = t > 0.0f ? t < 1.0f ? t : 1.0f : 0.0f;
+    return from + (to - from) * t;
+}
+
 /* Text drawn with a matrix (a tilted card's): moves its local x, y so that the matrix puts the point in the 4:3 middle.
  * m: row vectors, xs = x m[0] + y m[4] + m[12], ys = x m[1] + y m[5] + m[13]. */
 static inline void frame_middle_local(const float m[16], float wide, float *x, float *y)
