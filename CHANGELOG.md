@@ -5,7 +5,8 @@
 - **A new engine tree and installer**, shared with the other ports of this series and written for them. The code of other projects that
   0.1.0 carried in the game's hooks, the Mac host, the renderer and the menu is gone.
 - **The installer** is a Mac app: it shows each step with its time, can be stopped (it then removes what it wrote), and later
-  offers Rebuild, Remove (saves and settings stay unless you tick the box) and Show info.
+  offers Rebuild, Remove (saves and settings stay unless you tick the box) and Show info. Rebuild and Remove refuse while the
+  game runs.
 - **Installed 0.1.0?** Open the new installer and choose **Rebuild**: it does not ask for the disc again. Your saves move from `game/UDATA`
   to `saves/xboxrecomp/UDATA`, and the settings you had changed are carried over once; the others take the new defaults (the old file stays
   as `player/settings-0.1.ini`).
