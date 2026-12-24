@@ -23,11 +23,11 @@ public enum HeadlessRunner {
                            extraEnvironment: [String: String] = [:], realHome: String = systemHome(),
                            out: (String) -> Void) -> Int32 {
         func v(_ key: String) -> String? { env[config.prefix + "_" + key].flatMap { $0.isEmpty ? nil : $0 } }
-        let overrides = TargetOverrides(installDir: v("INSTALL_DIR"), dataDir: v("DATA_DIR"))
+        let overrides = TargetOverrides(prefix: config.prefix, env: env)
         // the overrides live in the session, so the defaults, a legacy install and a recorded install all follow them
         func session(_ g: PortConfig.Game) -> InstallerSession {
-            InstallerSession(config: config, game: g, resources: resources, home: home, extraEnvironment: extraEnvironment,
-                             overrides: overrides)
+            InstallerSession.forRun(config: config, game: g, resources: resources, home: home, env: env, realHome: realHome,
+                                    extraEnvironment: extraEnvironment)
         }
         let action = v("ACTION") ?? "install"
         guard ["install", "rebuild", "remove"].contains(action) else { out("error: unknown action \(action)"); return 2 }
@@ -62,25 +62,16 @@ public enum HeadlessRunner {
             game = installed[0].game
         }
         let session = session(game)
+        if let why = session.applicationsRefusal() { out("error: \(why)"); return 2 }
         let targets = session.defaultTargets()
-        // a test HOME must not reach the real /Applications through the default app folder
-        if PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
-           PathGuard.normalize(targets.app).hasPrefix("/Applications/") {
-            out("error: this run uses another HOME, but the app would go to /Applications. Set \(config.prefix)_INSTALL_DIR.")
-            return 2
-        }
         var model = InstallerModel(config: config, game: game, targets: targets)
         var shown: InstallerModel.Screen?
         func report() {
             if model.screen != shown { shown = model.screen; out("state: \(model.screen)") }
         }
         let existing = session.existingInstall()
+        if case .unusable(let why) = existing { out("error: \(why)"); return 3 }
         model.start(existing: action == "install" ? .none : existing)
-        if let m = model.existing, PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
-           PathGuard.normalize(m.targets.app).hasPrefix("/Applications/") {
-            out("error: the recorded app is in /Applications, but this run uses another HOME. Set \(config.prefix)_INSTALL_DIR.")
-            return 2
-        }
         report()
 
         if action == "remove" {

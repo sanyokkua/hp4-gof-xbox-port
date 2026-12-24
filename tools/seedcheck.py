@@ -158,9 +158,23 @@ def parse_target(text):
 
 
 def seed_targets(path):
-    """(va, ref) of every seed entry that names the address that references it."""
+    """(va, ref) of every seed entry that names the address that references it. ValueError for a file that is not a
+    list of seeds: an address, or an object whose "start" (and "ref", if it has one) is a hex string."""
     with open(path) as fh:
-        return [parse_target(f"{e['start']}@{e['ref']}") for e in json.load(fh) if isinstance(e, dict) and "ref" in e]
+        data = json.load(fh)
+    if not isinstance(data, list):
+        raise ValueError(f"{path}: not a list of seeds")
+    targets = []
+    for e in data:
+        if type(e) is int and 0 <= e <= 0xFFFFFFFF:
+            continue
+        if not (isinstance(e, dict) and isinstance(e.get("start"), str) and isinstance(e.get("ref", ""), str)):
+            raise ValueError(f"{path}: not a seed: {json.dumps(e)}")
+        if parse_target(e["start"])[1] is not None:
+            raise ValueError(f"{path}: \"start\" is one address: {e['start']}")
+        if "ref" in e:
+            targets.append(parse_target(f"{e['start']}@{e['ref']}"))
+    return targets
 
 
 def run(secs, funcs, vas, out=print, data_runs=(), observed=False):

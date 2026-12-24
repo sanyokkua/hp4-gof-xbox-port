@@ -36,7 +36,7 @@
 extern volatile int nv2a_vk_scale_pct, nv2a_vk_fxaa, nv2a_vk_aniso, nv2a_vk_square;
 extern volatile int nv2a_mtl_fps_overlay;
 extern int xbox_video_widescreen(void);
-extern double xbox_video_aspect(void);
+extern double xbox_video_shown_aspect(void);
 extern long long xbox_vblank_period_us(void);
 extern long long xbox_vblank_next_us(void);
 extern void xbox_vblank_nudge(long long us);
@@ -944,7 +944,7 @@ void nv2a_post_surface_dims(uint32_t w, uint32_t h, double scale, uint32_t max_d
     double k = scale_of_surface(w, h, scale);
     /* square pixels widen 640 to the picture's shape (by 4/3 at 16:9); a 1280-wide (2x AA) surface is already
      * twice as wide */
-    double wide = xbox_video_aspect() * 0.75;
+    double wide = xbox_video_shown_aspect() * 0.75;
     double widen = square_pixels() ? (w < 1280 ? wide : wide / 2.0) : 1.0;
     *out_w = fit_axis(w, k * widen, max_dim);
     *out_h = fit_axis(h, k, max_dim);
@@ -997,9 +997,9 @@ int nv2a_post_scale_flip(double cur, double view_px, double *new_scale)
         *new_scale = cur;
         return 1;
     }
-    {   /* the Picture row changed the shape: square pixels size the surfaces by it */
+    {   /* the frames come at another shape (Picture row): square pixels size the surfaces by it */
         static double aspect_used;
-        double aspect = xbox_video_aspect();
+        double aspect = xbox_video_shown_aspect();
         if (aspect_used == 0.0)
             aspect_used = aspect;
         if (aspect != aspect_used) {

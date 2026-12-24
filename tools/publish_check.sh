@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 fail=0
 bad() { echo "FAIL: $1"; fail=1; }
 [ -f LICENSE ] || bad "no LICENSE"
+/usr/bin/python3 -IB tools/kit_check.py || bad "the shared code is not the porting kit's (tools/kit_check.py: see above)"
 n=0
 # NUL-separated, so names with non-ASCII characters are not quoted (a quoted name would miss every pattern);
 # extensions match whatever their case.
@@ -33,10 +34,10 @@ check_name() {
   n=$((n + 1))
   case "$f" in
     engine/xboxrecomp/tools/conformance/test.xbe) ;;   # xboxrecomp's 4 KB synthetic test image (its mkxbe.py), no game code
-    upstream/*|engine/gen/*|gen/*|*/gen/*|mirror/*|game/*|build/*|logs/*|private/*|.venv/*) bad "not ours to publish: $f" ;;
-    *.iso|*.xiso|*.xbe|*.bin|*.xmv|*.bundle|*.dmg) bad "a game or binary file: $f" ;;
-    *.bfs|*.fsb|*.xwb|*.bed|*.thp) bad "a game data file: $f" ;;
-    *recomp_[0-9][0-9][0-9][0-9].c|*recomp_dispatch.c|*recomp_stubs*.c) bad "generated code: $f" ;;
+    upstream/*|engine/gen/*|gen/*|*/gen/*|ppc/*|ppc-*/*|mirror/*|game/*|game-*/*|build/*|logs/*|private/*|.venv/*) bad "not ours to publish: $f" ;;
+    *.iso|*.xiso|*.xbe|*.xex|*.xexp|*.elf|*.pdb|*.bin|*.xmv|*.bundle|*.dmg) bad "a game or binary file: $f" ;;
+    *.bfs|*.fsb|*.xwb|*.bed|*.thp|*.big|*.wmv) bad "a game data file: $f" ;;
+    *recomp_[0-9][0-9][0-9][0-9].c|*recomp_dispatch.c|*recomp_stubs*.c|*ppc_recomp*.cpp|*ppc_recomp_shared.h|*ppc_func_mapping.cpp) bad "generated code: $f" ;;
   esac
   for p in ${GAME_PATTERNS[@]+"${GAME_PATTERNS[@]}"}; do
     # shellcheck disable=SC2053  # a glob from the game's config

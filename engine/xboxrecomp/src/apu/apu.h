@@ -18,6 +18,10 @@ typedef struct MCPXAPUState MCPXAPUState;
  * Returns the APU state, or NULL on failure. */
 MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
 
+/* The LFE bus's gain in the stereo fold, 0 by default (a stereo mix leaves it out). For a game that sends whole voices
+ * to that bus alone; call it once, before the APU starts. */
+void mcpx_apu_set_lfe_gain(float gain);
+
 /* Shut down and free the APU state. */
 void mcpx_apu_shutdown(MCPXAPUState *d);
 

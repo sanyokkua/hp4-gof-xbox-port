@@ -16,6 +16,7 @@ set(KERNEL_SOURCES
     kernel_hal.c
     kernel_xbox.c
     video_gamma.c
+    frame_shape.c
     kernel_ob.c
     kernel_io.c
     kernel_crypto.c

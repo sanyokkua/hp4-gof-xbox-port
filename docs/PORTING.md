@@ -3,8 +3,9 @@
 Harry Potter and the Goblet of Fire (Xbox, USA), step by step: the decisions and what went wrong. The Azkaban port's log is
 [archive/PORTING-poa.md](archive/PORTING-poa.md), its hook list [archive/hp-poa-hooks.md](archive/hp-poa-hooks.md).
 
-**Current state (2026-12-23):** 0.2.0 on the porting kit's shared tree; the owner's last play test found no fault. Sections 0-6 are the log of
-0.1.0 (its engine, hooks, menu and file names; that tree is gone), sections 7-11 are 0.2.0's. Open: two players with real
+**Current state (2026-12-24):** 0.2.1 carries the porting kit's shared code (section 12); the owner's last play test found no fault. Sections 0-6 are the log of
+0.1.0 (its engine, hooks, menu and file names; that tree is gone), sections 7-11 are 0.2.0's,
+section 12 is 0.2.1's. Open: two players with real
 controllers, the later levels, in-engine cutscene skip (not offered).
 
 ## 0. The import (from hppoa-xbox-port 8da71b2)
@@ -354,3 +355,18 @@ thread at a time, but may switch threads at a function's start, so this was meas
 probe, all 4.6 million calls came on one thread, and all 1.16 million meshes looked at lay inside the title's own vertex ring (at most 1,024
 vertices each). Nothing else in the port draws 2D from another thread, and the renderer reads a mesh only after it is submitted.
 
+## 12. The shared code from the porting kit (2026-12-24)
+
+- **What changed:** every shared file is the porting kit's (kit commit 6abe594; `kit.lock`, checked by `tools/kit_check.py`). The game's
+  own: its part of the settings-table checks (`games/hpgof/tests/game_table_checks.inc`), its app category, and `hpgof_swap`, which now
+  reports the frame's end before the lifted Swap (a Picture change travels with its frame).
+- **Lift:** the generated C equals 0.2.0's.
+- **Replays** against the 0.2.0 build: the owner's recordings of 11,235 and 2,528 ticks, two runs each, the same game state on every tick
+  but one (the 100 Hz counters are not compared: they differ between two runs of one build). At tick 2322 of the long one, the second
+  word of generator A shows two draws of one render pass just before the log line instead of after it, and is equal again on the next
+  tick. 0.2.0 does the same in some runs (1 of 10), so the split moves between runs. The new build shows it more often (about 5 of 9); the cause of that was not found. The draws come from `0x157EF0` on the main thread.
+- **Seen:** Picture changed from 4:3 to 16:9 in the main menu and in a fight. At the title nothing moves (it stays 4:3 by design).
+- **Installer (0.2.1 DMG, headless):** install, then the save loads in the installed game; Stop leaves nothing; Rebuild and the
+  update from 0.2.0 keep saves and settings; Remove with and without the saves; refused while the game runs, for a wrong
+  disc and in a copied install.
+- **Not checked:** the single frame at the change itself; the installer's window; fullscreen; a physical pad.

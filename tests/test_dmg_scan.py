@@ -13,6 +13,8 @@ import subprocess
 import tempfile
 import unittest
 
+from disc_sample import sample
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("dmg_scan", os.path.join(HERE, "dmg_scan.py"))
 scan = importlib.util.module_from_spec(spec)
@@ -183,7 +185,7 @@ class Scan(ScanCase):
         self.kit()
         layout = scan.game_patterns.load(os.path.join(HERE, ".."))   # fails when the repo has no game
         top, data = layout
-        rels = ["extra/" + pattern.replace("*", "level") for pattern in data]
+        rels = ["extra/" + name for name in (sample(p, path_ok=False) for p in data) if name]
         rels += ["extra/%s/a.bin" % name for name in top if name != "default.xbe"]
         for rel in rels:
             scan.failed = False

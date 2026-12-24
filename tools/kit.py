@@ -30,7 +30,7 @@ CHUNK_SRC = "/recomp_0000.c"
 GAME_FILES = ("seed_functions.json", "hooks.c", "lift.env")
 GAME_FILES_OPTIONAL = ("icall_caller_pop.json",)     # copied when the game has it (engine/tools/regen.sh)
 
-SKIP_NAMES = ("output", "tests", "conformance", "new-game", "*.xbe", "__pycache__", "*.pyc", ".pytest_cache")
+SKIP_NAMES = ("output", "tests", "conformance", "*.xbe", "__pycache__", "*.pyc", ".pytest_cache")
 # compile options that take a value, and the ones that only matter for the build's own dependency tracking
 VALUE_OPTS = {"-MT", "-MF", "-o", "-c", "-I", "-isystem"}
 LOOSE_OPTS = {"-MD"}

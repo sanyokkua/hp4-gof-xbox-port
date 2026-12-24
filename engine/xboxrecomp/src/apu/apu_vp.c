@@ -1918,6 +1918,9 @@ void apu_vp_get_stats(int *voices, float *mix_peak)
 void mcpx_apu_vp_frame(MCPXAPUState *d,
                         float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME])
 {
+    static int s_last_idle = -1;         /* the voice of the last idle trap */
+    int first_idle = -1, next_idle = -1; /* in list order; next_idle: after s_last_idle */
+    bool after_last = false;
     int voices = 0;
 
     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
@@ -1942,19 +1945,29 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
 
             if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
-                /* The front end stops while trapped: a second idle voice in
-                 * this frame must not overwrite the pending trap's FEDECPARAM.
-                 * It is still in the list and traps on a later frame. */
-                if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
-                    != NV_PAPU_FECTL_FEMETHMODE_TRAPPED)
-                    fe_method(d, SE2FE_IDLE_VOICE, v);
+                if (first_idle < 0)
+                    first_idle = v;
+                if (after_last && next_idle < 0)
+                    next_idle = v;
             } else {
                 /* Process voice directly (single-threaded) */
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);
                 voices++;
             }
+            if (v == s_last_idle)
+                after_last = true;
             d->regs[current] = d->regs[next];
         }
+    }
+    /* One idle trap per frame: the front end stops while trapped, and a second
+     * voice must not overwrite the pending trap's FEDECPARAM. The turn goes on
+     * from the voice trapped last: DirectSound may leave a voice in the list
+     * until the other voices of its buffer have trapped too, and those must
+     * get their turn. */
+    if (first_idle >= 0 &&
+        (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE) != NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
+        s_last_idle = next_idle >= 0 ? next_idle : first_idle;
+        fe_method(d, SE2FE_IDLE_VOICE, (uint32_t)s_last_idle);
     }
     {
         const float pk = mixbin_peak(mixbins);

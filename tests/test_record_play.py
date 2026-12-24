@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Prints what it was started with, changes a setting in the menu, starts a level, and may change it again in play.
 FAKE = r'''#!/bin/bash
 echo "script=$RECOMP_PAD_SCRIPT"
+echo "from=${FK_PAD_FROM-unset}"
 find "$HOME" -path '*/player/settings.ini' -exec sed 's/^/kept: /' {} \;
 P="$HOME/Library/Application Support/Fake/player"
 if [ -n "$FK_PAD_RECORD" ]; then
@@ -89,6 +90,18 @@ class RecordPlay(unittest.TestCase):
         (self.game / "replay_menu.txt").write_text("2500:start:150,36000:a:150\n")
         self.assertIn("script=2500:start:150,36000:a:150\n", self.replay()[1])
         self.assertIn("script=9:b:1\n", self.replay("RECOMP_PAD_SCRIPT=9:b:1")[1])
+
+    def test_a_game_that_records_whole_sessions_gets_no_start_level_and_no_presses(self):
+        self.record()
+        self.assertIn("from=1\n", (self.out / "log.txt").read_text())
+        self.assertIn("from=1\n", self.replay()[1])
+        (self.game / "game.json").write_text(json.dumps({"prefix": "FK", "record_whole_session": True}))
+        shutil.rmtree(self.out)
+        self.record()
+        self.assertIn("from=unset\n", (self.out / "log.txt").read_text())
+        log = self.replay()[1]
+        self.assertIn("from=unset\n", log)
+        self.assertIn("script=\n", log)
 
 
 if __name__ == "__main__":

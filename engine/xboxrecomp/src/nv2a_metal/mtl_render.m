@@ -3702,8 +3702,10 @@ void nv2a_mtl_movie_frame(void)
 
 /* Compose the frame as the player sees it into dst (the drawable's texture, or the offscreen one): the shown picture
  * with the present pass's effects, the video overlay, the FPS counter (count_fps: this frame counts as presented),
- * the presented shots due (take_shots), the host's overlay hook. 1, or 2 with the video overlay. */
-static int compose_frame(id<MTLTexture> dst, int count_fps, int take_shots)
+ * the presented shots due (take_shots), the host's overlay hook. from_flip: the title's frame, shown at the shape it was
+ * drawn for; a movie on the video overlay without flips has no frame and follows the Picture row at once. 1, or 2 with
+ * the video overlay. */
+static int compose_frame(id<MTLTexture> dst, int from_flip, int count_fps, int take_shots)
 {
     int shown = 1;
     double win_w = (double)dst.width, win_h = (double)dst.height;
@@ -3717,7 +3719,7 @@ static int compose_frame(id<MTLTexture> dst, int count_fps, int take_shots)
             if (g_movie_hold)
                 pic_w = pic_h * 4.0 / 3.0;               /* a movie drawn over the whole frame: at its 4:3 shape */
             else if (pic_w < 1.5 * pic_h)
-                pic_w = pic_h * xbox_video_aspect();     /* the whole picture, at its shape: never cut */
+                pic_w = pic_h * (from_flip ? xbox_video_shown_aspect() : xbox_video_aspect());   /* the whole picture, at its shape: never cut */
         }
         nv2a_post_present_area(win_w, win_h, pic_w, pic_h, &area.originX, &area.originY, &area.width, &area.height);
         textured_quad(t->tex, dst, 0, kWholeUV, area, 1, QUAD_PRESENT);
@@ -3786,7 +3788,7 @@ static int present(int from_flip)
         return 0;
     if (mu_present_shows(plan))
         g_movie_hold = mu_movie_hold(g_movie_hold, atomic_exchange(&g_movie_frames, 0) != 0, Opt.movie43_hold);
-    shown = compose_frame(dst, mu_present_counts_fps(plan), shots);
+    shown = compose_frame(dst, from_flip, mu_present_counts_fps(plan), shots);
     if (plan != MU_PRESENT_DRAWABLE)
         return mu_present_result(plan, shown);
     if (nv2a_post_pace_mode() != 0 || Opt.fps_log)
@@ -4026,6 +4028,7 @@ static void flip(void)
     R.prev_flip_ms = now;
     close_render();
     close_blit();
+    xbox_video_flip(nv2a_pb_swap_fence());   /* this frame's shape, for the surfaces' size and the present */
     if (nv2a_post_scale_flip(R.scale, R.layer ? R.layer.drawableSize.height : 0, &k))
         resize_targets(k);
     write_dumps();

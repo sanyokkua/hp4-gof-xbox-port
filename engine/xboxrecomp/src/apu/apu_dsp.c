@@ -22,6 +22,7 @@
  * version 2 of the License, or (at your option) any later version.
  */
 
+#include "apu.h"
 #include "apu_mixmath.h"
 #include "apu_state.h"
 #include "fpconv.h"
@@ -102,11 +103,11 @@ static int mcpx_apu_mixdown_all(void)
  * below it. */
 #define MIX_CENTRE 0.70710678f
 #define MIX_3D     0.565f
-static const float k_stereo_gain[NUM_MIXBINS][2] = {
+static float s_stereo_gain[NUM_MIXBINS][2] = {
     /*  0 */ { 1.0f, 0.0f },
     /*  1 */ { 0.0f, 1.0f },
     /*  2 */ { MIX_CENTRE, MIX_CENTRE }, /* front centre */
-    /*  3 */ { 0.0f, 0.0f },             /* LFE */
+    /*  3 */ { 0.0f, 0.0f },             /* LFE: see mcpx_apu_set_lfe_gain */
     /*  4 */ { 1.0f, 0.0f },
     /*  5 */ { 0.0f, 1.0f },
     /*  6 */ { MIX_3D, 0.0f },           /* 3D front pair */
@@ -136,6 +137,11 @@ static const float k_stereo_gain[NUM_MIXBINS][2] = {
     /* 30 */ { 1.0f, 0.0f },
     /* 31 */ { 0.0f, 1.0f },
 };
+
+void mcpx_apu_set_lfe_gain(float gain)
+{
+    s_stereo_gain[3][0] = s_stereo_gain[3][1] = gain;
+}
 
 static void dsp_ack_frame(MCPXAPUState *d)
 {
@@ -252,7 +258,7 @@ void mcpx_apu_dsp_frame(MCPXAPUState *d,
                 left = 0.0f;
                 right = 0.0f;
                 for (int b = 0; b < NUM_MIXBINS; b++) {
-                    const float *g = k_stereo_gain[b];
+                    const float *g = s_stereo_gain[b];
                     left += g[0] * mixbins[b][i];
                     right += g[1] * mixbins[b][i];
                 }

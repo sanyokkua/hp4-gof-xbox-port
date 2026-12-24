@@ -3,7 +3,7 @@
 *Harry Potter and the Goblet of Fire* (EA UK / Electronic Arts, 2005), the original Xbox version, running natively on Apple
 Silicon Macs.
 
-**Version 0.2.0** (2026-12-23). Experimental, worked on when time allows; **not actively supported**. You need your own
+**Version 0.2.1** (2026-12-24). Experimental, worked on when time allows; **not actively supported**. You need your own
 disc image; this repository holds no game code or data.
 
 <p align="center">
@@ -29,7 +29,7 @@ has the things that make it play well on a Mac:
 - **An installer app** that checks your disc, builds the game, and can stop, rebuild or remove it. It upgrades a 0.1.0 install
   and moves its saves and changed settings.
 
-**Status (2026-12-23):** playable as far as it was played. The owner played 0.1.0 from the start through the campsite and into
+**Status (2026-12-24):** playable as far as it was played. The owner played 0.1.0 from the start through the campsite and into
 Hogwarts (the Pensieve, Defence Against the Dark Arts, Moody's lessons), and builds of 0.2.0 in the campsite, a class and the
 forest, with saving and loading; the last play test, the campsite and a class in the installed app, found no fault. Two players
 were tried by script only. The game has **not been played from start to

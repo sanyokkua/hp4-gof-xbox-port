@@ -53,7 +53,7 @@ class Relift(unittest.TestCase):
                           ("engine/xboxrecomp/tools/README.md", "docs"),
                           ("games/g1/game.cmake", ""), ("games/g1/seed_functions.json", "[]"),
                           ("games/g1/hooks.c", HOOKS), ("games/g1/lift.env", 'GAME_NAME="G"\nMMIO_SECTIONS=""\n'),
-                          ("default.xbe", "xbe"), (".venv/bin/python3", FAKE_PY), (".venv/bin/cmake", "#!/bin/bash\n")):
+                          ("default.xbe", "xbe"), ("tools/kit_check.py", ""), (".venv/bin/python3", FAKE_PY), (".venv/bin/cmake", "#!/bin/bash\n")):
             self.write(rel, text)
         for rel in (".venv/bin/python3", ".venv/bin/cmake"):
             os.chmod(os.path.join(self.root, rel), stat.S_IRWXU)

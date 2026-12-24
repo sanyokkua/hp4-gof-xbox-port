@@ -3,24 +3,21 @@
 # The shared files name no game. Game facts live in games/<id>/ only. Exit 1 on a hit or a missing scan target.
 #   tests/shared_neutral.sh [repo]
 # Scanned: every tracked code or script file (.c .h .m .mm .cpp .hpp .inc .swift .py .sh .cmake, CMakeLists.txt)
-# outside games/, docs/, vendored third_party/, the repo's tests of its own games (tests/test_*.py, installer/tests/:
+# outside games/<id>/ (games/common/ is shared and scanned), docs/, vendored third_party/, the repo's tests of its own games (tests/test_*.py, installer/tests/:
 # their fixtures name the game) and this script, under the TARGETS below. A hit is
 #  - a title id (HP1 45410037, CoS 4541000E, HP3 4541004C, HP4 45410077, Futurama 56550008, the 454D00.. family),
 #  - a game's settings prefix (HP1_..., NFSU2_..., or lower case: hp1_..., fo1_...),
 #  - a game title word in a string ('...' or "..."),
 #  - a bare game id (hp1, hpcos, hppoa, hpgof, flatout, nfsu, futurama, ...).
 # Allowed: a port's project name as a credit (<id>-xbox-port) and its docs (PORTING-<id>.md); games/<id> paths.
-# KNOWN lists files that still hold another game's names (each with its reason); they must exist.
 cd "${1:-$(dirname "$0")/..}" || exit 2
 GREP=/usr/bin/grep
 TARGETS="engine/CMakeLists.txt engine/tools engine/src/common engine/src/apple engine/src/xdk engine/xboxrecomp/src
 engine/xboxrecomp/tools engine/xboxrecomp/templates engine/tests overlay/metal overlay/sdl overlay/tests installer/probe.py
 overlay/core overlay/input overlay/overlay.cmake installer/install_steps.sh installer/build_installer.sh installer/Sources mac
-tools tests"
-# NFSU2's bench (a stage list and its log parser), carried from the NFSU2 port and not run by this port: not neutral yet.
-KNOWN="tools/bench.sh tools/bench_parse.py"
+tools tests games/common"
 missing=""
-for t in $TARGETS $KNOWN; do [ -e "$t" ] || missing="$missing $t"; done
+for t in $TARGETS; do [ -e "$t" ] || missing="$missing $t"; done
 if [ -n "$missing" ]; then
     echo "shared_neutral: scan targets missing:$missing"
     exit 1
@@ -32,7 +29,6 @@ PAT="0x454[Dd]00|0x4541(0037|000[Ee]|004[Cc]|0077)|0x56550008|\\b(HP[0-9]|HPCOS|
 PAT="$PAT|\"[^\"]*($WORDS)[^\"]*\"|(^|[^A-Za-z0-9])'[^']*($WORDS)[^']*'|\\b($IDS)\\b"
 list=$(git ls-files -- $TARGETS | $GREP -E '\.(c|h|m|mm|cpp|hpp|inc|swift|py|sh|cmake)$|(^|/)CMakeLists\.txt$' |
        $GREP -vE '(^|/)third_party/|^installer/tests/|^tests/test_[^/]*\.py$|^tests/shared_neutral\.sh$' )
-for k in $KNOWN; do list=$(printf '%s\n' "$list" | $GREP -vxF "$k"); done
 [ -n "$list" ] || { echo "shared_neutral: no tracked file to scan"; exit 1; }
 # the allowed forms are taken out of each line before it is matched
 hits=$(printf '%s\n' "$list" | while IFS= read -r f; do

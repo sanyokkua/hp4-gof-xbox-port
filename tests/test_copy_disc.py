@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 sanyokkua and contributors
+import json
 import os
 from pathlib import Path
 import re
@@ -236,9 +237,12 @@ class GameListTests(Base):
 
     def test_a_game_that_does_not_set_copy_rest_has_it_off(self):
         code = "import sys; sys.path.insert(0, sys.argv[1]); import copy_disc; print(copy_disc.game_copy_list(sys.argv[2])[1])"
-        p = subprocess.run(["/usr/bin/python3", "-I", "-c", code, os.path.dirname(self.tool()), self.GAME],
+        tool = self.tool()
+        with open(os.path.join(os.path.dirname(tool), "..", "games", self.GAME, "game.json")) as f:
+            rest = bool(json.load(f).get("copy_rest", False))       # a real game (a subclass) may set it
+        p = subprocess.run(["/usr/bin/python3", "-I", "-c", code, os.path.dirname(tool), self.GAME],
                            capture_output=True, text=True, timeout=120)
-        self.assertEqual(p.stdout, "False\n", p.stderr)
+        self.assertEqual(p.stdout, "%s\n" % rest, p.stderr)
 
     def test_an_unknown_game_fails(self):
         rc, out = self.run_game(self.image(self.DISC), "nope")

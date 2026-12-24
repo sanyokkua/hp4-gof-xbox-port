@@ -71,7 +71,8 @@ def main(argv):
     except PatternError as e:
         print("game_patterns: %s" % e, file=sys.stderr)
         return 1
-    print("\n".join(["top " + t for t in top] + ["data " + d for d in data]))
+    for line in ["top " + t for t in top] + ["data " + d for d in data]:
+        print(line)
     return 0
 
 

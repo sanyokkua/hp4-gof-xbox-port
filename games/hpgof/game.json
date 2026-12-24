@@ -5,6 +5,7 @@
   "disc": "Harry Potter and the Goblet of Fire (USA)",
   "prefix": "HPGOF",
   "bundle_id": "io.github.sanyokkua.hpgof",
+  "category": "public.app-category.adventure-games",
   "ready": true,
   "not_ready_message": "",
   "xbe": {

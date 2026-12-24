@@ -190,6 +190,21 @@ add_executable(test_kernel_timer tests/test_kernel_timer.c)
 target_include_directories(test_kernel_timer PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
 target_link_libraries(test_kernel_timer PRIVATE xboxrecomp)
 add_test(NAME kernel_timer COMMAND test_kernel_timer)
+# Threads that run guest code (USB controller, timer DPC, workers): their guest heap blocks come and go in a fixed order.
+add_executable(test_runtime_threads tests/test_runtime_threads.c)
+target_include_directories(test_runtime_threads PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_runtime_threads PRIVATE xboxrecomp)
+add_test(NAME runtime_threads COMMAND test_runtime_threads)
+# RtlUnwind through the kernel bridge: handlers run, and one without lifted code is named in the log.
+add_executable(test_rtl_unwind tests/test_rtl_unwind.c)
+target_include_directories(test_rtl_unwind PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_rtl_unwind PRIVATE xboxrecomp)
+add_test(NAME rtl_unwind COMMAND test_rtl_unwind)
+# A directory entry's length as NtQueryDirectoryFile reports it (kernel_file.c).
+add_executable(test_kernel_dir tests/test_kernel_dir.c)
+target_include_directories(test_kernel_dir PRIVATE ${XBOXRECOMP_DIR}/src/kernel ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_kernel_dir PRIVATE xboxrecomp)
+add_test(NAME kernel_dir COMMAND test_kernel_dir)
 # The NV2A -> MSL translator, run on the GPU (skips itself without a Metal device).
 add_executable(test_mtl_translate tests/test_mtl_translate.m ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_translate.c)
 target_include_directories(test_mtl_translate PRIVATE ${XBOXRECOMP_DIR}/src)
@@ -218,6 +233,11 @@ add_executable(test_nv2a_flip_fence tests/test_nv2a_flip_fence.c)
 target_include_directories(test_nv2a_flip_fence PRIVATE ${XBOXRECOMP_DIR}/src)
 target_link_libraries(test_nv2a_flip_fence PRIVATE xboxrecomp)
 add_test(NAME nv2a_flip_fence COMMAND test_nv2a_flip_fence)
+# The picture's shape travels with its frame: a change of the Picture row shows no frame at the wrong shape.
+add_executable(test_frame_shape tests/test_frame_shape.c)
+target_include_directories(test_frame_shape PRIVATE ${XBOXRECOMP_DIR}/src)
+target_link_libraries(test_frame_shape PRIVATE xboxrecomp)
+add_test(NAME frame_shape COMMAND test_frame_shape)
 # The repeated-layer matcher (mtl_repeat.c) on hand-built register states.
 add_executable(test_mtl_repeat tests/test_mtl_repeat.c ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_repeat.c
                ${XBOXRECOMP_DIR}/src/nv2a_metal/mtl_util.c
@@ -313,11 +333,24 @@ target_include_directories(test_steplock_site PRIVATE src src/common tests/lifte
                            ${XBOXRECOMP_DIR}/templates/runtime)
 add_test(NAME steplock_site COMMAND test_steplock_site)
 
+# The XDK hooks' memmove (xdk/xdk_hooks.c): the linker drops the rest of the file.
+add_executable(test_xdk_memmove tests/test_xdk_memmove.c)
+target_include_directories(test_xdk_memmove PRIVATE src tests/lifted_stub ${XBOXRECOMP_DIR}/src
+                           ${XBOXRECOMP_DIR}/templates/runtime)
+target_compile_options(test_xdk_memmove PRIVATE -fno-strict-aliasing -fwrapv)
+target_link_options(test_xdk_memmove PRIVATE -Wl,-dead_strip)
+add_test(NAME xdk_memmove COMMAND test_xdk_memmove)
+
 # Which 2D elements are one piece in the wide view (engine/src/common/wideview_logic.h).
 add_executable(test_wideview_logic tests/test_wideview_logic.c)
 target_include_directories(test_wideview_logic PRIVATE src/common)
 target_link_libraries(test_wideview_logic PRIVATE m)
 add_test(NAME wideview_logic COMMAND test_wideview_logic)
+
+# The movie library's vblank count and field in normal play (games/common/movie_clock.h).
+add_executable(test_movie_clock tests/test_movie_clock.c)
+target_include_directories(test_movie_clock PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../games/common)
+add_test(NAME movie_clock COMMAND test_movie_clock)
 
 # Which hits of a diagnostic site are reported, and the per-site table (engine/src/common/diag_logic.h).
 add_executable(test_diag_logic tests/test_diag_logic.c)

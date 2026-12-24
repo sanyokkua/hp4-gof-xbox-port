@@ -45,6 +45,10 @@ extern const StepLockAddrs game_steplock_addrs;   /* games/<id>/ */
 extern volatile int sl_fps60;        /* -1 not read yet, 0 off, 1 on (in effect) */
 extern volatile int sl_fps60_want;   /* the overlay's choice; taken over outside a race */
 
+/* A Swap ends a frame, and the Picture row's shape is taken over there with D3D's next fence (xdk_d3d_frame_end), so it
+ * must be reported before the lifted Swap runs. sl_lock_swap and sl_lock_swap_untimed do it. A title that calls them only
+ * after the Swap calls sl_frame_end before it, on the same thread; they then do not report that Swap again. */
+void sl_frame_end(void);
 int sl_lock_on(void);
 void sl_lock_swap(void);   /* D3D Swap, on the game thread */
 void sl_lock_swap_untimed(void);  /* a Swap that is no frame of the game (a loading screen's thread): no vblank */

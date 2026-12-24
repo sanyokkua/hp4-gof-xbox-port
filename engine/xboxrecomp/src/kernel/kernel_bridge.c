@@ -545,6 +545,25 @@ static void bridge_thread_object_end(uint32_t status)
     xbox_thread_object_ended(tid);
 }
 
+/* The end of a spawned thread, whichever way it ends, in two steps. First its stack goes back, while it still holds
+ * the guest lock: the guest thread that runs next may allocate at once, and must find the block free however slowly
+ * this one finishes. Nothing after it uses the stack. */
+static RECOMP_TLS uint32_t g_thread_exit_status = 0;
+
+static void bridge_thread_end_guest(uint32_t status)
+{
+    g_thread_exit_status = status;
+    xbox_FreeThreadStack(g_thread_stack_top);
+    g_thread_stack_top = 0;
+}
+
+/* Then, without the lock, the thread reads as ended. */
+static void bridge_thread_end(void)
+{
+    bridge_thread_object_end(g_thread_exit_status);
+    xbox_guest_thread_forget();
+}
+
 struct bridge_thread_start {
     recomp_func_t fn;
     uint32_t ctx1, ctx2, stack_top;
@@ -594,9 +613,8 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     g_esp = s->stack_top;
     g_thread_stack_top = s->stack_top;
     {
-        uint32_t tib = s->tib ? s->tib : xbox_AllocThreadTib();
-        if (tib)
-            g_fs_base = tib;
+        if (s->tib)              /* made by the creator only: here the heap order would be the host scheduler's */
+            g_fs_base = s->tib;
         else
             fprintf(stderr, "  [KERNEL] worker thread has no TIB of its own;"
                             " it shares the main thread's\n");
@@ -605,16 +623,16 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     xbox_guest_thread_self(g_fs_base);
     xbox_guest_pin(0);
 
+    xbox_gil_enter();                   /* kept past the routine's end */
     bridge_run_thread_inline(fn, ctx1, ctx2);
-
-    fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
-    fflush(stderr);
-    bridge_thread_object_end(g_eax);
     /* The routine returned instead of calling PsTerminateSystemThread; the
      * stack is still ours to give back. */
-    xbox_guest_thread_forget();
-    xbox_FreeThreadStack(g_thread_stack_top);
-    g_thread_stack_top = 0;
+    bridge_thread_end_guest(g_eax);
+    xbox_gil_leave();
+
+    fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_thread_exit_status);
+    fflush(stderr);
+    bridge_thread_end();
     return 0;
 }
 
@@ -636,7 +654,10 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
     struct bridge_thread_start *s = malloc(sizeof(*s));
     HANDLE th;
 
-    if (!s) return NULL;
+    if (!s) {
+        xbox_FreeThreadStack(stack_top);
+        return NULL;
+    }
     s->fn = fn; s->ctx1 = ctx1; s->ctx2 = ctx2; s->stack_top = stack_top;
     s->tib = xbox_AllocThreadTib();
     *thread_id = bridge_tib_thread_id(s->tib);
@@ -648,7 +669,11 @@ static HANDLE bridge_spawn_thread(recomp_func_t fn, uint32_t ctx1,
         if (!create_suspended && !xbox_deferred_start_add(th))
             ResumeThread(th);            /* the pending list is full */
     }
-    if (!th) free(s);
+    if (!th) {
+        xbox_HeapFree(s->tib);
+        xbox_FreeThreadStack(stack_top);
+        free(s);
+    }
     /* Record the game thread so a host-tick-driven title's watchdog can sample
      * it via xbox_thread_debug_handle. Harmless for default-model titles: they
      * spawn workers too, but never read it back. See kernel_thread.c. */
@@ -2284,7 +2309,8 @@ static void bridge_AvSetDisplayMode(void)
  */
 static void bridge_PsTerminateSystemThread(void)
 {
-    uint32_t exit_status = STACK_ARG(0);
+    /* A worker's stack is gone already (bridge_thread_end_guest, from kernel_thunk_dispatch). */
+    uint32_t exit_status = g_is_spawned_thread ? g_thread_exit_status : STACK_ARG(0);
 
     fprintf(stderr, "  [KERNEL] PsTerminateSystemThread: status=0x%08X%s\n",
             exit_status, g_is_spawned_thread ? " (worker)" : " (main)");
@@ -2304,13 +2330,9 @@ static void bridge_PsTerminateSystemThread(void)
      * back to main() is how the process shuts down cleanly.
      */
     if (g_is_spawned_thread) {
-        /* The normal exit for a worker, and therefore the one that has to
-         * return the stack -- ExitThread never comes back to bridge_thread_main
-         * to do it. */
-        bridge_thread_object_end(exit_status);
-        xbox_guest_thread_forget();
-        xbox_FreeThreadStack(g_thread_stack_top);
-        g_thread_stack_top = 0;
+        /* The normal exit for a worker -- ExitThread never comes back to
+         * bridge_thread_main. */
+        bridge_thread_end();
         ExitThread(exit_status);
     }
 }
@@ -3145,13 +3167,47 @@ static CRITICAL_SECTION g_timer_lock;
 static volatile LONG g_timer_started;      /* 1 once the lock exists and the thread is started */
 static INIT_ONCE g_timer_once = INIT_ONCE_STATIC_INIT;
 static DWORD WINAPI kernel_timer_thread(LPVOID unused);
+static int      g_timer_slot = -1;         /* the timer thread's worker stack and TIB, taken by its creator */
+static uint32_t g_timer_tib;
+
+/* The timer thread takes nothing from the guest by itself: when it first runs is up to the host, and the game's next
+ * heap address would depend on it. Without a stack, a TIB or a thread, timer DPCs do not run. */
+static void timer_thread_create(void)
+{
+    HANDLE th;
+
+    g_timer_slot = xbox_worker_stack_alloc();
+    if (g_timer_slot < 0) {
+        fprintf(stderr, "  [KERNEL] timer DPCs disabled: every worker slot is in use\n");
+        fflush(stderr);
+        return;
+    }
+    g_timer_tib = xbox_AllocThreadTib();
+    if (!g_timer_tib) {
+        fprintf(stderr, "  [KERNEL] timer thread has no TIB; "
+                        "timer DPCs will not run\n");
+        fflush(stderr);
+        xbox_worker_stack_free(g_timer_slot);
+        return;
+    }
+    th = CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL);
+    if (!th) {
+        fprintf(stderr, "  [KERNEL] timer thread not created (error %u); "
+                        "timer DPCs will not run\n", GetLastError());
+        fflush(stderr);
+        xbox_HeapFree(g_timer_tib);
+        xbox_worker_stack_free(g_timer_slot);
+        return;
+    }
+    CloseHandle(th);
+}
 
 static BOOL CALLBACK timer_start_once(PINIT_ONCE once, PVOID param, PVOID *ctx)
 {
     (void)once; (void)param; (void)ctx;
     InitializeCriticalSection(&g_timer_lock);
     InterlockedExchange(&g_timer_started, 1);
-    CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+    timer_thread_create();
     return TRUE;
 }
 
@@ -3196,32 +3252,16 @@ long xbox_timer_passes(void)
 
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
-    int slot = xbox_worker_stack_alloc();
-
     (void)unused;
     xbox_guest_pin(1);
-    if (slot < 0) {
-        fprintf(stderr, "  [KERNEL] timer DPCs disabled: every worker slot is in use\n");
-        fflush(stderr);
-        return 0;
-    }
-    g_esp = XBOX_WORKER_STACK_TOP(slot);
+    g_esp = XBOX_WORKER_STACK_TOP(g_timer_slot);
+    /* Its own TIB, for the same reason bridge_thread_main gives one to
+     * every worker: a DPC routine with an SEH prologue reads fs:[0],
+     * and a thread whose g_fs_base is zero faults inside the runtime
+     * before the routine runs. */
+    g_fs_base = g_timer_tib;
     fprintf(stderr, "  [KERNEL] timer DPC thread ready: esp=0x%08X from worker slot %d\n",
-            (unsigned)g_esp, slot);
-    {
-        /* Its own TIB, for the same reason bridge_thread_main gives one to
-         * every worker: a DPC routine with an SEH prologue reads fs:[0],
-         * and a thread whose g_fs_base is zero faults inside the runtime
-         * before the routine runs. */
-        uint32_t tib = xbox_AllocThreadTib();
-        if (!tib) {
-            fprintf(stderr, "  [KERNEL] timer thread has no TIB; "
-                            "timer DPCs will not run\n");
-            fflush(stderr);
-            return 0;
-        }
-        g_fs_base = tib;
-    }
+            (unsigned)g_esp, g_timer_slot);
 
     for (;;) {
         long long now;
@@ -4024,6 +4064,28 @@ static void bridge_XeUnloadSection(void) { bridge_XeSection(0); }
 #define XBOX_EXCEPTION_EXIT_UNWIND 0x04u
 #define XBOX_SEH_MAX_FRAMES 64
 
+/* A handler with no lifted code cannot run: its __finally blocks are lost. Said once per address, so that an unwind in a
+ * loop does not bury the log. Guest threads can unwind at the same time: a host lock around the table, never the log. */
+static void note_unwind_skip(uint32_t handler, uint32_t frame)
+{
+    static uint32_t seen[32];
+    static unsigned distinct;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    unsigned i;
+    int first;
+    pthread_mutex_lock(&lock);
+    for (i = 0; i < distinct && seen[i] != handler; i++)
+        ;
+    first = i == distinct && distinct < sizeof seen / sizeof seen[0];
+    if (first)
+        seen[distinct++] = handler;
+    pthread_mutex_unlock(&lock);
+    if (!first)
+        return;
+    fprintf(stderr, "  [KERNEL] RtlUnwind: handler 0x%08X (frame 0x%08X) has no lifted code: skipped\n", handler, frame);
+    fflush(stderr);
+}
+
 static void bridge_RtlUnwind(void)
 {
     uint32_t target_frame = STACK_ARG(0);
@@ -4083,6 +4145,8 @@ static void bridge_RtlUnwind(void)
                  * every argument the unwound-into frame reads after that comes
                  * from one slot over. */
                 g_esp += 16;
+            } else {
+                note_unwind_skip(handler, reg);
             }
         }
 
@@ -10333,8 +10397,12 @@ static void kernel_thunk_dispatch(void)
         /* Every other call may block or take time: give the guest lock up
          * for it, start the threads this thread created (they run once their
          * creator blocks or yields, as on the Xbox), and count the thread as
-         * inside the kernel meanwhile (no NtSuspendThread stops it here). */
-        int depth = xbox_gil_suspend();
+         * inside the kernel meanwhile (no NtSuspendThread stops it here).
+         * A worker that ends gives its stack back before that. */
+        int depth;
+        if (ordinal == 258 && g_is_spawned_thread)      /* PsTerminateSystemThread */
+            bridge_thread_end_guest(STACK_ARG(0));
+        depth = xbox_gil_suspend();
         xbox_deferred_start_mine();
         xbox_kernel_depth_add(1);
         bridge();

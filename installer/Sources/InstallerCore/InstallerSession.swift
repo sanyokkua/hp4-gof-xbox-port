@@ -30,6 +30,11 @@ public struct TargetOverrides: Equatable {
     public var dataDir: String?
     public static let none = TargetOverrides()
     public init(installDir: String? = nil, dataDir: String? = nil) { self.installDir = installDir; self.dataDir = dataDir }
+    /// From the environment; an empty value is no override.
+    public init(prefix: String, env: [String: String]) {
+        func v(_ key: String) -> String? { env[prefix + "_" + key].flatMap { $0.isEmpty ? nil : $0 } }
+        self.init(installDir: v("INSTALL_DIR"), dataDir: v("DATA_DIR"))
+    }
 
     public func apply(to t: ResolvedTargets) -> ResolvedTargets {
         var t = t
@@ -37,6 +42,12 @@ public struct TargetOverrides: Equatable {
         if let dir = dataDir { t.data = dir }
         return t
     }
+}
+
+/// Remove was asked for a record that belongs to another install.
+public struct AnotherInstall: LocalizedError {
+    let why: String
+    public var errorDescription: String? { why }
 }
 
 /// The file and process side of the installer for one game: probe, run the install script, keep the manifest,
@@ -50,6 +61,9 @@ public final class InstallerSession {
     /// Extra variables for the probe and the install script (tests only; the player's run adds none).
     public let extraEnvironment: [String: String]
     public let overrides: TargetOverrides
+    /// The player's own home folder. With another `home` the app may not go to /Applications; nil switches that
+    /// check off (the unit tests of the session itself).
+    public let realHome: String?
 
     private let lock = NSLock()
     private var runner: ProcessRunner?
@@ -59,9 +73,40 @@ public final class InstallerSession {
 
     /// `game` defaults to the config's first game (the only one in a schema 1 config).
     public init(config: PortConfig, game: PortConfig.Game? = nil, resources: URL, home: URL,
-                extraEnvironment: [String: String] = [:], overrides: TargetOverrides = .none) {
+                extraEnvironment: [String: String] = [:], overrides: TargetOverrides = .none, realHome: String? = nil) {
         self.config = config; self.game = game ?? config.games[0]; self.resources = resources; self.home = home; self.extraEnvironment = extraEnvironment
-        self.overrides = overrides
+        self.overrides = overrides; self.realHome = realHome
+    }
+
+    /// The session of a run by the player, the same for the window and headless: the folder overrides come from
+    /// `env`, and the /Applications check is on.
+    public static func forRun(config: PortConfig, game: PortConfig.Game? = nil, resources: URL, home: URL,
+                              env: [String: String], realHome: String, extraEnvironment: [String: String] = [:]) -> InstallerSession {
+        InstallerSession(config: config, game: game, resources: resources, home: home, extraEnvironment: extraEnvironment,
+                         overrides: TargetOverrides(prefix: config.prefix, env: env), realHome: realHome)
+    }
+
+    // MARK: another HOME
+
+    /// A run with another HOME (a test) must not reach the real /Applications. A plain message when `app` is in it.
+    public func applicationsRefusal(app: String) -> String? {
+        guard let realHome, PathGuard.normalize(home.path) != PathGuard.normalize(realHome),
+              PathGuard.normalize(app).lowercased().hasPrefix("/applications/") else { return nil }
+        return "This run uses another HOME, but the app is in /Applications. Set \(config.prefix)_INSTALL_DIR."
+    }
+
+    /// The same for the app folder this run would use: the earlier install's, else the default of a new one.
+    public func applicationsRefusal() -> String? {
+        switch existingInstall() {
+        case .manifest(let m), .legacy(let m): return applicationsRefusal(app: m.targets.app)
+        case .none: return applicationsRefusal(app: defaultTargets().app)
+        case .unusable: return nil       // nothing runs on it
+        }
+    }
+
+    /// What a run starts from: the earlier install, or why the game cannot be used.
+    public func startState() -> ExistingInstall {
+        applicationsRefusal().map { .unusable($0) } ?? existingInstall()
     }
 
     public var playerFolder: URL { game.playerFolder(home: home) }
@@ -79,11 +124,57 @@ public final class InstallerSession {
         }
         do {
             var m = try Manifest.read(from: manifestURL)
+            // the record as written: an override would hide where it points
+            if let why = anotherInstallsRecord(m) { return .unusable(why) }
             m.targets = overrides.apply(to: m.targets)
             return .manifest(m)
         }
         catch ManifestError.newerSchema { return .unusable("\(game.title) was installed by a newer installer. Open that installer to change it.") }
         catch { return .unusable("The record of the earlier install could not be read. Nothing was changed.") }
+    }
+
+    // MARK: a copied record
+
+    /// install.json holds absolute paths: in a copy of a player folder (or of a whole HOME) they name the original's
+    /// files. A plain message when `m` is such a copy's record, else nil. A moved or renamed folder is not a copy:
+    /// the folder it was written in is gone. While that folder is there, even with only saves left, it is protected.
+    private func anotherInstallsRecord(_ m: Manifest) -> String? {
+        let original: String?
+        if let recorded = m.playerFolder {
+            original = isAnotherFolder(recorded) ? recorded : nil
+        } else {
+            // Earlier releases recorded no folder. A target gives it away when it lies in another HOME's player
+            // folder (".../Application Support/<title>"; only its saves may be left), or in a folder with a record of
+            // this game. The title alone is not enough: a player may name a folder on another disk after the game.
+            let ending = "/" + playerFolder.pathComponents.suffix(2).joined(separator: "/").lowercased()
+            original = [m.targets.data, m.targets.saves, m.targets.logs, m.targets.app].lazy.compactMap { target in
+                sequence(first: PathGuard.normalize(target)) { $0 == "/" ? nil : ($0 as NSString).deletingLastPathComponent }
+                    .first {
+                        ($0.lowercased().hasSuffix(ending) || self.holdsRecordOfThisGame($0)) && self.isAnotherFolder($0)
+                    }
+            }.first
+        }
+        return original.map {
+            // without install.json the file of an old installer would still count as an install, at the default places
+            var delete = "the file \(manifestURL.path)"
+            if let l = game.legacyInstall, legacyInstalled() { delete = "the files \(manifestURL.path) and \(game.expand(l.marker, home: home))" }
+            return "\(game.title) here is a copy: its record belongs to the folder \($0), which is still there. Changing the copy would change the files in that folder. Nothing was changed. To set this copy up on its own, delete \(delete) and run the installer again. For the app, game data and saves choose places the original does not use."
+        }
+    }
+
+    /// `folder` exists and is not this player folder. The file system says whether two paths are one folder, so links
+    /// and letter case do not matter.
+    private func isAnotherFolder(_ folder: String) -> Bool {
+        var there = stat(), here = stat()
+        guard stat(folder, &there) == 0, (there.st_mode & S_IFMT) == S_IFDIR else { return false }
+        guard stat(playerFolder.path, &here) == 0 else { return true }
+        return (there.st_dev, there.st_ino) != (here.st_dev, here.st_ino)
+    }
+
+    private func holdsRecordOfThisGame(_ folder: String) -> Bool {
+        struct Head: Decodable { var title: String }
+        guard let data = FileManager.default.contents(atPath: folder + "/install.json") else { return false }
+        return (try? JSONDecoder().decode(Head.self, from: data))?.title == game.title
     }
 
     // MARK: old installer
@@ -130,6 +221,9 @@ public final class InstallerSession {
     public func install(_ request: InstallRequest, sink: (SessionEvent) -> Void) -> RunOutcome {
         let fm = FileManager.default
         let t = request.targets
+        if let m = try? Manifest.read(from: manifestURL), let why = anotherInstallsRecord(m) {
+            sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why)
+        }
         // an existing install keeps the places it has, so this is looked at for a new one only
         if let why = t.overlap() ?? otherGamesOverlap(t) ?? (request.mode == .install ? savesInOwnFolder(t) : nil) { sink(.ended(.failed(why))); sink(.rollbackFinished); return .failed(why) }
         // the folders the targets sit in belong to the player's Mac: made here, never recorded, never removed
@@ -146,6 +240,7 @@ public final class InstallerSession {
             source: .init(path: source, hash: request.probe?.hash?.value ?? "", region: request.probe?.region ?? ""),
             targets: t, created: [])
         manifest.targets = t
+        manifest.playerFolder = playerFolder.path
         let before = manifest.created.count
         // paths this run announced inside PORT_WORK, also when an earlier run had announced them (see `undo`)
         var workAnnounced: [String] = []
@@ -298,7 +393,10 @@ public final class InstallerSession {
     /// Removes everything in the manifest. Saves go only when asked. install.json goes last.
     /// Returns what was left (for example a saves folder that is not empty).
     /// Throws GameRunning, with nothing changed, while the game runs: it writes its saves and settings on quit.
+    /// Throws AnotherInstall, with nothing changed, for the record of a copied player folder.
     public func remove(_ m: Manifest, deleteSaves: Bool) throws -> [String] {
+        // the record on disk: `m` may carry overridden targets
+        if let why = anotherInstallsRecord((try? Manifest.read(from: manifestURL)) ?? m) { throw AnotherInstall(why: why) }
         if RunningPrograms.any(inApp: m.targets.app) { throw GameRunning(title: game.title) }
         // The game writes its saves after the install, so they are never in the record: with the tick the saves
         // folder is added here (legacy or not). Logs and other files of the player stay.

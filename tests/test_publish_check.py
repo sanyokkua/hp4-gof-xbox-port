@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+from disc_sample import sample
+
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
@@ -26,6 +28,7 @@ class PublishCase(unittest.TestCase):
         for name in ("publish_check.sh", "game_patterns.py"):
             shutil.copy2(os.path.join(REPO, "tools", name), os.path.join(self.root, "tools"))
         self.write("LICENSE", "MIT")
+        self.write("tools/kit_check.py", "")                # the shared code is the kit's (its own tests: the kit's)
 
     def write(self, rel, text="x"):
         path = os.path.join(self.root, rel)
@@ -67,13 +70,17 @@ class PublishCheck(PublishCase):
             with open(os.path.join(REPO, "games", gid, "game.json")) as f:
                 game = json.load(f)
             rels += [name + "/a.bin" for name in game["copy"] if name != "default.xbe"]
-            rels += ["x/" + pattern.replace("*", "level") for pattern in game["data_files"]]
+            for pattern in game["data_files"]:
+                name = sample(pattern)                  # one that does not start with "*" matches from the top only
+                if name:
+                    rels.append("x/" + name if pattern.startswith("*") else name)
         for rel in rels:
             self.write(rel)
         code, fails = self.check()
         self.assertEqual(code, 1)
         for rel in rels:
-            self.assertTrue(any(l.endswith(rel) for l in fails), (rel, fails))
+            # without case: on a Mac volume "Data/a.bin" lands in an earlier game's "data" folder
+            self.assertTrue(any(l.lower().endswith(rel.lower()) for l in fails), (rel, fails))
 
     def test_a_broken_game_config_fails_closed(self):
         self.write("games/gx/game.json", json.dumps({"copy": ["art"], "data_files": ["*.pak"]}))
@@ -88,6 +95,28 @@ class PublishCheck(PublishCase):
         self.assertIn("games/gy/game.json", out)
         self.write("games/gy/game.json", json.dumps({"copy": ["x"]}))   # no data_files
         self.assertEqual(self.check_all()[0], 1)
+
+    def test_a_new_ports_empty_lists_pass(self):
+        self.write("games/gx/game.json", json.dumps({"copy": [], "data_files": []}))
+        self.assertEqual(self.check(), (0, []))
+
+    def test_other_consoles_executables_and_recompiler_output_are_refused(self):
+        self.write("games/gx/game.json", json.dumps({"copy": [], "data_files": []}))
+        rels = ("default.xex", "a/patch.xexp", "SLUS_1.elf", "a/x.pdb", "a/x.wmv", "a/x.big", "game-eu/readme", "ppc/a.txt",
+                "ppc-eu/a.txt", "x/ppc_recomp.12.cpp", "x/ppc_func_mapping.cpp", "x/ppc_recomp_shared.h")
+        for rel in rels:
+            self.write(rel)
+        code, fails = self.check()
+        self.assertEqual((code, len(fails)), (1, len(rels)), fails)
+
+    def test_changed_shared_code_is_refused(self):
+        self.write("games/gx/game.json", json.dumps({"copy": ["art"], "data_files": ["*.pak"]}))
+        self.write("tools/kit_check.py", "import sys\nprint('kit_check: differs: mac/a')\nsys.exit(1)\n")
+        code, out = self.check_all()
+        self.assertEqual(code, 1)
+        self.assertIn("kit_check: differs: mac/a", out)
+        os.remove(os.path.join(self.root, "tools/kit_check.py"))
+        self.assertEqual(self.check()[0], 1)                # no check, no push
 
     def check_all(self):
         r = subprocess.run(["/bin/bash", os.path.join(self.root, "tools", "publish_check.sh")], capture_output=True,

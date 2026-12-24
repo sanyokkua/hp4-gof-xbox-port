@@ -271,9 +271,27 @@ uint64_t sl_lock_vblanks(void)
     return atomic_load(&s_vblanks);
 }
 
+/* sl_frame_end reported the Swap this thread is in: its sl_lock_swap* does not. Per thread, as a title may also present
+ * from a loading screen's own thread. */
+static _Thread_local int s_end_reported;
+
+void sl_frame_end(void)
+{
+    xdk_d3d_frame_end();
+    s_end_reported = 1;
+}
+
+static void frame_end_once(void)
+{
+    if (!s_end_reported)
+        xdk_d3d_frame_end();
+    s_end_reported = 0;
+}
+
 void sl_lock_swap(void)
 {
     s_swaps++;
+    frame_end_once();
     if (sl_lock_on()) {
         if (A->swap_frames)
             atomic_fetch_add(&s_vblanks, present_vblanks());   /* the pass's present is its frame */
@@ -286,6 +304,7 @@ void sl_lock_swap(void)
 void sl_lock_swap_untimed(void)
 {
     s_swaps++;
+    frame_end_once();
     if (sl_lock_on())
         lock_event(now_ns());
 }

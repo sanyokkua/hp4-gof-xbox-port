@@ -157,6 +157,22 @@ class Reference(unittest.TestCase):
                 json.dump([{"start": "0x00001020", "ref": "0x00002000"}, {"start": "0x00001000"}, 4096], f)
             self.assertEqual(seedcheck.seed_targets(path), [(0x1020, 0x2000)])
 
+    def test_a_malformed_seeds_file_is_refused(self):
+        for text in ('{"start": "0x1000"}', '"0x1000"', '["0x1000"]', '[true]', '[-1]', '[{"note": "no start"}]',
+                     '[{"start": 4096}]', '[{"start": "zz"}]', '[{"start": "0x1000", "ref": 8192}]',
+                     '[{"start": "0x1000", "ref": ""}]', '[{"start": "0x1000"},',
+                     '[{"start": "0x1000@0x2000"}]', '[{"start": "0x1000", "ref": "0x2000@0x3000"}]'):
+            with tempfile.TemporaryDirectory() as d, self.subTest(text=text):
+                path = os.path.join(d, "seed_functions.json")
+                with open(path, "w") as f:
+                    f.write(text)
+                with self.assertRaises(ValueError):
+                    seedcheck.seed_targets(path)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(seedcheck.main(["--seeds", path]), 2)
+                self.assertIn("seedcheck: ", err.getvalue())
+
     def test_a_reference_inside_a_string_is_refused(self):
         for runs in ([(0x2000, 12)], [(0x1FFE, 4)]):
             info, probs = seedcheck.check(self.SECS, self.FUNCS, 0x1020, ref=0x2000, data_runs=runs)

@@ -16,6 +16,9 @@
 #       holds those at the end), and a change made in play is not repeated. Quit with Exit Game in the settings
 #       menu (or Cmd+Q). The folder then holds pad.rec, steps.log (one line per world tick, from
 #       the first level start), log.txt and record.txt (the build used).
+#       A game whose menus need more than that sets "record_whole_session": true in games/<id>/game.json: pad 1 is
+#       then recorded and replayed from the first read on, menus included (no Start presses, no replay_menu.txt).
+#       The step log still begins at the first level start.
 #   tools/record_play.sh --replay <game id> <folder> [binary] [VAR=value ...]
 #       Replays it with the same build (or another binary): the front end is driven by Start presses until the first
 #       level starts (the recording's menu path does not matter: New Game leads to the same first level), then pad 1
@@ -30,13 +33,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODE=record
 [ "${1:-}" = --replay ] && { MODE=replay; shift; }
-[ $# -ge 2 ] || { sed -n '3,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ $# -ge 2 ] || { sed -n '3,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 ID="$1"; OUT="$2"; shift 2
 BIN="$ROOT/build/release/$ID/${ID}_recomp"
 if [ $# -gt 0 ] && [[ "$1" != *=* ]]; then [ -n "$1" ] && BIN="$1"; shift; fi   # "" keeps the default build
 EXTRA=("$@")
 for kv in ${EXTRA[@]+"${EXTRA[@]}"}; do case "$kv" in *=*) ;; *) echo "not VAR=value: $kv"; exit 2;; esac; done
-PREFIX="$(/usr/bin/python3 -IB -c 'import json,sys; print(json.load(open(sys.argv[1]))["prefix"])' "$ROOT/games/$ID/game.json")"
+CFG="$(/usr/bin/python3 -IB -c 'import json,sys; g=json.load(open(sys.argv[1])); print(g["prefix"], int(g.get("record_whole_session") is True))' "$ROOT/games/$ID/game.json")"
+read -r PREFIX WHOLE <<< "$CFG"
+FROM=("${PREFIX}_PAD_FROM=1"); [ "$WHOLE" = 0 ] || FROM=()
 GAME="${GAME_DIR:-$ROOT/game/$ID}"
 [ -f "$GAME/default.xbe" ] || { echo "no game files in $GAME (set GAME_DIR)"; exit 2; }
 GAME="$(cd "$GAME" && pwd -P)"
@@ -60,9 +65,14 @@ else
         EXTRA=(${REC_ENV[@]+"${REC_ENV[@]}"} ${EXTRA[@]+"${EXTRA[@]}"}); fi
     # Start pressed for 150 ms every 1.5 s from the first pad read: through the logos and menus into New Game. From
     # the first level start the replayed pad overrides it, so presses after the menus change nothing.
-    S=""; for i in $(seq 0 399); do S="$S${S:+,}$((2000 + i * 1500)):start:150"; done
-    if [ -f "$ROOT/games/$ID/replay_menu.txt" ]; then S="$(cat "$ROOT/games/$ID/replay_menu.txt")"; fi
-    PAD=("${PREFIX}_PAD_REPLAY=$OUT/pad.rec" "RECOMP_PAD_SCRIPT=$S" RECOMP_FULLSCREEN=0); STEPS="$OUT/replay.steps.log"; LOG="$OUT/replay.log.txt"
+    # A whole session has its own menu presses in pad.rec: none are added.
+    SCRIPT=()
+    if [ "$WHOLE" = 0 ]; then
+        S=""; for i in $(seq 0 399); do S="$S${S:+,}$((2000 + i * 1500)):start:150"; done
+        if [ -f "$ROOT/games/$ID/replay_menu.txt" ]; then S="$(cat "$ROOT/games/$ID/replay_menu.txt")"; fi
+        SCRIPT=("RECOMP_PAD_SCRIPT=$S")
+    fi
+    PAD=("${PREFIX}_PAD_REPLAY=$OUT/pad.rec" ${SCRIPT[@]+"${SCRIPT[@]}"} RECOMP_FULLSCREEN=0); STEPS="$OUT/replay.steps.log"; LOG="$OUT/replay.log.txt"
 fi
 RUN="$(mktemp -d "$OUT/run.XXXXXX")"
 cleanup() { [ -n "${PID:-}" ] && kill -TERM "$PID" 2>/dev/null; rm -rf "$RUN"; }
@@ -91,7 +101,7 @@ keep_saves() {      # $1: folder name in $OUT
 }
 rm -f "$STEPS"
 cd "$RUN/home"
-env HOME="$RUN/home" XDG_DATA_HOME="$SAVES" RECOMP_GAME_DIR="$RUN/game" RECOMP_NO_DIALOG=1 RECOMP_PB_UNHANDLED_ALL=1 "${PREFIX}_SEED=1234" "${PREFIX}_PAD_FROM=1" \
+env HOME="$RUN/home" XDG_DATA_HOME="$SAVES" RECOMP_GAME_DIR="$RUN/game" RECOMP_NO_DIALOG=1 RECOMP_PB_UNHANDLED_ALL=1 "${PREFIX}_SEED=1234" ${FROM[@]+"${FROM[@]}"} \
     "${PREFIX}_STEP_LOG=$STEPS" "${PAD[@]}" ${EXTRA[@]+"${EXTRA[@]}"} "$BIN" > "$LOG" 2>&1 &
 PID=$!
 
@@ -155,8 +165,8 @@ while kill -0 "$PID" 2>/dev/null; do
     n=$(lines "$STEPS")
     [ "$n" -ge "$WANT" ] && break
     if [ "$n" -eq "$last" ]; then still=$((still + 1)); else still=0; last=$n; fi
-    # before the first level the logos, menus and the first load run: up to 180 s
-    [ "$still" -ge "$([ "$n" -gt 0 ] && echo "$IDLE" || echo 180)" ] && { echo "no new tick for $still s: stopping the replay"; break; }
+    # before the first level the logos, menus and the first load run: up to 180 s (240 s: a whole session's menus)
+    [ "$still" -ge "$([ "$n" -gt 0 ] && echo "$IDLE" || echo $((WHOLE ? 240 : 180)))" ] && { echo "no new tick for $still s: stopping the replay"; break; }
     t=$((t + 1))
     if [ $((t % 5)) -eq 0 ] && [ "$n" -gt 0 ] && ! compare live; then
         echo "the replay has left the recording: stopped at tick line $n"

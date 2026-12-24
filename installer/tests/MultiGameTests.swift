@@ -60,8 +60,11 @@ struct MultiGameConfigTests {
         let version = try String(contentsOf: installer.deletingLastPathComponent().appendingPathComponent("VERSION"), encoding: .utf8)
         #expect(c.version == version.trimmingCharacters(in: .whitespacesAndNewlines))
         // 0.1.x kept the game's own saves in game/UDATA and game/TDATA: Remove and rollback must never delete them
-        #expect(c.games.first?.legacyInstall?.marker == "~/Library/Application Support/{title}/game/default.xbe")
-        #expect(c.games.first?.legacyInstall?.keep == ["UDATA", "TDATA"])
+        // (a port whose first release has this installer names no legacy install)
+        if let legacy = c.games.first?.legacyInstall {
+            #expect(legacy.marker == "~/Library/Application Support/{title}/game/default.xbe")
+            #expect(legacy.keep == ["UDATA", "TDATA"])
+        }
         let gamesDir = installer.deletingLastPathComponent().appendingPathComponent("games")
         struct GameFile: Decodable {
             var id: String, title: String, prefix: String, bundle_id: String, space_needed_mb: Int

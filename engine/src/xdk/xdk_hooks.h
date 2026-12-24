@@ -58,6 +58,10 @@ void xdk_xapi_get_devices(void (*gen)(void));
  * is the next one the renderer shows. */
 void xdk_d3d_shot(const char *stem);
 
+/* The game's frame ends: called by the step lock once a Swap (sl_frame_end, else sl_lock_swap or sl_lock_swap_untimed),
+ * before the lifted Swap runs. The next frame is drawn for the Picture row's shape of this moment (kernel/frame_shape.h). */
+void xdk_d3d_frame_end(void);
+
 /* Step-lock seam (game_api.h's game_steplock_on() decides): called by xdk_d3d_vblank and on each Present. */
 void game_steplock_vblank(void);
 unsigned game_steplock_flip(unsigned asked_interval);

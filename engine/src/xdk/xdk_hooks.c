@@ -61,6 +61,12 @@ void xdk_d3d_shot(const char *stem)
         nv2a_mtl_shot(stem);
 }
 
+void xdk_d3d_frame_end(void)
+{
+    uint32_t dev = s_device_ptr ? MEM32(s_device_ptr) : 0;
+    xbox_video_frame_end(dev != 0, dev ? MEM32(dev + 0x2C) : 0);
+}
+
 /* stdcall (fence, flags). With the pushbuffer executor (RECOMP_PB_EXEC) the semaphore is handed over to it and the
  * lifted wait runs; without one the GPU is taken to be caught up. */
 void xdk_d3d_fence(const XdkAddrs *a, void (*gen)(void))

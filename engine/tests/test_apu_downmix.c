@@ -37,8 +37,8 @@ static void test_impulses(MCPXAPUState *d)
         }
     }
     /* The rear 3D gain must be the float product of the two float constants. */
-    CHECK(k_stereo_gain[8][0] == (float)(0.565f * 0.70710678f));
-    CHECK(k_stereo_gain[9][1] == (float)(0.565f * 0.70710678f));
+    CHECK(s_stereo_gain[8][0] == (float)(0.565f * 0.70710678f));
+    CHECK(s_stereo_gain[9][1] == (float)(0.565f * 0.70710678f));
 }
 
 /* One output channel summed on its own, in ascending bus order. */
@@ -46,7 +46,7 @@ static float channel_sum(const float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME]
 {
     float acc = 0.0f;
     for (int b = 0; b < NUM_MIXBINS; b++)
-        acc += k_stereo_gain[b][ch] * mixbins[b][i];
+        acc += s_stereo_gain[b][ch] * mixbins[b][i];
     return acc;
 }
 
@@ -102,6 +102,21 @@ static void test_frame(MCPXAPUState *d)
     CHECK(d->monitor.frame_buf[0][0] < 32767 && d->monitor.frame_buf[0][0] > 26213);
 }
 
+/* A game may ask for the LFE bus (one that sends whole voices there): both sides, and off again. */
+static void test_lfe_gain(MCPXAPUState *d)
+{
+    static float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+
+    mixbins[3][0] = 0.5f;
+    d->ep_frame_div = 0;
+    mcpx_apu_set_lfe_gain(0.70710678f);
+    mcpx_apu_dsp_frame(d, mixbins);
+    CHECK(d->monitor.frame_buf[0][0] == 11584 && d->monitor.frame_buf[0][1] == 11584);
+    mcpx_apu_set_lfe_gain(0.0f);
+    mcpx_apu_dsp_frame(d, mixbins);
+    CHECK(d->monitor.frame_buf[0][0] == 0 && d->monitor.frame_buf[0][1] == 0);
+}
+
 int main(void)
 {
     static MCPXAPUState d;
@@ -112,6 +127,7 @@ int main(void)
     mcpx_apu_dsp_init(&d);
     test_impulses(&d);
     test_frame(&d);
+    test_lfe_gain(&d);
     free(d.gp.dsp);
     free(d.ep.dsp);
     if (fails) { fprintf(stderr, "%d failure(s)\n", fails); return 1; }

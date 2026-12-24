@@ -166,6 +166,25 @@ static void test_two_in_one_frame(MCPXAPUState *d)
     CHECK(nhandled == 2);
 }
 
+/* A buffer of three voices: DirectSound's handler may leave a voice in the list until the buffer's other voices have
+ * trapped too. The turn must reach every idle voice, not only the first in the list. */
+static void test_kept_voice_lets_others_trap(MCPXAPUState *d)
+{
+    const uint16_t v[] = { 8, 9, 10 };
+    unsigned seen = 0;
+    setup(d, v, 3);
+    for (int i = 0; i < 3; i++) {
+        frame(d);
+        CHECK((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE) == NV_PAPU_FECTL_FEMETHMODE_TRAPPED);
+        if (d->regs[NV_PAPU_FEDECPARAM] < 32)
+            seen |= 1u << d->regs[NV_PAPU_FEDECPARAM];
+        /* the handler keeps the voice: acknowledge and run the front end again */
+        mcpx_apu_write(d, NV_PAPU_ISTS, mcpx_apu_read(d, NV_PAPU_ISTS, 4), 4);
+        mcpx_apu_write(d, NV_PAPU_FECTL, mcpx_apu_read(d, NV_PAPU_FECTL, 4) & ~NV_PAPU_FECTL_FEMETHMODE, 4);
+    }
+    CHECK(seen == ((1u << 8) | (1u << 9) | (1u << 10)));
+}
+
 /* DirectSound's voice stop and what its wait polls. The stop writes, through the front end's PIO (+0x20000),
  * SET_CURRENT_VOICE and SET_VOICE_CFG_FMT for each hardware voice and VOICE_OFF; the voice stays in its list. The next
  * VP frame meets it idle and traps SE2FE_IDLE_VOICE with that voice, and the ISR frees it (that clears the voice
@@ -219,6 +238,7 @@ int main(void)
     test_one_trap(&d);
     test_halt_is_not_trap(&d);
     test_two_in_one_frame(&d);
+    test_kept_voice_lets_others_trap(&d);
     test_voice_off_traps(&d);
     test_sync_notify(&d);
     free(ram);

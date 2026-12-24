@@ -289,7 +289,9 @@ static int s_in_frame;   /* the frame end called from the game's render */
 static int s_swapped;
 
 void hpgof_frame_end_enter(uint32_t ret) { s_in_frame = ret == RET_FRAME; s_swapped = 0; }
-void hpgof_swap(void) { s_swapped = 1; }
+/* Before the lifted Swap the frame's end is reported with the fence this Swap will write; sl_lock_swap* comes only
+ * after it and does not repeat it. */
+void hpgof_swap(void) { s_swapped = 1; sl_frame_end(); }
 
 void hpgof_frame_end_leave(void)
 {

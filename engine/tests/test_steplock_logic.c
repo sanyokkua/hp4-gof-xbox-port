@@ -445,8 +445,9 @@ int main(void)
     CHECK(sl_pad_row_due(SL_MENU_BY_MS, 5000, 0, 0, 0, 0));               /* and in it goes by race batch */
     CHECK(!sl_pad_row_due(SL_MENU_BY_READ, 10, 3, -1, 50, 0));         /* by reads a race row waits for the race too */
     CHECK(sl_pad_row_due(SL_MENU_BY_READ, 10, 3, 3, 0, 0));
-    CHECK(!sl_pad_row_due(SL_MENU_BY_MS, 0, -1, 5, 99999, 0));         /* by ms a menu row waits for the race's end */
-    CHECK(!sl_pad_row_due(SL_MENU_BY_READ, 0, -1, 5, 99999, 0));       /* (by reads too) */
+    /* a menu row still pending when the race's first batch runs goes by its own key: it must not hold up the race's rows */
+    CHECK(sl_pad_row_due(SL_MENU_BY_MS, 1740, -1, 0, 1740, 0) && !sl_pad_row_due(SL_MENU_BY_MS, 1740, -1, 0, 1739, 0));
+    CHECK(sl_pad_row_due(SL_MENU_BY_READ, 50, -1, 5, 50, 0) && !sl_pad_row_due(SL_MENU_BY_READ, 51, -1, 5, 50, 0));
     CHECK(sl_pad_row_due(SL_MENU_BY_FRAME, 0, -1, 5, 99999, 0));       /* by frame: as before */
     CHECK(sl_pad_row_due(SL_MENU_BY_MS, 0, -1, -1, 0, 0));             /* one menu row per read by ms: */
     CHECK(!sl_pad_row_due(SL_MENU_BY_MS, 0, -1, -1, 0, 1));            /* not a second one in the same read */

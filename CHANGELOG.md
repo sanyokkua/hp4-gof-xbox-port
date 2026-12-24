@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1 (2026-12-24)
+
+### Fixes
+
+- A settings change that could not be saved is tried again when you quit.
+
+### Improvements
+
+- Installer: Rebuild and Remove in a copied install no longer touch the files of the original.
+- macOS lists the game under adventure games.
+
+### Technical changes
+
+- The engine, settings menu, installer and tools now come from one shared code base (porting-kit), the same in all Xbox ports.
+- The game's memory is laid out the same way at every start.
+
+Already installed? Open the new installer and choose **Rebuild**: it does not ask for the disc again. Your saves and settings stay.
+
 ## 0.2.0 (2026-12-23)
 
 - **A new engine tree and installer**, shared with the other ports of this series and written for them. The code of other projects that
