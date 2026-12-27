@@ -7,8 +7,8 @@
 static const char *const kPictureDefault = "4:3";
 
 static void game_table_checks(const OverlayRow *) {
-  CHECK(find("Picture"));
-  CHECK(find("Effects") && find("Effects")->def == 0);
+  CHECK(find("Aspect Ratio"));
+  CHECK(find("Bloom") && find("Bloom")->def == 0);
   // The rows that change the game are off until the player turns them on.
   for (const char *name : {"Skip Logo Movies", "Skip Cutscenes"}) {
     const OverlayRow *r = find(name);

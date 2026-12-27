@@ -20,7 +20,7 @@ set(GAME_SOURCES
 )
 set(GAME_OPTIONS_SRC ${GAME_DIR}/options.cpp)
 # The smooth cap: the highest Resolution Scale the game starts at by itself. Measured under the game lock on an M1 Pro, 2026-12-22/23
-# (docs/settings-audit.md): 3x, 4x and 5x all hold 60 fps in the menu, by the fire and in the owner's recording. 5x left no
+# (docs/settings-audit-hpgof.md): 3x, 4x and 5x all hold 60 fps in the menu, by the fire and in the play-test recording. 5x left no
 # room in co-op (one frame of 17.5 ms GPU time), so the default stops at 4x; 5x and more stay a choice.
 set(GAME_SCALE_SMOOTH_MAX 4)
 set(GAME_PAD_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src/common/xbox_pad.cpp)

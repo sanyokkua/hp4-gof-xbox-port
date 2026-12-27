@@ -6,7 +6,13 @@
   "original": {
     "region": "USA",
     "serial": "0x45410077",
-    "sha1": "5aa62fd3d29b0e63110e4cfbf2f8f7a451e6fa49"
+    "sha1": "5aa62fd3d29b0e63110e4cfbf2f8f7a451e6fa49",
+    "files": [
+      {
+        "name": "default.xbe",
+        "sha1": "494e91e24b789a2f87698d7b987b7b44a20301aa"
+      }
+    ]
   },
   "project": "Harry Potter Goblet of Fire for Mac",
   "status": "playable",
@@ -31,5 +37,5 @@
       "url": "https://github.com/sp00nznet/xboxrecomp"
     }
   ],
-  "notes": "macOS on Apple Silicon, USA disc only. 0.1.0 played from the start through the campsite into the first Hogwarts lessons; the later levels (Triwizard tasks, maze, graveyard) untested. 0.2.0: owner play tests in the campsite, a class and the forest without faults; two players by script only."
+  "notes": "macOS on Apple Silicon, USA disc only. 0.2.2: the first levels were played, from the campsite to the lessons and the forest; the Triwizard tasks are untested. Two players: tested by script only."
 }

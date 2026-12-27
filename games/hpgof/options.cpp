@@ -4,7 +4,7 @@
 // options.cpp: Harry Potter and the Goblet of Fire's table for the settings overlay (overlay/overlay_options.h; spec:
 // porting-kit docs/settings-overlay.md). The rows that act on the shared renderer, host and audio come from
 // games/common/engine_rows.inc; the game's own (Picture, Resolution Scale, the movie tweaks) and its Controls text are here.
-// Each row is proven in docs/settings-audit.md.
+// Each row is proven in docs/settings-audit-hpgof.md.
 #include <cstdlib>
 #include <string>
 #include "overlay.h"
@@ -25,7 +25,7 @@ void xbox_pad_set_vibration(int on);   // common/xbox_pad.cpp
 #include "../common/engine_rows.inc"
 
 // ---- Resolution Scale ----
-// The base is the game's own 3D size, measured in the running game at 1x (docs/settings-audit.md): a 640x480 colour
+// The base is the game's own 3D size, measured in the running game at 1x (docs/settings-audit-hpgof.md): a 640x480 colour
 // surface (pitch 2560), shown 4:3; a 1x shot is 640x480.
 enum { BASE_W = 640, BASE_H = 480, MAX_SCALE = 8, ROW_SCALE_AT = 1 };
 static const char *k_gof_scale[MAX_SCALE] = {"1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"};   // sizes added each frame
@@ -45,7 +45,7 @@ static void picture_shape(int dw, int dh, int *aw, int *ah) {
 
 static void vibration_apply(int choice, int) { xbox_pad_set_vibration(choice); }
 // Effects stays hidden (Off) until its proof passes: character select, pause over play, menus with 3D, the loading
-// screen and camera cuts (docs/settings-audit.md).
+// screen and camera cuts (docs/settings-audit-hpgof.md).
 static int effects_visible(void) { return 0; }
 extern "C" void game_picture_set(const char *screen);   // apple/mac_main.c
 static const char *const k_screen[] = {"4:3", "16:9", "Screen"};
@@ -71,7 +71,7 @@ static OverlayRow g_rows[] = {
    "5x; a smaller chip may need a lower step. Steps above the best one for your display only smooth edges. Movies "
    "keep their own size.",
    k_gof_scale, MAX_SCALE, 2, 0, 0, "HPGOF_SCALE", k_gof_scale_v, apply_gof_scale, 0, 0, 0, 0, scale_row_update},
-  {OV_GRAPHICS, 0, "Picture",
+  {OV_GRAPHICS, 0, "Aspect Ratio",
    "Chooses the shape of the picture. 4:3 is the Xbox's own; 16:9 and Screen show more of the world at the sides.",
    "16:9 and Screen widen the 3D view (the height stays as on the Xbox). Screen matches your display, up to 16:9.",
    "The game's own choices and what it does are the same at every shape: only the drawing is wider.",
@@ -96,16 +96,18 @@ static OverlayRow g_rows[] = {
    "see. Warm is yellower and darker.",
    "Movies and menus change too.",
    k_gamma, COUNT(k_gamma), 0, 0, 0, "RECOMP_GAMMA", k_gamma_v, apply_gamma, 0, 0, 0, 0, 0},
-  {OV_GRAPHICS, 0, "Effects",
+  {OV_GRAPHICS, 0, "Bloom",
    "Bloom adds a soft glow around bright things: fires, lamps, spells and the sky.",
    "A soft haze round fires and bright spells, on top of the game's own glow; a dark scene hardly changes. The HUD, "
    "the menus and the movies do not change.",
    "Costs a little speed, mostly at big scales.",
    k_fx, COUNT(k_fx), 0, 0, 0, "RECOMP_EFFECTS", k_fx_v, apply_fx, 0, 0, 0, 0, effects_visible},
+  ROWS_LOOK
   {OV_SOUND, 0, "Master Volume",
    "Sets how loud the whole game is.", "Music, speech and sound effects all change together, movies too.",
    "None. The game's own volume options still work on top.",
    k_pct, COUNT(k_pct), 10, 0, 0, "RECOMP_VOLUME", k_pct_v, apply_volume, 0, 0, 0, 0, 0},
+  ROW_MUTE
   {OV_CONTROLS, 0, "Vibration",
    "Lets the game rumble your controller.",
    "You feel the pad shake when the game asks for it, as on the Xbox.",
@@ -131,7 +133,7 @@ static void hpgof_paths(OverlayPaths *out) {
 static const OverlayGameInfo g_info = {"Harry Potter Goblet of Fire", "Xbox", OV_PAD_XBOX, hpgof_paths, 0};
 
 // Default keys by pad position. The actions are the ones the game's own hint screens show for these buttons: its interface
-// script gives A to jinx, X to charm, Y to Accio, B to Magicus Extremos, R and L to accelerate and brake (docs/PORTING.md, section 7).
+// script gives A to jinx, X to charm, Y to Accio, B to Magicus Extremos, R and L to accelerate and brake (docs/PORTING-hpgof.md, section 7).
 // No hint, no level script and no player code uses White, Black or Back alone (Back: our Skip Cutscenes tweak).
 // Enter is A only: with Start on it too, a jinx would also open the pause menu.
 static const OverlayControl g_controls[] = {
@@ -156,7 +158,7 @@ static const OverlayControl g_controls[] = {
 };
 
 static const char *const g_about[] = {
-  "Built on xboxrecomp (sp00nz, MIT), parts of xemu (LGPL-2.1) and nfsu1-sw (antoxa2584x). Full credits: the README.",
+  "Built on xboxrecomp (sp00nz, MIT), with the sound chip of xemu (LGPL-2.1). Full credits: the README.",
   "Not affiliated with EA UK, Electronic Arts, Warner Bros. or Microsoft. Build " PORT_COMMIT ", macOS arm64, Metal.",
   nullptr,
 };
